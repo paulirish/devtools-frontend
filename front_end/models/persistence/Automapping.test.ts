@@ -10,6 +10,7 @@ import * as Common from '../../core/common/common.js';
 import * as Platform from '../../core/platform/platform.js';
 import * as SDK from '../../core/sdk/sdk.js';
 import * as TextUtils from '../../core/text_utils/text_utils.js';
+import {spyCall} from '../../testing/ExpectStubCall.js';
 import {setupLocaleHooks} from '../../testing/LocaleHelpers.js';
 import {MockDebuggerBackend} from '../../testing/MockScopeChain.js';
 import {setupRuntimeHooks} from '../../testing/RuntimeHelpers.js';
@@ -531,6 +532,7 @@ describe('Automapping', () => {
     );
 
     // 1. Add a network resource.
+    const networkStatusComputed = spyCall(Persistence.Automapping.Automapping.prototype, 'computeNetworkStatus');
     const {project: networkProject, uiSourceCode: networkSourceCode} = createContentProviderUISourceCode({
       url,
       mimeType: 'text/javascript',
@@ -544,8 +546,8 @@ describe('Automapping', () => {
       universe: backend.universe,
     });
 
-    // Wait a bit to ensure no binding is created (since the file system is missing).
-    await new Promise(resolve => setTimeout(resolve, 50));
+    // Wait for the automapping to finish, and ensure no binding is created (since the file system is missing).
+    await (await networkStatusComputed).result;
     assert.lengthOf(bindings, 0);
 
     // 2. Add a file system resource.
@@ -1366,5 +1368,340 @@ describe('Automapping', () => {
     } finally {
       clock.restore();
     }
+  });
+
+  describe('content validation for non-text files', () => {
+    function setupFileAndNetworkPair(options: {
+      url: Platform.DevToolsPath.UrlString,
+      fsMimeType: string,
+      networkMimeType: string,
+      fsContent?: string,
+      fsContentData?: TextUtils.ContentData.ContentData,
+      fsReportedMimeType?: string,
+      networkContent?: string,
+      networkContentData?: TextUtils.ContentData.ContentData,
+      networkResourceType?: Common.ResourceType.ResourceType,
+    }) {
+      const target = backend.universe.createTarget({type: SDK.Target.Type.FRAME});
+      const {uiSourceCode: fileSystemSource, project: fsProject} = createFileSystemUISourceCode({
+        url: options.url,
+        content: options.fsContent ?? '',
+        fileSystemPath: 'file:///var/www',
+        mimeType: options.fsMimeType,
+        autoMapping: true,
+        universe: backend.universe,
+      });
+      if (options.fsReportedMimeType) {
+        sinon.stub(fileSystemSource, 'mimeType').returns(options.fsReportedMimeType);
+      }
+      const fsRequestContent = options.fsContentData ?
+          sinon.stub(fsProject, 'requestFileContent').resolves(options.fsContentData) :
+          sinon.spy(fileSystemSource, 'requestContentData');
+
+      const {
+        project: networkProject,
+        uiSourceCodes: [networkSource],
+      } = createContentProviderUISourceCodes({
+        items: [
+          {
+            url: options.url,
+            mimeType: options.networkMimeType,
+            content: options.networkContent ?? '',
+            resourceType: options.networkResourceType,
+          },
+        ],
+        projectType: Workspace.Workspace.projectTypes.Network,
+        projectId: 'network-project',
+        target,
+        universe: backend.universe,
+      });
+      const networkRequestContent = options.networkContentData ?
+          sinon.stub(networkProject, 'requestFileContent').resolves(options.networkContentData) :
+          sinon.spy(networkProject, 'requestFileContent');
+
+      return {fileSystemSource, networkSource, fsRequestContent, networkRequestContent};
+    }
+
+    it('does not bind a stylesheet UISourceCode to a non-text image file and does not request content', async () => {
+      const clock = sinon.useFakeTimers({toFake: ['setTimeout']});
+      const {fileSystemSource, networkSource, fsRequestContent, networkRequestContent} = setupFileAndNetworkPair({
+        url: urlString`file:///var/www/logo.png`,
+        fsMimeType: 'image/png',
+        fsContent: 'iVBORw0KGgo=',
+        networkMimeType: 'text/css',
+        networkContent: 'body {}',
+        networkResourceType: Common.ResourceType.resourceTypes.Stylesheet,
+      });
+
+      await clock.tickAsync(200);
+
+      sinon.assert.notCalled(fsRequestContent);
+      sinon.assert.notCalled(networkRequestContent);
+      assert.isNull(backend.universe.persistence.binding(networkSource));
+      assert.isNull(backend.universe.persistence.binding(fileSystemSource));
+    });
+
+    it('does not bind a stylesheet UISourceCode to a non-text binary file and does not request content', async () => {
+      const clock = sinon.useFakeTimers({toFake: ['setTimeout']});
+      // IsolatedFileSystem classifies BinaryExtensions (e.g. .zip) as Other
+      // while mimeFromPath falls back to 'text/plain' for unknown MIME types.
+      const {fileSystemSource, networkSource, fsRequestContent, networkRequestContent} = setupFileAndNetworkPair({
+        url: urlString`file:///var/www/release.zip`,
+        fsMimeType: 'application/octet-stream',
+        fsContent: 'PK',
+        fsReportedMimeType: 'text/plain',
+        networkMimeType: 'text/css',
+        networkContent: 'body {}',
+        networkResourceType: Common.ResourceType.resourceTypes.Stylesheet,
+      });
+
+      await clock.tickAsync(200);
+
+      sinon.assert.notCalled(fsRequestContent);
+      sinon.assert.notCalled(networkRequestContent);
+      assert.isNull(backend.universe.persistence.binding(networkSource));
+      assert.isNull(backend.universe.persistence.binding(fileSystemSource));
+    });
+
+    it('binds a text document UISourceCode to an SVG image file when content matches', async () => {
+      const svgContent = '<svg xmlns="http://www.w3.org/2000/svg"></svg>';
+      const bindingCreatedPromise = backend.universe.persistence.once(Persistence.Persistence.Events.BindingCreated);
+      const {fileSystemSource, networkSource, fsRequestContent} = setupFileAndNetworkPair({
+        url: urlString`file:///var/www/icon.svg`,
+        fsMimeType: 'image/svg+xml',
+        fsContent: svgContent,
+        networkMimeType: 'image/svg+xml',
+        networkContent: svgContent,
+        networkResourceType: Common.ResourceType.resourceTypes.Document,
+      });
+
+      const binding = await bindingCreatedPromise;
+      assert.strictEqual(binding.network, networkSource);
+      assert.strictEqual(binding.fileSystem, fileSystemSource);
+      sinon.assert.calledOnce(fsRequestContent);
+    });
+
+    it('does not bind a text UISourceCode to a base64-encoded binary file even when raw strings match', async () => {
+      const clock = sinon.useFakeTimers({toFake: ['setTimeout']});
+      const {fileSystemSource, networkSource, fsRequestContent} = setupFileAndNetworkPair({
+        url: urlString`file:///var/www/report.pdf`,
+        fsMimeType: 'text/plain',
+        fsContentData: new TextUtils.ContentData.ContentData('JVBERi0=', /* isBase64 */ true, 'application/pdf'),
+        networkMimeType: 'text/css',
+        networkContent: 'JVBERi0=',
+        networkResourceType: Common.ResourceType.resourceTypes.Stylesheet,
+      });
+
+      await clock.tickAsync(200);
+
+      sinon.assert.calledOnce(fsRequestContent);
+      assert.isNull(backend.universe.persistence.binding(networkSource));
+      assert.isNull(backend.universe.persistence.binding(fileSystemSource));
+    });
+
+    it('does not bind a base64 text UISourceCode to a base64 binary file even when base64 matches', async () => {
+      const clock = sinon.useFakeTimers({toFake: ['setTimeout']});
+      const {fileSystemSource, networkSource, fsRequestContent, networkRequestContent} = setupFileAndNetworkPair({
+        url: urlString`file:///var/www/module.wasm`,
+        fsMimeType: 'text/plain',
+        fsContentData: new TextUtils.ContentData.ContentData('AGFzbQE=', /* isBase64 */ true, 'application/wasm'),
+        networkMimeType: 'text/javascript',
+        networkContentData: new TextUtils.ContentData.ContentData('AGFzbQE=', /* isBase64 */ true, 'application/wasm'),
+        networkResourceType: Common.ResourceType.resourceTypes.Script,
+      });
+
+      await clock.tickAsync(200);
+
+      sinon.assert.calledOnce(fsRequestContent);
+      sinon.assert.called(networkRequestContent);
+      assert.isNull(backend.universe.persistence.binding(networkSource));
+      assert.isNull(backend.universe.persistence.binding(fileSystemSource));
+    });
+
+    it('does not bind a whitespace text UISourceCode to an empty text file', async () => {
+      const clock = sinon.useFakeTimers({toFake: ['setTimeout']});
+      const {fileSystemSource, networkSource, fsRequestContent} = setupFileAndNetworkPair({
+        url: urlString`file:///var/www/.env`,
+        fsMimeType: 'text/plain',
+        fsContent: '',
+        networkMimeType: 'text/css',
+        networkContent: '\n',
+        networkResourceType: Common.ResourceType.resourceTypes.Stylesheet,
+      });
+
+      await clock.tickAsync(200);
+
+      sinon.assert.called(fsRequestContent);
+      assert.isNull(backend.universe.persistence.binding(networkSource));
+      assert.isNull(backend.universe.persistence.binding(fileSystemSource));
+    });
+
+    it('binds a base64 non-text UISourceCode to a text-typed file with matching base64 content', async () => {
+      const bindingCreatedPromise = backend.universe.persistence.once(Persistence.Persistence.Events.BindingCreated);
+      const {fileSystemSource, networkSource, fsRequestContent, networkRequestContent} = setupFileAndNetworkPair({
+        url: urlString`file:///var/www/font.woff2`,
+        fsMimeType: 'text/plain',
+        fsContentData: new TextUtils.ContentData.ContentData('d09GMg==', /* isBase64 */ true, 'font/woff2'),
+        networkMimeType: 'font/woff2',
+        networkContentData: new TextUtils.ContentData.ContentData('d09GMg==', /* isBase64 */ true, 'font/woff2'),
+        networkResourceType: Common.ResourceType.resourceTypes.Font,
+      });
+
+      const binding = await bindingCreatedPromise;
+      sinon.assert.calledOnce(fsRequestContent);
+      sinon.assert.calledOnce(networkRequestContent);
+      assert.strictEqual(binding.network, networkSource);
+      assert.strictEqual(binding.fileSystem, fileSystemSource);
+    });
+
+    it('binds a non-text UISourceCode to a non-text file without content validation', async () => {
+      const bindingCreatedPromise = backend.universe.persistence.once(Persistence.Persistence.Events.BindingCreated);
+      const {fileSystemSource, networkSource, fsRequestContent} = setupFileAndNetworkPair({
+        url: urlString`file:///var/www/logo.png`,
+        fsMimeType: 'image/png',
+        fsContent: 'iVBORw0KGgo=',
+        networkMimeType: 'image/png',
+        networkContent: 'different',
+      });
+
+      const binding = await bindingCreatedPromise;
+      assert.strictEqual(binding.network, networkSource);
+      assert.strictEqual(binding.fileSystem, fileSystemSource);
+      sinon.assert.notCalled(fsRequestContent);
+    });
+  });
+
+  it('only binds snippet:// URLs to Script network UISourceCodes', async () => {
+    const clock = sinon.useFakeTimers({toFake: ['setTimeout']});
+    const target = backend.universe.createTarget({type: SDK.Target.Type.FRAME});
+    const snippetUrl = urlString`snippet:///Script%20snippet%20%231`;
+    const matchingContent = 'console.log("snippet");';
+
+    const {uiSourceCode: snippetSourceCode} = createFileSystemUISourceCode({
+      url: snippetUrl,
+      content: matchingContent,
+      fileSystemPath: 'snippet://',
+      mimeType: 'text/javascript',
+      type: Persistence.PlatformFileSystem.PlatformFileSystemType.SNIPPETS,
+      autoMapping: true,
+      universe: backend.universe,
+    });
+
+    const {uiSourceCode: networkStyleSheet} = createContentProviderUISourceCode({
+      url: snippetUrl,
+      mimeType: 'text/css',
+      content: matchingContent,
+      projectType: Workspace.Workspace.projectTypes.Network,
+      projectId: 'css-project',
+      target,
+      universe: backend.universe,
+    });
+
+    const {uiSourceCodes: [networkSourceMapScript]} = createContentProviderUISourceCodes({
+      items: [{
+        url: snippetUrl,
+        mimeType: 'text/javascript',
+        content: matchingContent,
+        resourceType: Common.ResourceType.resourceTypes.SourceMapScript,
+      }],
+      projectType: Workspace.Workspace.projectTypes.Network,
+      projectId: 'sourcemap-project',
+      target,
+      universe: backend.universe,
+    });
+
+    await clock.tickAsync(200);
+
+    assert.isNull(backend.universe.persistence.binding(networkStyleSheet));
+    assert.isNull(backend.universe.persistence.binding(networkSourceMapScript));
+    assert.isNull(backend.universe.persistence.binding(snippetSourceCode));
+
+    // An evaluated Script UISourceCode with matching non-empty content still binds.
+    const snippet2Url = urlString`snippet:///Script%20snippet%20%232`;
+    const snippetContent = 'console.log("snippet");';
+    const {uiSourceCode: snippet2SourceCode} = createFileSystemUISourceCode({
+      url: snippet2Url,
+      content: snippetContent,
+      fileSystemPath: 'snippet://',
+      mimeType: 'text/javascript',
+      type: Persistence.PlatformFileSystem.PlatformFileSystemType.SNIPPETS,
+      autoMapping: true,
+      universe: backend.universe,
+    });
+    const {uiSourceCode: networkScript} = createContentProviderUISourceCode({
+      url: snippet2Url,
+      mimeType: 'text/javascript',
+      content: snippetContent,
+      projectType: Workspace.Workspace.projectTypes.Network,
+      projectId: 'debugger-project',
+      target,
+      universe: backend.universe,
+    });
+
+    await clock.tickAsync(200);
+
+    const binding = backend.universe.persistence.binding(networkScript);
+    assert.exists(binding);
+    assert.strictEqual(binding.fileSystem, snippet2SourceCode);
+  });
+
+  it('does not suffix-match http:// network scripts against snippet:// UISourceCodes', async () => {
+    const clock = sinon.useFakeTimers({toFake: ['setTimeout']});
+    const target = backend.universe.createTarget({type: SDK.Target.Type.FRAME});
+    const timestamp = new Date('December 1, 1989');
+    const content = 'console.log("app");';
+    const metadata = new Workspace.UISourceCode.UISourceCodeMetadata(timestamp, content.length);
+
+    const {uiSourceCode: snippetSourceCode, project: snippetProject} = createFileSystemUISourceCode({
+      url: urlString`snippet:///app.js`,
+      content,
+      fileSystemPath: 'snippet://',
+      mimeType: 'text/javascript',
+      type: Persistence.PlatformFileSystem.PlatformFileSystemType.SNIPPETS,
+      metadata,
+      autoMapping: true,
+      universe: backend.universe,
+    });
+
+    const {uiSourceCode: networkScript} = createContentProviderUISourceCode({
+      url: urlString`http://example.com/app.js`,
+      mimeType: 'text/javascript',
+      content,
+      metadata,
+      projectType: Workspace.Workspace.projectTypes.Network,
+      projectId: 'debugger-project',
+      target,
+      universe: backend.universe,
+    });
+
+    await clock.tickAsync(200);
+
+    assert.isNull(backend.universe.persistence.binding(networkScript));
+    assert.isNull(backend.universe.persistence.binding(snippetSourceCode));
+
+    const platformFileSystem = snippetProject.fileSystem();
+    sinon.stub(platformFileSystem, 'renameFile').callsFake((_path, newName, callback) => {
+      callback(true, newName);
+    });
+    sinon.stub(platformFileSystem, 'contentType').returns(Common.ResourceType.resourceTypes.Script);
+
+    const renamed = await snippetSourceCode.rename('renamed.js' as Platform.DevToolsPath.RawPathString);
+    assert.isTrue(renamed);
+
+    const {uiSourceCode: renamedNetworkScript} = createContentProviderUISourceCode({
+      url: urlString`http://example.com/renamed.js`,
+      mimeType: 'text/javascript',
+      content,
+      metadata,
+      projectType: Workspace.Workspace.projectTypes.Network,
+      projectId: 'debugger-project-2',
+      target,
+      universe: backend.universe,
+    });
+
+    await clock.tickAsync(200);
+
+    assert.isNull(backend.universe.persistence.binding(renamedNetworkScript));
+    assert.isNull(backend.universe.persistence.binding(snippetSourceCode));
   });
 });

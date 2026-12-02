@@ -65,6 +65,7 @@ devtools_entrypoint("bundle") {
     "../../testing/*",
     "../bindings:*",
     "../breakpoints/*",
+    "../devtools_state/*",
     "../workspace:*",
     "../workspace_diff/*",
   ]
@@ -100,6 +101,20 @@ devtools_foundation_module("foundation_unittests") {
     "../breakpoints:bundle",
     "../formatter:bundle",
     "../project_settings:bundle",
+    "../workspace:bundle",
+  ]
+}
+
+devtools_api_test_module("api_tests") {
+  sources = [ "NetworkPersistenceManager.test.api.ts" ]
+
+  ts_deps = [
+    ":bundle",
+    "../../../test/api",
+    "../../core/common:bundle",
+    "../../core/host:bundle",
+    "../../core/platform:bundle",
+    "../../core/text_utils:bundle",
     "../workspace:bundle",
   ]
 }

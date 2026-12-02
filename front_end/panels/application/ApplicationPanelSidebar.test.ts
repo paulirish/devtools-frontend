@@ -8,6 +8,7 @@ import sinon from 'sinon';
 
 import * as Common from '../../core/common/common.js';
 import * as Platform from '../../core/platform/platform.js';
+import * as Root from '../../core/root/root.js';
 import * as SDK from '../../core/sdk/sdk.js';
 import * as Protocol from '../../generated/protocol.js';
 import * as AiAssistance from '../../models/ai_assistance/ai_assistance.js';
@@ -18,6 +19,7 @@ import {
   expectConsoleLogs,
   updateHostConfig,
 } from '../../testing/EnvironmentHelpers.js';
+import {expectCall} from '../../testing/ExpectStubCall.js';
 import {setupLocaleHooks} from '../../testing/LocaleHelpers.js';
 import {MockCDPConnection} from '../../testing/MockCDPConnection.js';
 import {createResource, getMainFrame, mockResourceTree} from '../../testing/ResourceTreeHelpers.js';
@@ -223,7 +225,6 @@ describeWithEnvironment('ApplicationPanelSidebar', () => {
     assert.exists(model);
     const data = [{...MOCK_EVENT_ITEM, model}] as Common.EventTarget.EventPayloadToRestParameters<Events, T>;
     model.dispatchEventToListeners(event as Platform.TypeScriptUtilities.NoUnion<T>, ...data);
-    await new Promise(resolve => setTimeout(resolve, 0));
     assert.strictEqual(expectedCall.called, inScope);
   };
 
@@ -260,7 +261,6 @@ describeWithEnvironment('ApplicationPanelSidebar', () => {
     assert.exists(model);
     sinon.stub(model, getter).returns([MOCK_GETTER_ITEM]);
     SDK.TargetManager.TargetManager.instance().setScopeTarget(target);
-    await new Promise(resolve => setTimeout(resolve, 0));
     sinon.assert.called(expectedCall);
   };
 
@@ -301,7 +301,8 @@ describeWithEnvironment('ApplicationPanelSidebar', () => {
 
     const model = sidebar.deviceBoundSessionsModel;
     assert.exists(model);
-    const addVisibleSiteSpy = sinon.spy(model, 'addVisibleSite');
+    const addVisibleSiteStub = sinon.stub(model, 'addVisibleSite');
+    const visibleSiteAdded = expectCall(addVisibleSiteStub);
 
     const resourceTreeModel = target.model(SDK.ResourceTreeModel.ResourceTreeModel);
     assert.exists(resourceTreeModel);
@@ -316,10 +317,63 @@ describeWithEnvironment('ApplicationPanelSidebar', () => {
     sinon.stub(resourceTreeModel, 'frames').returns([frame]);
 
     resourceTreeModel.dispatchEventToListeners(SDK.ResourceTreeModel.Events.CachedResourcesLoaded, resourceTreeModel);
-    await new Promise(resolve => setTimeout(resolve, 0));
+    await visibleSiteAdded;
 
     sinon.assert.calledWith(fetchSchemefulSiteStub, {origin: 'https://example.device-bound-sessions.com'});
-    sinon.assert.calledWith(addVisibleSiteSpy, 'https://device-bound-sessions.com');
+    sinon.assert.calledWith(addVisibleSiteStub, 'https://device-bound-sessions.com');
+  });
+
+  it('shows an EmptyWidget for storage category views', () => {
+    const panel = Application.ResourcesPanel.ResourcesPanel.instance({forceNew: true});
+    const link = urlString`https://developer.chrome.com/docs/devtools/storage/localstorage/`;
+    panel.showCategoryView('Local storage', 'No local storage', 'Local storage description', link);
+
+    assert.instanceOf(panel.visibleView, UI.EmptyWidget.EmptyWidget);
+    assert.isTrue(panel.visibleView.element.classList.contains('storage-view'));
+    assert.strictEqual(panel.visibleView.header, 'No local storage');
+    assert.strictEqual(panel.visibleView.text, 'Local storage description');
+    assert.strictEqual(panel.visibleView.link, link);
+  });
+
+  it('marks sidebar section headers as non-collapsible level-3 headings', async () => {
+    Application.ResourcesPanel.ResourcesPanel.instance({forceNew: true});
+    const sidebar = await Application.ResourcesPanel.ResourcesPanel.showAndGetSidebar();
+    await sidebar.updateComplete;
+
+    const tree = sidebar.contentElement.querySelector('devtools-tree');
+    assert.exists(tree);
+    const sections = tree.getInternalTreeOutlineForTest().rootElement().children();
+    assert.lengthOf(sections, 4);
+    for (const section of sections) {
+      assert.isTrue(section.expanded);
+      section.collapse();
+      assert.isTrue(section.expanded);
+      assert.strictEqual(section.listItemElement.getAttribute('role'), 'heading');
+      assert.strictEqual(section.listItemElement.getAttribute('aria-level'), '3');
+    }
+  });
+
+  it('flushes pending frame updates before revealing a frame added while hidden', async () => {
+    Root.Runtime.experiments.register({
+      name: Root.ExperimentNames.ExperimentName.PROTOCOL_MONITOR,
+      title: 'Protocol Monitor',
+      aboutFlag: 'devtools-protocol-monitor',
+      isEnabled: false,
+      requiresChromeRestart: false,
+    });
+    SDK.FrameManager.FrameManager.instance({forceNew: true});
+    Application.ResourcesPanel.ResourcesPanel.instance({forceNew: true});
+    const sidebar = await Application.ResourcesPanel.ResourcesPanel.showAndGetSidebar();
+    assert.isFalse(sidebar.isShowing());
+
+    const frame = getMainFrame(target);
+    await sidebar.showFrame(frame);
+
+    const tree = sidebar.contentElement.querySelector('devtools-tree');
+    assert.exists(tree);
+    const selected = tree.getInternalTreeOutlineForTest().selectedTreeElement;
+    assert.instanceOf(selected, Application.ApplicationPanelSidebar.FrameTreeElement);
+    assert.strictEqual(selected.title, frame.displayName());
   });
 });
 
@@ -432,7 +486,6 @@ describeWithEnvironment('IndexedDBTreeElement live update', () => {
     const db1 = new Application.IndexedDBModel.Database(db1Id, 1);
     model.dispatchEventToListeners(
         Application.IndexedDBModel.Events.DatabaseLoaded, {database: db1, model, entriesUpdated: false});
-    await new Promise(resolve => setTimeout(resolve, 0));
 
     assert.strictEqual(indexedDBTreeElement.childCount(), 1);
     const db1TreeElement = indexedDBTreeElement.children()[0];
@@ -445,7 +498,6 @@ describeWithEnvironment('IndexedDBTreeElement live update', () => {
     const db2 = new Application.IndexedDBModel.Database(db2Id, 1);
     model.dispatchEventToListeners(
         Application.IndexedDBModel.Events.DatabaseLoaded, {database: db2, model, entriesUpdated: false});
-    await new Promise(resolve => setTimeout(resolve, 0));
     assert.strictEqual(indexedDBTreeElement.childCount(), 2);
     assert.strictEqual(indexedDBTreeElement.children()[0].titleAsText(), 'database1');
     assert.strictEqual(indexedDBTreeElement.children()[0].childCount(), 0);
@@ -459,7 +511,6 @@ describeWithEnvironment('IndexedDBTreeElement live update', () => {
     db1.objectStores.set('objectStore1', os1);
     model.dispatchEventToListeners(
         Application.IndexedDBModel.Events.DatabaseLoaded, {database: db1, model, entriesUpdated: true});
-    await new Promise(resolve => setTimeout(resolve, 0));
     assert.strictEqual(db1TreeElement.childCount(), 1);
     const os1TreeElement = db1TreeElement.children()[0];
     assert.strictEqual(os1TreeElement.titleAsText(), 'objectStore1');
@@ -474,7 +525,6 @@ describeWithEnvironment('IndexedDBTreeElement live update', () => {
     db1.objectStores.set('objectStore2', os2);
     model.dispatchEventToListeners(
         Application.IndexedDBModel.Events.DatabaseLoaded, {database: db1, model, entriesUpdated: true});
-    await new Promise(resolve => setTimeout(resolve, 0));
     assert.strictEqual(db1TreeElement.childCount(), 2);
     assert.strictEqual(os1TreeElement.childCount(), 1);
     assert.strictEqual(os1TreeElement.children()[0].titleAsText(), 'index1');
@@ -489,7 +539,6 @@ describeWithEnvironment('IndexedDBTreeElement live update', () => {
     os1.indexes.set('index3', new Application.IndexedDBModel.Index('index3', 'test', false, false));
     model.dispatchEventToListeners(
         Application.IndexedDBModel.Events.DatabaseLoaded, {database: db1, model, entriesUpdated: true});
-    await new Promise(resolve => setTimeout(resolve, 0));
     assert.strictEqual(os1TreeElement.childCount(), 2);
     assert.strictEqual(os1TreeElement.children()[0].titleAsText(), 'index1');
     assert.strictEqual(os1TreeElement.children()[1].titleAsText(), 'index3');
@@ -499,7 +548,6 @@ describeWithEnvironment('IndexedDBTreeElement live update', () => {
     os1.indexes.delete('index3');
     model.dispatchEventToListeners(
         Application.IndexedDBModel.Events.DatabaseLoaded, {database: db1, model, entriesUpdated: true});
-    await new Promise(resolve => setTimeout(resolve, 0));
     assert.strictEqual(os1TreeElement.childCount(), 1);
     assert.strictEqual(os1TreeElement.children()[0].titleAsText(), 'index1');
 
@@ -507,20 +555,17 @@ describeWithEnvironment('IndexedDBTreeElement live update', () => {
     db1.objectStores.delete('objectStore2');
     model.dispatchEventToListeners(
         Application.IndexedDBModel.Events.DatabaseLoaded, {database: db1, model, entriesUpdated: true});
-    await new Promise(resolve => setTimeout(resolve, 0));
     assert.strictEqual(db1TreeElement.childCount(), 1);
     assert.strictEqual(os1TreeElement.titleAsText(), 'objectStore1');
 
     // 8. Delete database "database1"
     model.dispatchEventToListeners(Application.IndexedDBModel.Events.DatabaseRemoved, {databaseId: db1Id, model});
-    await new Promise(resolve => setTimeout(resolve, 0));
     assert.strictEqual(indexedDBTreeElement.childCount(), 1);
     assert.strictEqual(indexedDBTreeElement.children()[0].titleAsText(), 'database2');
     assert.strictEqual(indexedDBTreeElement.children()[0].childCount(), 0);
 
     // 9. Delete database "database2"
     model.dispatchEventToListeners(Application.IndexedDBModel.Events.DatabaseRemoved, {databaseId: db2Id, model});
-    await new Promise(resolve => setTimeout(resolve, 0));
     assert.strictEqual(indexedDBTreeElement.childCount(), 0);
   });
 
@@ -546,7 +591,6 @@ describeWithEnvironment('IndexedDBTreeElement live update', () => {
     db1.objectStores.set('objectStore1', os1);
     model.dispatchEventToListeners(Application.IndexedDBModel.Events.DatabaseLoaded,
                                    {database: db1, model, entriesUpdated: true});
-    await new Promise(resolve => setTimeout(resolve, 0));
 
     const db1TreeElement =
         indexedDBTreeElement.children()[0] as Application.ApplicationPanelSidebar.IDBDatabaseTreeElement;
@@ -576,7 +620,6 @@ describeWithEnvironment('IndexedDBTreeElement live update', () => {
 
     os1View.refreshData();
     index1View.refreshData();
-    await new Promise(resolve => setTimeout(resolve, 0));
 
     assert.isNull(os1View.element.querySelector('.stale-data-warning'));
     assert.isNull(index1View.element.querySelector('.stale-data-warning'));
@@ -768,10 +811,10 @@ describeWithEnvironment('IndexedDBTreeElement live update', () => {
         title: 'Test View' as Platform.UIString.LocalizedString,
         viewId: 'test-view',
       });
-      sinon.stub(simpleView, 'toolbarItems').resolves(Lit.nothing);
+      const toolbarItemsStub = sinon.stub(simpleView, 'toolbarItems').resolves(Lit.nothing);
 
       resourcesPanel.showView(simpleView);
-      await new Promise(resolve => setTimeout(resolve, 0));
+      await toolbarItemsStub.firstCall.returnValue;
 
       const toolbar = resourcesPanel.element.querySelector('.resources-toolbar');
       assert.isNotNull(toolbar);
@@ -784,10 +827,10 @@ describeWithEnvironment('IndexedDBTreeElement live update', () => {
         title: 'Test View' as Platform.UIString.LocalizedString,
         viewId: 'test-view',
       });
-      sinon.stub(simpleView, 'toolbarItems').resolves(html`<span>Test Item</span>`);
+      const toolbarItemsStub = sinon.stub(simpleView, 'toolbarItems').resolves(html`<span>Test Item</span>`);
 
       resourcesPanel.showView(simpleView);
-      await new Promise(resolve => setTimeout(resolve, 0));
+      await toolbarItemsStub.firstCall.returnValue;
 
       const toolbar = resourcesPanel.element.querySelector('.resources-toolbar');
       assert.isNotNull(toolbar);

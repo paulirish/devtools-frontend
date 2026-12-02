@@ -17,6 +17,7 @@ import {
   formatVerificationStderr,
   formatVerificationStdout,
 } from './report-helpers.js';
+import type {ScoreResult} from './scorer.js';
 import {
   calculateTrajectoryTokens,
   calculateTrajectoryToolCalls,
@@ -26,8 +27,6 @@ import {
   type Trajectory,
   type TurnTokens,
 } from './trajectory-builder.js';
-
-export const PASS_SCORE_THRESHOLD = 0.7;
 
 export interface FinalizeTaskOptions {
   runId: string;
@@ -46,8 +45,9 @@ export interface FinalizeTaskOptions {
   taskTokens: Map<string, TurnTokens>;
   hasError?: boolean;
   errorMessage?: string;
-  customScore?: number|null;
   gradingOutput?: string;
+  /** Expectations grading result; undefined for tasks without grading files. */
+  grading?: ScoreResult;
 }
 
 export interface HandleTaskFailureOptions {
@@ -98,8 +98,8 @@ export interface RecordTaskCompletionOptions {
   toolCallStats: ToolCallStats;
   tokens: TurnTokens;
   hasError?: boolean;
-  customScore?: number|null;
-  gradingOutput?: string;
+  /** Expectations grading result; undefined for tasks without grading files. */
+  grading?: ScoreResult;
 }
 
 /**
@@ -230,17 +230,18 @@ export function recordTaskCompletion(options: RecordTaskCompletionOptions): void
     toolCallStats,
     tokens,
     hasError = false,
-    customScore,
-    gradingOutput,
+    grading,
   } = options;
-  // Only report a numeric score if a custom/grader score was computed and execution/upload succeeded;
+  // Only report a numeric score when execution/upload succeeded and the task was graded;
   // otherwise emit null so ungraded tasks or execution failures do not skew averages.
-  const score = (!allUploadsSucceeded || hasError) ? null : (customScore ?? null);
-  const status: TaskOutcomeStatus =
-      (!allUploadsSucceeded || hasError || (score !== null && score < PASS_SCORE_THRESHOLD)) ? 'FAILED' : 'PASSED';
-  const wasGraded = (customScore !== undefined && customScore !== null) || gradingOutput !== undefined;
-  const gradingPassed = customScore === undefined || customScore === null || customScore >= PASS_SCORE_THRESHOLD;
-  const gradingStatus: PhaseStatus = wasGraded ? (gradingPassed ? 'SUCCEEDED' : 'FAILED') : 'UNSPECIFIED';
+  const score = (!allUploadsSucceeded || hasError) ? null : (grading?.score ?? null);
+  // A grading error fails the task while its score stays null.
+  const gradingFailed = grading !== undefined && (grading.pass === false || grading.gradingError !== undefined);
+  const status: TaskOutcomeStatus = (!allUploadsSucceeded || hasError || gradingFailed) ? 'FAILED' : 'PASSED';
+  let gradingStatus: PhaseStatus = 'UNSPECIFIED';
+  if (grading) {
+    gradingStatus = gradingFailed ? 'FAILED' : (grading.pass ? 'SUCCEEDED' : 'UNSPECIFIED');
+  }
 
   uploadTaskCompleted({
     taskId,
@@ -269,6 +270,39 @@ export function recordTaskCompletion(options: RecordTaskCompletionOptions): void
   taskStatuses.push({taskId, status, score});
 }
 
+export interface EvalResultOptions {
+  runId: string;
+  taskId: string;
+  target: string;
+  gradingOutput: string;
+  grading: ScoreResult;
+}
+
+/**
+ * Builds the content of `eval_result.json` with the score, pass/fail,
+ * M/P/N summary and check table (id, source, verdict, weight, reason).
+ */
+export function buildEvalResult(options: EvalResultOptions): object {
+  const {runId, taskId, target, gradingOutput, grading} = options;
+  return {
+    runId,
+    taskId,
+    target,
+    score: grading.score,
+    pass: grading.pass,
+    rawScore: grading.rawScore,
+    summary: {
+      maxPoints: grading.maxPoints,
+      earnedPoints: grading.earnedPoints,
+      penaltyPoints: grading.penaltyPoints,
+      criticalFailures: grading.criticalFailures,
+    },
+    checks: grading.checks,
+    gradingError: grading.gradingError ?? null,
+    gradingOutput,
+  };
+}
+
 /**
  * Exports the task trajectory to disk (`outputDir`), uploads all task artifacts,
  * and seals `eval_task_completed.marker`.
@@ -291,8 +325,8 @@ export function finalizeEvalTask(options: FinalizeTaskOptions): string {
     taskTokens,
     hasError = false,
     errorMessage,
-    customScore,
     gradingOutput,
+    grading,
   } = options;
 
   logger.append(`[Task ${taskId}] Finished execution (${durationSeconds}s)`);
@@ -311,13 +345,8 @@ export function finalizeEvalTask(options: FinalizeTaskOptions): string {
     hasError,
     errorMessage,
   });
-  if (gradingOutput) {
-    const evalResultJson = JSON.stringify({
-      runId,
-      target,
-      gradingOutput,
-    },
-                                          null, 2);
+  if (grading && gradingOutput) {
+    const evalResultJson = JSON.stringify(buildEvalResult({runId, taskId, target, gradingOutput, grading}), null, 2);
     const evalResultUploaded = uploadTaskContent(runId, taskId, TaskOutputFile.EVAL_RESULT, evalResultJson);
     const graderLogUploaded = uploadTaskContent(runId, taskId, TaskOutputFile.GRADER_LOG, gradingOutput);
     allUploadsSucceeded = allUploadsSucceeded && evalResultUploaded && graderLogUploaded;
@@ -334,8 +363,7 @@ export function finalizeEvalTask(options: FinalizeTaskOptions): string {
     toolCallStats,
     tokens,
     hasError,
-    customScore,
-    gradingOutput,
+    grading,
   });
 
   return evalOutputPath;

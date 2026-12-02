@@ -20,7 +20,7 @@ import {
   describeWithEnvironment,
   updateHostConfig,
 } from '../../testing/EnvironmentHelpers.js';
-import {expectCall} from '../../testing/ExpectStubCall.js';
+import {expectCall, spyCall} from '../../testing/ExpectStubCall.js';
 import {setupLocaleHooks} from '../../testing/LocaleHelpers.js';
 import {MockCDPConnection} from '../../testing/MockCDPConnection.js';
 import {createStubbedDomNodeWithModels, getMatchedStyles, ruleMatch} from '../../testing/StyleHelpers.js';
@@ -35,6 +35,12 @@ import * as SettingsUI from '../../ui/settings/settings.js';
 import * as PanelsCommon from '../common/common.js';
 
 import * as Elements from './elements.js';
+
+// The values of style properties render asynchronously, and only when their elements are in the document.
+async function renderSection(section: Elements.StylePropertiesSection.StylePropertiesSection): Promise<void> {
+  renderElementIntoDOM(section.element, {allowMultipleChildren: true});
+  await UI.Widget.Widget.allUpdatesComplete;
+}
 
 describe('StylesSidebarPane', () => {
   let node: SDK.DOMModel.DOMNode;
@@ -249,50 +255,81 @@ describe('StylesSidebarPane', () => {
       });
     });
 
-    describe('header view', () => {
-      it('invokes onFilterChanged when filter input changes', () => {
-        const host = new UI.Widget.Widget();
+    describe('view', () => {
+      function createViewInput(overrides: Partial<Elements.StylesSidebarPane.ViewInput> = {}):
+          Elements.StylesSidebarPane.ViewInput {
+        const noop = (): void => {};
+        return {
+          isEditingStyle: false,
+          showNoMatches: false,
+          showSpinner: false,
+          sectionBlocks: [],
+          toolbarItems: [],
+          toolbarPane: null,
+          toolbarPaneAnimation: null,
+          onFilterChanged: noop,
+          onRegexToggled: noop,
+          onToolbarPaneAnimationEnd: noop,
+          onNavigateSection: () => false,
+          onSectionsFocusChanged: noop,
+          onCopy: noop,
+          onToggleSectionBlock: noop,
+          onRevealLayer: noop,
+          ...overrides,
+        };
+      }
+
+      let host: UI.Widget.Widget;
+
+      beforeEach(() => {
+        host = new UI.Widget.Widget();
         renderElementIntoDOM(host);
+      });
+
+      afterEach(() => {
+        host.detach();
+      });
+
+      it('renders editing state class in DEFAULT_VIEW', () => {
+        const target = host.contentElement;
+        Elements.StylesSidebarPane.DEFAULT_VIEW(createViewInput({isEditingStyle: true}), {}, target);
+        const pane = target.querySelector('.styles-pane');
+        assert.exists(pane);
+        assert.isTrue(pane.classList.contains('is-editing-style'));
+        assert.isTrue(target.classList.contains('flex-none'));
+      });
+
+      it('renders empty message when showNoMatches is true in DEFAULT_VIEW', () => {
+        const target = host.contentElement;
+        Elements.StylesSidebarPane.DEFAULT_VIEW(createViewInput({showNoMatches: true}), {}, target);
+        const noMatches = target.querySelector<HTMLElement>('.gray-info-message');
+        assert.exists(noMatches);
+        assert.isFalse(noMatches.hidden);
+      });
+
+      it('renders loading spinner when showSpinner is true in DEFAULT_VIEW', () => {
+        const target = host.contentElement;
+        Elements.StylesSidebarPane.DEFAULT_VIEW(createViewInput({showSpinner: true}), {}, target);
+        assert.exists(target.querySelector('.spinner'));
+      });
+
+      it('forwards filter input changes in DEFAULT_VIEW', () => {
+        const target = host.contentElement;
         const onFilterChanged = sinon.spy();
-        Elements.StylesSidebarPane.DEFAULT_HEADER_VIEW(
-            {
-              showNoMatches: false,
-              toolbarItems: [],
-              toolbarPane: null,
-              toolbarPaneAnimation: null,
-              onFilterChanged,
-              onRegexToggled: () => {},
-              onToolbarPaneAnimationEnd: () => {},
-            },
-            undefined,
-            host.contentElement,
-        );
-        const filterInput = host.contentElement.querySelector('devtools-toolbar-input[type="filter"]');
-        assert.exists(filterInput);
-        filterInput.dispatchEvent(new CustomEvent('change', {detail: 'color'}));
+        Elements.StylesSidebarPane.DEFAULT_VIEW(createViewInput({onFilterChanged}), {}, target);
+        target.querySelector('devtools-toolbar-input[type="filter"]')?.dispatchEvent(new CustomEvent('change', {
+          detail: 'color',
+        }));
         sinon.assert.calledOnceWithExactly(onFilterChanged, 'color');
       });
 
-      it('renders no-matches message when showNoMatches is true', () => {
-        const host = new UI.Widget.Widget();
-        renderElementIntoDOM(host);
-        Elements.StylesSidebarPane.DEFAULT_HEADER_VIEW(
-            {
-              showNoMatches: true,
-              toolbarItems: [],
-              toolbarPane: null,
-              toolbarPaneAnimation: null,
-              onFilterChanged: () => {},
-              onRegexToggled: () => {},
-              onToolbarPaneAnimationEnd: () => {},
-            },
-            undefined,
-            host.contentElement,
-        );
-        const noMatches = host.contentElement.querySelector<HTMLElement>('.gray-info-message');
-        assert.exists(noMatches);
-        assert.isFalse(noMatches.hidden);
-        assert.strictEqual(noMatches.textContent, 'No matching selector or style');
+      it('forwards list keyboard navigation in DEFAULT_VIEW', () => {
+        const target = host.contentElement;
+        const onNavigateSection = sinon.stub<[string], boolean>().returns(true);
+        Elements.StylesSidebarPane.DEFAULT_VIEW(createViewInput({onNavigateSection}), {}, target);
+        target.querySelector<HTMLElement>('[role="list"]')
+            ?.dispatchEvent(new KeyboardEvent('keydown', {key: 'ArrowDown', bubbles: true}));
+        sinon.assert.calledOnceWithExactly(onNavigateSection, 'ArrowDown');
       });
     });
 
@@ -442,7 +479,7 @@ describe('StylesSidebarPane', () => {
             matchedStyles, new Map(), new Map(), null);
 
         assert.lengthOf(sectionBlocks, 2);
-        assert.strictEqual(sectionBlocks[1].titleElement()?.textContent, '@position-try --try-one');
+        assert.strictEqual(sectionBlocks[1].titleText(), '@position-try --try-one');
         assert.lengthOf(sectionBlocks[1].sections, 1);
         assert.instanceOf(sectionBlocks[1].sections[0], Elements.StylePropertiesSection.PositionTryRuleSection);
       });
@@ -493,10 +530,10 @@ describe('StylesSidebarPane', () => {
 
         assert.lengthOf(sectionBlocks, 3);
         const inheritedBlock = sectionBlocks[1];
-        assert.strictEqual(inheritedBlock.titleElement()?.textContent, 'Inherited from ');
+        assert.strictEqual(inheritedBlock.titleText(), 'Inherited from ');
         assert.lengthOf(inheritedBlock.childBlocks, 1);
         const layerBlock = inheritedBlock.childBlocks[0];
-        assert.strictEqual(layerBlock.titleElement()?.textContent, 'Layermylayer');
+        assert.strictEqual(layerBlock.titleText(), 'Layermylayer');
 
         const elementStyleSections = sectionBlocks[0].sections;
         const inheritedStyleSections = layerBlock.sections;
@@ -507,8 +544,8 @@ describe('StylesSidebarPane', () => {
 
         assert.isTrue(elementStyleSections[0].element.classList.contains('hidden'));
         assert.isFalse(inheritedStyleSections[0].element.classList.contains('hidden'));
-        assert.isFalse(inheritedBlock.titleElement()?.classList.contains('hidden'));
-        assert.isFalse(layerBlock.titleElement()?.classList.contains('hidden'));
+        assert.isFalse(inheritedBlock.isHidden());
+        assert.isFalse(layerBlock.isHidden());
 
         // Filter to something that matches nothing.
         stylesSidebarPane.setFilter(/display/i);
@@ -516,8 +553,8 @@ describe('StylesSidebarPane', () => {
 
         assert.isTrue(elementStyleSections[0].element.classList.contains('hidden'));
         assert.isTrue(inheritedStyleSections[0].element.classList.contains('hidden'));
-        assert.isTrue(inheritedBlock.titleElement()?.classList.contains('hidden'));
-        assert.isTrue(layerBlock.titleElement()?.classList.contains('hidden'));
+        assert.isTrue(inheritedBlock.isHidden());
+        assert.isTrue(layerBlock.isHidden());
 
         // Clear filter.
         stylesSidebarPane.setFilter(null);
@@ -525,8 +562,8 @@ describe('StylesSidebarPane', () => {
 
         assert.isFalse(elementStyleSections[0].element.classList.contains('hidden'));
         assert.isFalse(inheritedStyleSections[0].element.classList.contains('hidden'));
-        assert.isFalse(inheritedBlock.titleElement()?.classList.contains('hidden'));
-        assert.isFalse(layerBlock.titleElement()?.classList.contains('hidden'));
+        assert.isFalse(inheritedBlock.isHidden());
+        assert.isFalse(layerBlock.isHidden());
       });
 
       it('hides sidebar separators when filtering results', async () => {
@@ -615,20 +652,17 @@ describe('StylesSidebarPane', () => {
         // Block 4 represents the pseudo ::after element.
         assert.lengthOf(sectionBlocks, 5);
 
-        assert.isNull(sectionBlocks[0].titleElement());
-        assert.exists(sectionBlocks[1].titleElement());
-        assert.exists(sectionBlocks[2].titleElement());
-        assert.exists(sectionBlocks[3].titleElement());
-        assert.exists(sectionBlocks[4].titleElement());
+        assert.isNull(sectionBlocks[0].title);
+        assert.exists(sectionBlocks[1].title);
+        assert.exists(sectionBlocks[2].title);
+        assert.exists(sectionBlocks[3].title);
+        assert.exists(sectionBlocks[4].title);
 
-        // Define a helper function to assert the visibility of block title elements.
+        // Define a helper function to assert the visibility of block titles.
         const assertBlockVisibility = (expectedVisibilities: boolean[]) => {
           for (let i = 1; i < sectionBlocks.length; i++) {
-            const titleEl = sectionBlocks[i].titleElement();
-            if (titleEl) {
-              const isHidden = titleEl.classList.contains('hidden');
-              assert.strictEqual(!isHidden, expectedVisibilities[i - 1], `Block ${i} visibility mismatch`);
-            }
+            const isHidden = sectionBlocks[i].isHidden();
+            assert.strictEqual(!isHidden, expectedVisibilities[i - 1], `Block ${i} visibility mismatch`);
           }
         };
 
@@ -700,7 +734,7 @@ describe('StylesSidebarPane', () => {
             matchedStyles, new Map(), new Map(), null);
 
         const blocks = sectionBlocks.slice(1).map(block => ({
-                                                    title: block.titleElement()?.textContent,
+                                                    title: block.titleText(),
                                                     sections: block.sections.map(section => section.headerText()),
                                                   }));
         assert.deepEqual(blocks, [
@@ -1699,7 +1733,7 @@ describe('StylesSidebarPane', () => {
           await stylesSidebarPane.rebuildSectionsForMatchedStyleRulesForTest(matchedStyles, new Map(), new Map(), null);
 
       assert.lengthOf(sectionBlocks, 2);
-      assert.strictEqual(sectionBlocks[1].titleElement()?.textContent, 'Other @rules');
+      assert.strictEqual(sectionBlocks[1].titleText(), 'Other @rules');
       assert.lengthOf(sectionBlocks[1].sections, 3);
       const contents = [
         '@font-palette-values --palette {    font-family: Bixa;    override-colors: 0 red;}',
@@ -1709,6 +1743,7 @@ describe('StylesSidebarPane', () => {
       for (let i = 0; i < 3; i++) {
         const section = sectionBlocks[1].sections[i];
         assert.instanceOf(section, Elements.StylePropertiesSection.AtRuleSection);
+        await renderSection(section);
         assert.strictEqual(section.element.deepTextContent(), contents[i]);
       }
     });
@@ -1778,9 +1813,10 @@ describe('StylesSidebarPane', () => {
           await stylesSidebarPane.rebuildSectionsForMatchedStyleRulesForTest(matchedStyles, new Map(), new Map(), null);
 
       assert.lengthOf(sectionBlocks, 2);
-      assert.strictEqual(sectionBlocks[1].titleElement()?.textContent, '@function');
+      assert.strictEqual(sectionBlocks[1].titleText(), '@function');
       assert.lengthOf(sectionBlocks[1].sections, 1);
       assert.instanceOf(sectionBlocks[1].sections[0], Elements.StylePropertiesSection.FunctionRuleSection);
+      await renderSection(sectionBlocks[1].sections[0]);
       assert.strictEqual(
           sectionBlocks[1].sections[0].element.deepTextContent().replaceAll(/\s+/g, ' ').trim(),
           '--f(--x, --y) { @media (width > 400px) { @container --foo (width > 300px) { @supports (color: red) { result: var(--y); } } } result: var(--x);}');
@@ -1842,10 +1878,12 @@ describe('StylesSidebarPane', () => {
           await stylesSidebarPane.rebuildSectionsForMatchedStyleRulesForTest(matchedStyles, new Map(), new Map(), null);
 
       assert.lengthOf(sectionBlocks, 2);
-      assert.strictEqual(sectionBlocks[1].titleElement()?.textContent, '@function');
+      assert.strictEqual(sectionBlocks[1].titleText(), '@function');
       assert.lengthOf(sectionBlocks[1].sections, 2);
       assert.instanceOf(sectionBlocks[1].sections[0], Elements.StylePropertiesSection.FunctionRuleSection);
       assert.instanceOf(sectionBlocks[1].sections[1], Elements.StylePropertiesSection.FunctionRuleSection);
+      await renderSection(sectionBlocks[1].sections[0]);
+      await renderSection(sectionBlocks[1].sections[1]);
 
       assert.strictEqual(sectionBlocks[1].sections[0].element.deepTextContent().replaceAll(/\s+/g, ' ').trim(),
                          '--f() { result: red;}');
@@ -1921,11 +1959,12 @@ describe('StylesSidebarPane', () => {
         assert.isTrue(blankSection.isBlank);
 
         // Commit with an invalid selector.
+        const sectionRemoved = spyCall(stylesSidebarPane, 'removeSection');
         blankSection.editingSelectorCommitted(blankSection.element, '@keyframes shake', '@keyframes shake', undefined,
                                               'forward');
 
-        // Wait for the async addRule to complete and microtasks to process.
-        await new Promise(resolve => setTimeout(resolve, 0));
+        // Wait for the async addRule to complete and the blank section to be removed.
+        await sectionRemoved;
 
         // The addRule should have been called.
         sinon.assert.calledOnce(addRuleStub);
@@ -2193,6 +2232,7 @@ describe('StylesSidebarPane', () => {
             const sectionBlocks = await stylesSidebarPane.rebuildSectionsForMatchedStyleRulesForTest(
                 matchedStyles, new Map(), new Map(), null);
             assert.lengthOf(sectionBlocks[0].sections, 1);
+            await renderSection(sectionBlocks[0].sections[0]);
             assert.include(sectionBlocks[0].sections[0].propertiesTreeOutline.contentElement.textContent,
                            'color: blue;');
 
@@ -2200,6 +2240,7 @@ describe('StylesSidebarPane', () => {
                 expectCall(sinon.stub(stylesSidebarPane, 'handledComputedStyleChangedForTest'));
             stylesSidebarPane.onComputedStyleChanged();
             await handledComputedStyleChanged;
+            await UI.Widget.Widget.allUpdatesComplete;
 
             assert.include(sectionBlocks[0].sections[0].propertiesTreeOutline.contentElement.textContent,
                            'color: red;');
@@ -2316,6 +2357,7 @@ describe('StylesSidebarPane', () => {
             const sectionBlocks = await stylesSidebarPane.rebuildSectionsForMatchedStyleRulesForTest(
                 matchedStyles, new Map(), new Map(), null);
             assert.lengthOf(sectionBlocks[0].sections, 1);
+            await renderSection(sectionBlocks[0].sections[0]);
             assert.include(sectionBlocks[0].sections[0].propertiesTreeOutline.contentElement.textContent,
                            'color: blue;');
 
@@ -2323,6 +2365,7 @@ describe('StylesSidebarPane', () => {
                 expectCall(sinon.stub(stylesSidebarPane, 'handledComputedStyleChangedForTest'));
             stylesSidebarPane.onComputedStyleChanged();
             await handledComputedStyleChanged;
+            await UI.Widget.Widget.allUpdatesComplete;
 
             assert.include(sectionBlocks[0].sections[0].propertiesTreeOutline.contentElement.textContent,
                            'color: red;');
@@ -2446,6 +2489,7 @@ describe('StylesSidebarPane', () => {
                  const sectionBlocks = await stylesSidebarPane.rebuildSectionsForMatchedStyleRulesForTest(
                      matchedStyles, new Map(), new Map(), null);
                  assert.lengthOf(sectionBlocks[1].sections, 1);
+                 await renderSection(sectionBlocks[1].sections[0]);
                  assert.include(sectionBlocks[1].sections[0].propertiesTreeOutline.contentElement.textContent,
                                 'color: blue;');
 
@@ -2453,6 +2497,7 @@ describe('StylesSidebarPane', () => {
                      expectCall(sinon.stub(stylesSidebarPane, 'handledComputedStyleChangedForTest'));
                  stylesSidebarPane.onComputedStyleChanged();
                  await handledComputedStyleChanged;
+                 await UI.Widget.Widget.allUpdatesComplete;
 
                  assert.include(sectionBlocks[1].sections[0].propertiesTreeOutline.contentElement.textContent,
                                 'color: red;');
@@ -2608,8 +2653,6 @@ describe('StylesSidebarPane', () => {
         }
       }
 
-      const timeout = (time: number) => new Promise<void>(resolve => setTimeout(resolve, time));
-
       const elements: number[] = [];
 
       const callbacks = new QuickIdleCallbackManager();
@@ -2617,12 +2660,11 @@ describe('StylesSidebarPane', () => {
       callbacks.schedule(() => elements.push(1));
       callbacks.schedule(() => elements.push(2));
       callbacks.schedule(() => elements.push(3));
-      await timeout(10);
+      await callbacks.awaitDone();
       callbacks.schedule(() => elements.push(4));
       callbacks.schedule(() => elements.push(5));
       callbacks.schedule(() => elements.push(6));
       callbacks.schedule(() => elements.push(7));
-      await timeout(10);
 
       await callbacks.awaitDone();
 
@@ -4345,7 +4387,7 @@ describeWithEnvironment('StylesSidebarPane Inactive Styles', () => {
     stylesSidebarPane.sectionBlocks = blocks1;
 
     assert.lengthOf(blocks1, 2);
-    assert.strictEqual(blocks1[1].titleElement()?.textContent, '@property');
+    assert.strictEqual(blocks1[1].titleText(), '@property');
 
     // 2. State 2: Animation starts. @keyframes matches in addition to @property.
     // In CSS cascade order, @keyframes appears before @property.
@@ -4361,8 +4403,8 @@ describeWithEnvironment('StylesSidebarPane Inactive Styles', () => {
     stylesSidebarPane.sectionBlocks = blocks2;
 
     assert.lengthOf(blocks2, 3);
-    assert.strictEqual(blocks2[1].titleElement()?.textContent, '@keyframes my-animation');
-    assert.strictEqual(blocks2[2].titleElement()?.textContent, '@property');
+    assert.strictEqual(blocks2[1].titleText(), '@keyframes my-animation');
+    assert.strictEqual(blocks2[2].titleText(), '@property');
 
     // 3. State 3: Animation stops. @keyframes becomes inactive.
     // The relative ordering of blocks (@keyframes before @property) should be preserved.
@@ -4371,8 +4413,8 @@ describeWithEnvironment('StylesSidebarPane Inactive Styles', () => {
     stylesSidebarPane.sectionBlocks = blocks3;
 
     assert.lengthOf(blocks3, 3);
-    assert.strictEqual(blocks3[1].titleElement()?.textContent, '@keyframes my-animation');
-    assert.strictEqual(blocks3[2].titleElement()?.textContent, '@property');
+    assert.strictEqual(blocks3[1].titleText(), '@keyframes my-animation');
+    assert.strictEqual(blocks3[2].titleText(), '@property');
     assert.isTrue(blocks3[1].sections[0].isInactive(), '@keyframes section should be marked inactive');
     assert.isFalse(blocks3[2].sections[0].isInactive(), '@property section should remain active');
   });
@@ -4612,7 +4654,7 @@ describeWithEnvironment('StylesSidebarPane Inactive Styles', () => {
 
     // Verify filtering by a property only in the child layer block keeps the inherited parent block's title visible.
     stylesSidebarPane.setFilter(/font-size/i);
-    assert.isFalse(inheritedBlock2.titleElement()?.classList.contains('hidden'),
+    assert.isFalse(inheritedBlock2.isHidden(),
                    'Parent block title should remain visible when child block has a matching section');
   });
 });
@@ -4679,6 +4721,7 @@ describeWithEnvironment('StylesSidebarPane updates, completions, and media/keyfr
 
   it('supports keyboard arrow navigation between sections in StylesSidebarPane', async () => {
     renderElementIntoDOM(stylesSidebarPane);
+    await stylesSidebarPane.updateComplete;
     const matchedStyles = await getMatchedStyles({
       connection,
       cssModel,
@@ -4713,6 +4756,7 @@ describeWithEnvironment('StylesSidebarPane updates, completions, and media/keyfr
       propertyUILocation: () => null,
     } as unknown as Bindings.CSSWorkspaceBinding.CSSWorkspaceBinding);
     renderElementIntoDOM(stylesSidebarPane);
+    await stylesSidebarPane.updateComplete;
     const styleSheetId = 'nav-sheet' as Protocol.DOM.StyleSheetId;
     const range = {startLine: 0, startColumn: 0, endLine: 0, endColumn: 11};
     cssModel.styleSheetAdded({
@@ -4938,7 +4982,7 @@ describeWithEnvironment('StylesSidebarPane updates, completions, and media/keyfr
     const blocks =
         await stylesSidebarPane.rebuildSectionsForMatchedStyleRulesForTest(matchedStyles, new Map(), new Map(), null);
     assert.lengthOf(blocks, 2);
-    assert.strictEqual(blocks[1].titleElement()?.textContent, '@keyframes fadeIn');
+    assert.strictEqual(blocks[1].titleText(), '@keyframes fadeIn');
     assert.lengthOf(blocks[1].sections, 2);
     assert.strictEqual(blocks[1].sections[0].headerText(), '0%');
     assert.strictEqual(blocks[1].sections[1].headerText(), '100%');
@@ -4962,7 +5006,7 @@ describeWithEnvironment('StylesSidebarPane updates, completions, and media/keyfr
     const blocks = await stylesSidebarPane.rebuildSectionsForMatchedStyleRulesForTest(
         matchedStyles, new Map([['display', 'none']]), new Map(), null);
     assert.lengthOf(blocks, 2);
-    assert.strictEqual(blocks[1].titleElement()?.textContent, '@keyframes slide');
+    assert.strictEqual(blocks[1].titleText(), '@keyframes slide');
     assert.strictEqual(blocks[1].sections[0].headerText(), '50%');
   });
 

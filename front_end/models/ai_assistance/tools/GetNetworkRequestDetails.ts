@@ -25,20 +25,27 @@ const UIStringsNotTranslate = {
 
 const lockedString = i18n.i18n.lockedString;
 
+/**
+ * Matches single-index `eventKey` strings from `Trace.EventsSerializer#keyForEvent()`
+ * in `(eventKey: ...)` trace tool output. Examples include `"s-760"` for
+ * `EventKeyType.SYNTHETIC_EVENT` network requests and `"r-1234"` for `EventKeyType.RAW_EVENT`.
+ */
+const TRACE_EVENT_KEY_REGEX = /^[a-z]+-\d+$/;
+
 export interface GetNetworkRequestDetailsArgs extends ToolArgs {
   id: string;
 }
 
 /**
  * A tool that retrieves detailed information about a specific network request.
- * The details include request/response headers, status code, timings, and the response body.
+ * The details include request/response headers, status code, timings, the response body, and the request initiator chain.
  */
 export class GetNetworkRequestDetailsTool implements
     DataTool<GetNetworkRequestDetailsArgs, unknown, BaseToolCapability&OriginLockCapability> {
   readonly name: ToolName = ToolName.GET_NETWORK_REQUEST_DETAILS;
   readonly permissionPrompt: PermissionPrompt = PermissionPrompt.NEVER;
   readonly description: string =
-      'Retrieves the full headers, timing, status, and body details of a specific network request by ID.';
+      'Retrieves the full headers, timing, status, body, and initiator chain details of a specific network request by ID.';
 
   readonly #networkLog?: Logs.NetworkLog.NetworkLog;
 
@@ -97,6 +104,15 @@ export class GetNetworkRequestDetailsTool implements
     });
 
     if (!request) {
+      // Trace tools such as getInsightDetails label network events with eventKey strings
+      // rather than NetworkLog request IDs. Return a redirect hint instead of querying
+      // PerformanceTraceContext, which lacks response bodies and NetworkLog origin-lock checks.
+      if (TRACE_EVENT_KEY_REGEX.test(args.id)) {
+        return {
+          error: `No request found. "${
+              args.id}" is a performance trace eventKey, not a network request ID. Use getTraceEventByKey to inspect trace events, or call listNetworkRequests to find network request IDs.`,
+        };
+      }
       return {
         error: 'No request found',
       };

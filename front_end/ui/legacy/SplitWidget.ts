@@ -58,6 +58,7 @@ export class SplitWidget extends SplitWidgetBase {
   #showMode: ShowMode = ShowMode.BOTH;
   #savedShowMode: ShowMode;
   #autoAdjustOrientation = false;
+  #noDefaultSplitter = false;
   readonly #zoomManager = ZoomManager.instance();
 
   constructor(
@@ -112,6 +113,7 @@ export class SplitWidget extends SplitWidgetBase {
     });
     this.#resizerElement = this.contentElement.createChild('div', 'shadow-split-widget-resizer');
     this.#resizerElement.setAttribute('jslog', `${VisualLogging.resizer().track({drag: true})}`);
+    this.#resizerElement.setAttribute('part', 'resizer');
 
     this.#resizerWidget = new SimpleResizerWidget();
     this.#resizerWidget.setEnabled(true);
@@ -232,10 +234,6 @@ export class SplitWidget extends SplitWidgetBase {
 
   sidebarWidget(): AnyWidget|null {
     return this.#sidebarWidget;
-  }
-
-  sidebarElement(): HTMLElement {
-    return this.#sidebarElement;
   }
 
   override childWasDetached(widget: Widget): void {
@@ -393,7 +391,7 @@ export class SplitWidget extends SplitWidgetBase {
     this.#cancelAnimation();
     this.#mainElement.classList.remove('maximized', 'hidden');
     this.#sidebarElement.classList.remove('maximized', 'hidden');
-    this.#resizerElement.classList.remove('hidden');
+    this.#resizerElement.classList.toggle('hidden', this.#noDefaultSplitter);
     this.setResizable(true);
 
     // Make sure main is the first in the children list.
@@ -759,9 +757,10 @@ export class SplitWidget extends SplitWidgetBase {
   }
 
   hideDefaultResizer(noSplitter?: boolean): void {
-    this.#resizerElement.classList.toggle('hidden', Boolean(noSplitter));
+    this.#noDefaultSplitter = Boolean(noSplitter);
+    this.#resizerElement.classList.toggle('hidden', this.#showMode !== ShowMode.BOTH || this.#noDefaultSplitter);
     this.uninstallResizer(this.#resizerElement);
-    this.#sidebarElement.classList.toggle('no-default-splitter', Boolean(noSplitter));
+    this.#sidebarElement.classList.toggle('no-default-splitter', this.#noDefaultSplitter);
   }
 
   installResizer(resizerElement: Element): void {
@@ -777,6 +776,30 @@ export class SplitWidget extends SplitWidgetBase {
       this.installResizer(resizer);
     } else {
       this.uninstallResizer(resizer);
+    }
+  }
+
+  setCustomResizers(elements: Element[]|null, noSplitter = false): void {
+    if (elements === null) {
+      for (const el of this.#resizerWidget.elements()) {
+        if (el !== this.#resizerElement) {
+          this.uninstallResizer(el);
+        }
+      }
+      this.#noDefaultSplitter = false;
+      this.#resizerElement.classList.toggle('hidden', this.#showMode !== ShowMode.BOTH);
+      this.#sidebarElement.classList.remove('no-default-splitter');
+      this.installResizer(this.#resizerElement);
+      return;
+    }
+    this.hideDefaultResizer(noSplitter);
+    for (const el of this.#resizerWidget.elements()) {
+      if (!elements.includes(el)) {
+        this.uninstallResizer(el);
+      }
+    }
+    for (const el of elements) {
+      this.installResizer(el);
     }
   }
 
@@ -917,24 +940,49 @@ export class SplitWidget extends SplitWidgetBase {
 
 export type ShowAttribute = 'main'|'sidebar'|'both';
 
+/**
+ * `<devtools-split-view>` hosts a `SplitWidget`.
+ *
+ * `direction`, `sidebar-position`, `show`, `resizer`, and `no-splitter` can
+ * change at any time. `resizer` accepts space-separated element IDs of custom
+ * resizer handles (resolving `<devtools-tabbed-pane>` to its header element)
+ * and disables the built-in resizer; `no-splitter` also hides the default
+ * splitter border. `name`, `sidebar-initial-size`, `sidebar-initial-width`,
+ * `sidebar-initial-height`, and `constraints-in-dip` are only read when
+ * the widget is created.
+ */
 export class SplitWidgetElement extends WidgetElement<SplitWidget> {
-  static readonly observedAttributes: string[] = ['direction', 'sidebar-position', 'sidebar-initial-size', 'show'];
+  static readonly observedAttributes: string[] =
+      ['direction', 'sidebar-position', 'sidebar-initial-size', 'show', 'resizer', 'no-splitter'];
+
+  readonly #resizerObserver = new MutationObserver(records => {
+    if (this.#hasRelevantResizerMutation(records)) {
+      this.#syncResizers();
+    }
+  });
+  #observedResizerTarget: Node|null = null;
+  #resolvedResizerElements = new Set<Element>();
+  #hasCustomResizers = false;
 
   constructor() {
     super();
 
     registerWidgetConfig(this, widgetConfig(element => {
+                           const splitElement = element as SplitWidgetElement;
                            const vertical = element.getAttribute('direction') === 'column';
                            const autoAdjustOrientation = element.getAttribute('direction') === 'auto';
                            const secondIsSidebar = element.getAttribute('sidebar-position') === 'second';
                            const settingName = element.getAttribute('name') ?? undefined;
                            const sidebarSize = parseFloat(element.getAttribute('sidebar-initial-size') || '');
-                           const defaultSidebarWidth = !isNaN(sidebarSize) ? sidebarSize : undefined;
-                           const defaultSidebarHeight = !isNaN(sidebarSize) ? sidebarSize : undefined;
+                           const sidebarWidth = parseFloat(element.getAttribute('sidebar-initial-width') || '');
+                           const sidebarHeight = parseFloat(element.getAttribute('sidebar-initial-height') || '');
+                           const fallbackSize = !isNaN(sidebarSize) ? sidebarSize : 200;
+                           const defaultSidebarWidth = !isNaN(sidebarWidth) ? sidebarWidth : fallbackSize;
+                           const defaultSidebarHeight = !isNaN(sidebarHeight) ? sidebarHeight : fallbackSize;
 
-                           const widget = new SplitWidget(
-                               vertical, secondIsSidebar, settingName, defaultSidebarWidth, defaultSidebarHeight,
-                               /* constraintsInDip=*/ false, element as SplitWidgetElement);
+                           const widget = new SplitWidget(vertical, secondIsSidebar, settingName, defaultSidebarWidth,
+                                                          defaultSidebarHeight,
+                                                          element.hasAttribute('constraints-in-dip'), splitElement);
 
                            if (element.getAttribute('sidebar-initial-size') === 'minimized') {
                              widget.setSidebarMinimized(true);
@@ -948,6 +996,7 @@ export class SplitWidgetElement extends WidgetElement<SplitWidget> {
                            } else if (show === 'sidebar') {
                              widget.hideMain();
                            }
+                           splitElement.#syncResizers(widget);
                            widget.addEventListener(Events.SHOW_MODE_CHANGED, () => {
                              element.dispatchEvent(new CustomEvent('change', {detail: widget.showMode()}));
                            });
@@ -956,7 +1005,143 @@ export class SplitWidgetElement extends WidgetElement<SplitWidget> {
                          }));
   }
 
-  attributeChangedCallback(name: string, _oldValue: string, newValue: string): void {
+  override connectedCallback(): void {
+    super.connectedCallback();
+    this.#syncResizers();
+  }
+
+  override disconnectedCallback(): void {
+    super.disconnectedCallback();
+    this.#disconnectResizerObserver();
+    this.#syncResizers();
+  }
+
+  #disconnectResizerObserver(): void {
+    this.#resizerObserver.disconnect();
+    this.#observedResizerTarget = null;
+  }
+
+  #updateResizerObserver(needsExternalScope: boolean): void {
+    if (!this.isConnected || !this.hasAttribute('resizer')) {
+      this.#disconnectResizerObserver();
+      return;
+    }
+    const target =
+        needsExternalScope ? (this.parentElement?.closest('devtools-split-view') ?? this.getRootNode()) : this;
+    if (this.#observedResizerTarget === target) {
+      return;
+    }
+    this.#resizerObserver.disconnect();
+    this.#observedResizerTarget = target;
+    this.#resizerObserver.observe(target, {
+      subtree: true,
+      childList: true,
+      attributes: true,
+      attributeOldValue: true,
+      attributeFilter: ['id'],
+    });
+  }
+
+  #hasRelevantResizerMutation(records: MutationRecord[]): boolean {
+    const resizerAttr = this.getAttribute('resizer');
+    if (!resizerAttr) {
+      return false;
+    }
+    const ids = new Set(resizerAttr.split(/\s+/).filter(Boolean));
+    if (ids.size === 0) {
+      return false;
+    }
+    const selector = [...ids].map(id => `#${CSS.escape(id)}`).join(',');
+    const nodeTouchesResizer = (node: Node): boolean => {
+      if (!(node instanceof Element)) {
+        return false;
+      }
+      if ((node.id && ids.has(node.id)) || this.#resolvedResizerElements.has(node)) {
+        return true;
+      }
+      for (const tracked of this.#resolvedResizerElements) {
+        if (node.contains(tracked)) {
+          return true;
+        }
+      }
+      return Boolean(node.querySelector(selector));
+    };
+    for (const record of records) {
+      if (record.type === 'attributes') {
+        const target = record.target;
+        if ((record.oldValue && ids.has(record.oldValue)) ||
+            (target instanceof Element &&
+             ((target.id && ids.has(target.id)) || this.#resolvedResizerElements.has(target)))) {
+          return true;
+        }
+        continue;
+      }
+      for (const node of record.addedNodes) {
+        if (nodeTouchesResizer(node)) {
+          return true;
+        }
+      }
+      for (const node of record.removedNodes) {
+        if (nodeTouchesResizer(node)) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  #syncResizers(widget = Widget.get(this) as SplitWidget | null): void {
+    if (!widget) {
+      this.#updateResizerObserver(this.hasAttribute('resizer'));
+      return;
+    }
+    const resizerAttr = this.isConnected ? this.getAttribute('resizer') : null;
+    if (resizerAttr === null) {
+      this.#resolvedResizerElements.clear();
+      this.#disconnectResizerObserver();
+      if (this.#hasCustomResizers) {
+        this.#hasCustomResizers = false;
+        widget.setCustomResizers(null);
+      }
+      return;
+    }
+    this.#hasCustomResizers = true;
+    const ids = resizerAttr.split(/\s+/).filter(Boolean);
+    const root = this.getRootNode();
+    const parentSplit = this.parentElement?.closest('devtools-split-view') ?? null;
+    const resolvedMatches = new Set<Element>();
+    const elements: Element[] = [];
+    let needsExternalScope = false;
+    for (const id of ids) {
+      const selector = `#${CSS.escape(id)}`;
+      let match = this.querySelector(selector);
+      if (match && match.closest('devtools-split-view') !== this) {
+        match = null;
+      }
+      if (!match) {
+        needsExternalScope = true;
+        if (root instanceof Document || root instanceof ShadowRoot || root instanceof Element) {
+          const candidate = root.querySelector(selector);
+          if (candidate && candidate.closest('devtools-split-view') === parentSplit) {
+            match = candidate;
+          }
+        }
+      }
+      if (match) {
+        resolvedMatches.add(match);
+        elements.push(match instanceof WidgetElement ? match.resizerElement() : match);
+      }
+    }
+    this.#resolvedResizerElements = resolvedMatches;
+    this.#updateResizerObserver(needsExternalScope);
+    widget.setCustomResizers(elements, this.hasAttribute('no-splitter'));
+  }
+
+  attributeChangedCallback(name: string, _oldValue: string|null, newValue: string|null): void {
+    if (name === 'resizer' || name === 'no-splitter') {
+      this.#syncResizers();
+      return;
+    }
     const widget = Widget.get(this) as SplitWidget | null;
     if (!widget) {
       return;
@@ -968,17 +1153,29 @@ export class SplitWidgetElement extends WidgetElement<SplitWidget> {
       widget.setSecondIsSidebar(newValue === 'second');
     } else if (name === 'show') {
       if (newValue === 'main') {
-        widget.hideSidebar();
+        if (widget.showMode() !== ShowMode.ONLY_MAIN) {
+          widget.hideSidebar();
+        }
       } else if (newValue === 'sidebar') {
-        widget.hideMain();
+        if (widget.showMode() !== ShowMode.ONLY_SIDEBAR) {
+          widget.hideMain();
+        }
       } else if (newValue === 'both' || newValue === null) {
-        widget.showBoth();
+        if (widget.showMode() !== ShowMode.BOTH) {
+          widget.showBoth();
+        }
       }
     }
   }
 }
 
 customElements.define('devtools-split-view', SplitWidgetElement);
+
+declare global {
+  interface HTMLElementTagNameMap {
+    'devtools-split-view': SplitWidgetElement;
+  }
+}
 
 export const enum ShowMode {
   BOTH = 'Both',

@@ -13,7 +13,9 @@ import {deinitializeGlobalVars, initializeGlobalVars} from '../../testing/Enviro
 import {allThreadEntriesInTrace, renderWidgetInVbox} from '../../testing/TraceHelpers.js';
 import {makeCompleteEvent} from '../../testing/TraceHelpersCore.js';
 import {TraceLoader} from '../../testing/TraceLoader.js';
+import type * as Buttons from '../../ui/components/buttons/buttons.js';
 import * as RenderCoordinator from '../../ui/components/render_coordinator/render_coordinator.js';
+import * as Components from '../../ui/legacy/components/utils/utils.js';
 import * as UI from '../../ui/legacy/legacy.js';
 
 import * as Timeline from './timeline.js';
@@ -196,7 +198,7 @@ describe('TimelineTreeView', function() {
       const secondRow = eventTreeView.dataGridElementForEvent(secondEvent);
       assert.isNotNull(secondRow);
       eventTreeView.highlightEventInTree(secondEvent);
-      assert.strictEqual(secondRow.style.backgroundColor, 'var(--sys-color-yellow-container)');
+      assert.isTrue(secondRow.classList.contains('highlighted'));
 
       // Selecting another top-level event narrows/refreshes without grid walks.
       eventTreeView.activeSelection = Timeline.TimelineSelection.selectionFromEvent(thirdEvent);
@@ -409,21 +411,21 @@ describe('TimelineTreeView', function() {
       await RenderCoordinator.done();
 
       assert.isNull(callTreeView.detailsView.element.querySelector('.empty-state'));
-      assert.isTrue(callTreeView.detailsView.element.contains(callTreeView.stackView.element));
+      assert.isNotNull(callTreeView.detailsView.element.querySelector('devtools-data-grid'));
       assert.isNotNull(callTreeView.detailsView.element.querySelector('.timeline-stack-view-header'));
 
       // Filtering out all rows shows the placeholder; clearing the filter restores details.
       callTreeView.textFilter().setRegExp(/non-existent-event-name/);
       callTreeView.refreshTree();
       assert.isNotNull(callTreeView.detailsView.element.querySelector('.empty-state'));
-      assert.isFalse(callTreeView.detailsView.element.contains(callTreeView.stackView.element));
+      assert.isNull(callTreeView.detailsView.element.querySelector('devtools-data-grid'));
 
       callTreeView.textFilter().setRegExp(null);
       callTreeView.refreshTree();
       await RenderCoordinator.done();
 
       assert.isNull(callTreeView.detailsView.element.querySelector('.empty-state'));
-      assert.isTrue(callTreeView.detailsView.element.contains(callTreeView.stackView.element));
+      assert.isNotNull(callTreeView.detailsView.element.querySelector('devtools-data-grid'));
       assert.isNotNull(callTreeView.detailsView.element.querySelector('.timeline-stack-view-header'));
       callTreeView.detach();
     });
@@ -450,7 +452,7 @@ describe('TimelineTreeView', function() {
       assert.isNull(callTreeView.dataGridElementForEvent(secondEvent));
 
       callTreeView.highlightEventInTree(firstEvent);
-      assert.strictEqual(firstRow.style.backgroundColor, 'var(--sys-color-yellow-container)');
+      assert.isTrue(firstRow.classList.contains('highlighted'));
 
       const firstGridNode = callTreeView.dataGrid.rootNode().children[0];
       assert.strictEqual((firstGridNode as Timeline.TimelineTreeView.GridNode).profileNode.event, firstEvent);
@@ -461,11 +463,11 @@ describe('TimelineTreeView', function() {
       assert.notStrictEqual(secondRow, firstRow);
 
       callTreeView.highlightEventInTree(secondEvent);
-      assert.strictEqual(firstRow.style.backgroundColor, '');
-      assert.strictEqual(secondRow.style.backgroundColor, 'var(--sys-color-yellow-container)');
+      assert.isFalse(firstRow.classList.contains('highlighted'));
+      assert.isTrue(secondRow.classList.contains('highlighted'));
 
       callTreeView.highlightEventInTree(null);
-      assert.strictEqual(secondRow.style.backgroundColor, '');
+      assert.isFalse(secondRow.classList.contains('highlighted'));
       callTreeView.detach();
     });
   });
@@ -784,5 +786,222 @@ describe('TimelineTreeView', function() {
          assert.notInclude(nodeNames, 'AdjacentEvent');
          bottomUpTreeView.detach();
        });
+  });
+
+  describe('nameCellViewInput', function() {
+    it('builds presentation data for an event node', function() {
+      const parsedTrace = syncLikeTimingsParsedTrace;
+      const callTreeView = new Timeline.TimelineTreeView.CallTreeTimelineTreeView();
+      callTreeView.setGroupBySetting(Timeline.TimelineTreeView.AggregatedTimelineTreeView.GroupBy.None);
+      callTreeView.setRange(Trace.Helpers.Timing.microToMilli(parsedTrace.data.Meta.traceBounds.min),
+                            Trace.Helpers.Timing.microToMilli(parsedTrace.data.Meta.traceBounds.max));
+      callTreeView.model = {
+        selectedEvents: [...parsedTrace.data.UserTimings.consoleTimings],
+        parsedTrace,
+        entityMapper: null,
+      };
+      const tree = callTreeView.buildTree();
+      const firstNode = tree.children().values().next().value;
+      assert.exists(firstNode);
+
+      const input = Timeline.TimelineTreeView.nameCellViewInput(callTreeView, firstNode, 'activity');
+      assert.strictEqual(input.columnId, 'activity');
+      assert.strictEqual(input.name, 'first console time');
+      assert.isString(input.iconColor);
+      assert.strictEqual(input.iconLabel, 'Scripting');
+      assert.strictEqual(input.topCallFrameLink?.event, firstNode.event);
+    });
+
+    it('builds badges for first-party and extension group nodes in the 3P tree', function() {
+      try {
+        const parsedTrace = syncLikeTimingsParsedTrace;
+        const callTreeView = new Timeline.TimelineTreeView.CallTreeTimelineTreeView();
+        callTreeView.setGroupBySetting(Timeline.TimelineTreeView.AggregatedTimelineTreeView.GroupBy.Category);
+        callTreeView.setRange(Trace.Helpers.Timing.microToMilli(parsedTrace.data.Meta.traceBounds.min),
+                              Trace.Helpers.Timing.microToMilli(parsedTrace.data.Meta.traceBounds.max));
+        callTreeView.model = {
+          selectedEvents: [...parsedTrace.data.UserTimings.consoleTimings],
+          parsedTrace,
+          entityMapper: null,
+        };
+        const groupNode = callTreeView.buildTree().children().values().next().value;
+        assert.exists(groupNode);
+        assert.isTrue(groupNode.isGroupNode());
+
+        const thirdPartyTree = new Timeline.ThirdPartyTreeView.ThirdPartyTreeViewWidget();
+        sinon.stub(thirdPartyTree, 'displayInfoForGroupNode').returns({name: 'example.com', color: 'gray'});
+        const firstPartyStub = sinon.stub(thirdPartyTree, 'nodeIsFirstParty').returns(true);
+        sinon.stub(thirdPartyTree, 'nodeIsExtension').returns(true);
+
+        const firstPartyInput = Timeline.TimelineTreeView.nameCellViewInput(thirdPartyTree, groupNode, 'site');
+        assert.strictEqual(firstPartyInput.badge, '1st party');
+
+        firstPartyStub.returns(false);
+        const extensionInput = Timeline.TimelineTreeView.nameCellViewInput(thirdPartyTree, groupNode, 'site');
+        assert.strictEqual(extensionInput.badge, 'Extension');
+      } finally {
+        Common.Settings.Settings.instance()
+            .createSetting('timeline-tree-group-by', Timeline.TimelineTreeView.AggregatedTimelineTreeView.GroupBy.None)
+            .set(Timeline.TimelineTreeView.AggregatedTimelineTreeView.GroupBy.None);
+      }
+    });
+  });
+
+  describe('valueCellViewInput', function() {
+    it('computes microsecond-to-millisecond formatting, percentages, and bar width', function() {
+      const parsedTrace = syncLikeTimingsParsedTrace;
+      const callTreeView = new Timeline.TimelineTreeView.CallTreeTimelineTreeView();
+      callTreeView.setGroupBySetting(Timeline.TimelineTreeView.AggregatedTimelineTreeView.GroupBy.None);
+      callTreeView.setRange(Trace.Helpers.Timing.microToMilli(parsedTrace.data.Meta.traceBounds.min),
+                            Trace.Helpers.Timing.microToMilli(parsedTrace.data.Meta.traceBounds.max));
+      callTreeView.model = {
+        selectedEvents: [...parsedTrace.data.UserTimings.consoleTimings],
+        parsedTrace,
+        entityMapper: null,
+      };
+      const firstNode = callTreeView.buildTree().children().values().next().value;
+      assert.exists(firstNode);
+      const scale = {
+        grandTotalTime: firstNode.totalTime * 2,
+        maxSelfTime: firstNode.selfTime,
+        maxTotalTime: firstNode.totalTime,
+      };
+      const totalInput =
+          Timeline.TimelineTreeView.valueCellViewInput(callTreeView, firstNode, 'total', scale, () => {});
+      assert.exists(totalInput);
+      assert.strictEqual(totalInput.barWidth, '100.0%');
+      assert.include(totalInput.percent ?? '', '50.0');
+    });
+  });
+
+  describe('grid row view', function() {
+    function renderCell(input: Timeline.TimelineTreeView.CellViewInput,
+                        output?: Timeline.TimelineTreeView.GridRowViewOutput): HTMLElement {
+      const target = document.createElement('tr');
+      renderElementIntoDOM(target);
+      Timeline.TimelineTreeView.GRID_ROW_VIEW({cells: [input]}, output, target);
+      const cell = target.querySelector('td:not(.corner)');
+      assert.instanceOf(cell, HTMLElement);
+      return cell;
+    }
+
+    it('renders a name cell and populates output.appendContextMenuItems', function() {
+      const link = document.createElement('span');
+      link.classList.add('test-link');
+      sinon.stub(Timeline.TimelineUIUtils.TimelineUIUtils, 'linkifyTopCallFrame').returns(link);
+      const output: Timeline.TimelineTreeView.GridRowViewOutput = {};
+      const target = renderCell({
+        columnId: 'activity',
+        kind: Timeline.TimelineTreeView.CellKind.NAME,
+        name: 'Function call',
+        iconColor: 'rgb(255, 0, 0)',
+        iconLabel: 'Scripting',
+        topCallFrameLink: {
+          event: makeCompleteEvent('FunctionCall', 0, 100),
+          target: null,
+          linkifier: sinon.createStubInstance(Components.Linkifier.Linkifier),
+          isFreshOrEnhanced: false,
+        },
+      },
+                                output);
+      assert.strictEqual(target.querySelector('.activity-name')?.textContent, 'Function call');
+      const icon = target.querySelector<HTMLElement>('.activity-icon-container > .activity-icon');
+      assert.exists(icon);
+      assert.strictEqual(icon.style.backgroundColor, 'rgb(255, 0, 0)');
+      assert.strictEqual(icon.getAttribute('aria-label'), 'Scripting');
+      assert.strictEqual(target.querySelector('.activity-link > .test-link'), link);
+      assert.isFunction(output.appendContextMenuItems);
+      const contextMenu = new UI.ContextMenu.ContextMenu(new MouseEvent('contextmenu'));
+      const appendApplicableItemsSpy = sinon.spy(contextMenu, 'appendApplicableItems');
+      output.appendContextMenuItems!(contextMenu);
+      sinon.assert.calledOnceWithExactly(appendApplicableItemsSpy, link);
+      assert.notExists(target.querySelector('.entity-badge'));
+    });
+
+    it('renders a badge in a name cell', function() {
+      const target = renderCell({
+        columnId: 'site',
+        kind: Timeline.TimelineTreeView.CellKind.NAME,
+        name: 'web.dev',
+        badge: '1st party',
+      });
+      const badge = target.querySelector('.entity-badge');
+      assert.strictEqual(badge?.textContent, '1st party');
+      assert.strictEqual(badge?.getAttribute('aria-label'), '1st party');
+      assert.notExists(target.querySelector('.activity-link'));
+    });
+
+    it('renders a value cell with a percentage and a background bar', function() {
+      const target = renderCell({
+        columnId: 'self',
+        kind: Timeline.TimelineTreeView.CellKind.VALUE,
+        text: '1.2 ms',
+        title: '1.2345 ms',
+        percent: '50.0 %',
+        barWidth: '42.0%',
+      });
+      assert.isTrue(target.classList.contains('numeric-column'));
+      assert.isTrue(target.classList.contains('self-column'));
+      assert.strictEqual(target.getAttribute('title'), '1.2345 ms');
+      const text = target.querySelector('.background-bar-text');
+      assert.exists(text);
+      assert.strictEqual(text.querySelector('span:not(.percent-column)')?.textContent, '1.2 ms');
+      assert.strictEqual(text.querySelector('.percent-column')?.textContent, '50.0 %');
+      const bar = target.querySelector<HTMLElement>('.background-bar-container > .background-bar');
+      assert.strictEqual(bar?.style.width, '42%');
+      assert.notExists(target.querySelector('devtools-button'));
+    });
+
+    it('renders a value cell without a background bar', function() {
+      const target = renderCell({
+        columnId: 'transfer-size',
+        kind: Timeline.TimelineTreeView.CellKind.VALUE,
+        text: '2 kB',
+        title: '2 kB',
+      });
+      assert.notExists(target.querySelector('.background-bar-text'));
+      assert.notExists(target.querySelector('.background-bar-container'));
+      assert.notExists(target.querySelector('.percent-column'));
+    });
+
+    it('renders the bottom-up button in a value cell', function() {
+      const onBottomUpButtonClick = sinon.spy();
+      const target = renderCell({
+        columnId: 'self',
+        kind: Timeline.TimelineTreeView.CellKind.VALUE,
+        text: '1.2 ms',
+        title: '1.2 ms',
+        onBottomUpButtonClick,
+      });
+      const button = target.querySelector<Buttons.Button.Button>('devtools-button[accessibleLabel="View bottom-up"]');
+      assert.exists(button);
+      button.click();
+      sinon.assert.calledOnce(onBottomUpButtonClick);
+    });
+  });
+
+  describe('heaviest stack sidebar', function() {
+    it('renders the header and rows of the heaviest stack in a data grid', async function() {
+      const parsedTrace = syncLikeTimingsParsedTrace;
+      const callTreeView = new Timeline.TimelineTreeView.CallTreeTimelineTreeView();
+      renderWidgetInVbox(callTreeView, {flexAuto: true});
+      callTreeView.splitWidget.showBoth();
+      callTreeView.setRange(Trace.Helpers.Timing.microToMilli(parsedTrace.data.Meta.traceBounds.min),
+                            Trace.Helpers.Timing.microToMilli(parsedTrace.data.Meta.traceBounds.max));
+      callTreeView.model = {
+        selectedEvents: [...parsedTrace.data.UserTimings.consoleTimings],
+        parsedTrace,
+        entityMapper: null,
+      };
+      await RenderCoordinator.done();
+
+      const sidebar = callTreeView.detailsView.element;
+      assert.strictEqual(sidebar.querySelector('.timeline-stack-view-header')?.textContent, 'Heaviest stack');
+      const dataGrid = sidebar.querySelector('devtools-data-grid');
+      assert.exists(dataGrid);
+      const selectedRow = dataGrid.querySelector('tr[selected]');
+      assert.strictEqual(selectedRow?.querySelector('.activity-name')?.textContent, 'first console time');
+      callTreeView.detach();
+    });
   });
 });

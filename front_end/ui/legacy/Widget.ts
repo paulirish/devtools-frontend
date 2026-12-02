@@ -96,24 +96,136 @@ export function widgetConfig<F extends WidgetFactory<AnyWidget>, ParamKeys exten
   return new WidgetConfig(widgetClass, widgetParams);
 }
 
-let currentUpdateQueue: Map<AnyWidget, PromiseWithResolvers<void>>|null = null;
+interface ScheduledWidgetUpdate extends PromiseWithResolvers<void> {
+  frameWindow?: Window;
+}
+
+interface PendingAnimationFrame {
+  frameId: number;
+  cleanup: () => void;
+}
+
+let currentUpdateQueue: Map<AnyWidget, ScheduledWidgetUpdate>|null = null;
 const currentlyProcessed = new Set<AnyWidget>();
-let nextUpdateQueue = new Map<AnyWidget, PromiseWithResolvers<void>>();
-const pendingAnimationFrames = new WeakMap<Window, number>();
+const inFlightUpdates = new Set<Promise<void>>();
+let nextUpdateQueue = new Map<AnyWidget, ScheduledWidgetUpdate>();
+const pendingAnimationFrames = new WeakMap<Window, PendingAnimationFrame>();
+let pendingMainWindowFrame: {frameId: number, cancel: (handle: number) => void}|undefined;
 let overallUpdatePromise: PromiseWithResolvers<void>|null = null;
 
-function enqueueIntoNextUpdateQueue(widget: AnyWidget): Promise<void> {
-  const scheduledUpdate = nextUpdateQueue.get(widget) ?? Promise.withResolvers<void>();
-  nextUpdateQueue.delete(widget);
-  nextUpdateQueue.set(widget, scheduledUpdate);
-  const widgetWindow = widget.contentElement.window() || window;
+function resolveAnimationFrameWindow(widget: AnyWidget): Window {
+  const widgetWindow = widget.contentElement.window();
+  // Fall back to the main window when a secondary window (such as the undocked
+  // device-mode emulation frame) is closed or hidden, because Chromium suspends
+  // requestAnimationFrame on hidden windows and would stall allUpdatesComplete.
+  if (!widgetWindow || widgetWindow === window || widgetWindow.closed ||
+      widgetWindow.document.visibilityState === 'hidden') {
+    return window;
+  }
+  return widgetWindow;
+}
+
+function fallbackToMainWindow(widgetWindow: Window): void {
   if (!pendingAnimationFrames.has(widgetWindow)) {
+    return;
+  }
+  cancelAnimationFrameForWindow(widgetWindow);
+  let movedUpdate = false;
+  for (const update of nextUpdateQueue.values()) {
+    if (update.frameWindow === widgetWindow) {
+      update.frameWindow = window;
+      movedUpdate = true;
+    }
+  }
+  if (movedUpdate) {
+    scheduleAnimationFrame(window);
+  }
+}
+
+function scheduleAnimationFrame(widgetWindow: Window): void {
+  if (widgetWindow === window) {
+    if (!pendingMainWindowFrame) {
+      let didRun = false;
+      const cancel = window.cancelAnimationFrame.bind(window);
+      const frameId = window.requestAnimationFrame(() => {
+        didRun = true;
+        pendingMainWindowFrame = undefined;
+        runNextUpdate();
+      });
+      if (!didRun) {
+        pendingMainWindowFrame = {frameId, cancel};
+      }
+    }
+    return;
+  }
+  if (!pendingAnimationFrames.has(widgetWindow)) {
+    let didRun = false;
+    const onVisibilityChange = (): void => {
+      if (widgetWindow.closed || widgetWindow.document.visibilityState === 'hidden') {
+        fallbackToMainWindow(widgetWindow);
+      }
+    };
+    const onPageHide = (): void => {
+      fallbackToMainWindow(widgetWindow);
+    };
+    const cleanup = (): void => {
+      widgetWindow.document?.removeEventListener('visibilitychange', onVisibilityChange);
+      widgetWindow.removeEventListener('pagehide', onPageHide);
+    };
     const frameId = widgetWindow.requestAnimationFrame(() => {
+      didRun = true;
       pendingAnimationFrames.delete(widgetWindow);
+      cleanup();
       runNextUpdate();
     });
-    pendingAnimationFrames.set(widgetWindow, frameId);
+    if (!didRun) {
+      widgetWindow.document.addEventListener('visibilitychange', onVisibilityChange);
+      widgetWindow.addEventListener('pagehide', onPageHide);
+      pendingAnimationFrames.set(widgetWindow, {frameId, cleanup});
+    }
   }
+}
+
+function cancelAnimationFrameForWindow(widgetWindow: Window): void {
+  if (widgetWindow === window) {
+    if (pendingMainWindowFrame) {
+      const {frameId, cancel} = pendingMainWindowFrame;
+      pendingMainWindowFrame = undefined;
+      cancel(frameId);
+    }
+    return;
+  }
+  const pendingFrame = pendingAnimationFrames.get(widgetWindow);
+  if (pendingFrame !== undefined) {
+    pendingAnimationFrames.delete(widgetWindow);
+    pendingFrame.cleanup();
+    if (!widgetWindow.closed) {
+      widgetWindow.cancelAnimationFrame(pendingFrame.frameId);
+    }
+  }
+}
+
+function cancelUnusedAnimationFrame(widgetWindow: Window): void {
+  if (![...nextUpdateQueue.values()].some(update => update.frameWindow === widgetWindow)) {
+    cancelAnimationFrameForWindow(widgetWindow);
+  }
+}
+
+function scheduleWidgetUpdate(widget: AnyWidget, update: ScheduledWidgetUpdate): void {
+  const frameWindow = resolveAnimationFrameWindow(widget);
+  const previousFrameWindow = update.frameWindow;
+  update.frameWindow = frameWindow;
+  if (previousFrameWindow && previousFrameWindow !== frameWindow) {
+    cancelUnusedAnimationFrame(previousFrameWindow);
+  }
+  scheduleAnimationFrame(frameWindow);
+}
+
+function enqueueIntoNextUpdateQueue(widget: AnyWidget): Promise<void> {
+  const scheduledUpdate: ScheduledWidgetUpdate = nextUpdateQueue.get(widget) ?? Promise.withResolvers<void>();
+  nextUpdateQueue.delete(widget);
+  nextUpdateQueue.set(widget, scheduledUpdate);
+  scheduleWidgetUpdate(widget, scheduledUpdate);
   return scheduledUpdate.promise;
 }
 
@@ -143,7 +255,11 @@ function cancelUpdate(widget: AnyWidget): void {
   if (scheduledUpdate) {
     scheduledUpdate.resolve();
     nextUpdateQueue.delete(widget);
+    if (scheduledUpdate.frameWindow) {
+      cancelUnusedAnimationFrame(scheduledUpdate.frameWindow);
+    }
   }
+  resolveOverallUpdatePromise();
 }
 
 function resolveOverallUpdatePromise(): void {
@@ -154,15 +270,43 @@ function resolveOverallUpdatePromise(): void {
   }
 }
 
+async function runWidgetUpdate(widget: AnyWidget, resolve: () => void): Promise<void> {
+  try {
+    const controller = new AbortController();
+    widget.addUpdateController(controller);
+    await widget.performUpdate(controller.signal);
+  } catch (e) {
+    if ((e as Error).name !== 'AbortError') {
+      console.error(`${widget.constructor.name}.performUpdate failed: `, e);
+    }
+  } finally {
+    currentlyProcessed.delete(widget);
+    const nextUpdate = nextUpdateQueue.get(widget);
+    if (nextUpdate) {
+      void nextUpdate.promise.then(resolve);
+      scheduleWidgetUpdate(widget, nextUpdate);
+    } else {
+      resolve();
+    }
+    resolveOverallUpdatePromise();
+  }
+}
+
 function runNextUpdate(): void {
   if (!currentUpdateQueue) {
     currentUpdateQueue = nextUpdateQueue;
     nextUpdateQueue = new Map();
+    for (const update of currentUpdateQueue.values()) {
+      if (update.frameWindow) {
+        cancelAnimationFrameForWindow(update.frameWindow);
+      }
+    }
   }
   for (const [widget, update] of currentUpdateQueue) {
     if (currentlyProcessed.has(widget)) {
       const scheduledUpdate = nextUpdateQueue.get(widget);
       if (!scheduledUpdate) {
+        update.frameWindow = undefined;
         nextUpdateQueue.set(widget, update);
       } else {
         void scheduledUpdate.promise.then(update.resolve);
@@ -171,34 +315,10 @@ function runNextUpdate(): void {
     }
     const {resolve} = update;
     currentlyProcessed.add(widget);
-    void (async () => {
-      try {
-        const controller = new AbortController();
-        widget.addUpdateController(controller);
-        await widget.performUpdate(controller.signal);
-      } finally {
-        currentlyProcessed.delete(widget);
-        const nextUpdate = nextUpdateQueue.get(widget);
-        if (nextUpdate) {
-          void nextUpdate.promise.then(resolve);
-          const widgetWindow = widget.contentElement.window() || window;
-          if (!pendingAnimationFrames.has(widgetWindow)) {
-            const frameId = widgetWindow.requestAnimationFrame(() => {
-              pendingAnimationFrames.delete(widgetWindow);
-              runNextUpdate();
-            });
-            pendingAnimationFrames.set(widgetWindow, frameId);
-          }
-        } else {
-          resolve();
-        }
-        resolveOverallUpdatePromise();
-      }
-    })().catch(e => {
-      if (e.name !== 'AbortError') {
-        console.error(`${widget.constructor.name}.performUpdate failed: `, e);
-      }
+    const updateTask = runWidgetUpdate(widget, resolve).finally(() => {
+      inFlightUpdates.delete(updateTask);
     });
+    inFlightUpdates.add(updateTask);
   }
   currentUpdateQueue.clear();
   queueMicrotask(() => {
@@ -220,6 +340,10 @@ export function registerWidgetConfig<WidgetT extends AnyWidget>(element: HTMLEle
     setUpLifecycleTracking(element);
   }
   widgetConfigs.set(element, config);
+  const widget = Widget.get(element);
+  if (element.isConnected && widget && !widget.parentWidget()) {
+    connectWidget(element);
+  }
 }
 
 export function instantiateWidget<WidgetT extends AnyWidget>(element: HTMLElement,
@@ -257,6 +381,36 @@ export function instantiateWidget<WidgetT extends AnyWidget>(element: HTMLElemen
 
 const trackerDetachingWidgets = new WeakSet<AnyWidget>();
 
+/**
+ * Detaches `widget` from its parent widget, but keeps its element in the DOM.
+ */
+function detachWidgetWithoutRemovingElementFromDOM(widget: AnyWidget): void {
+  trackerDetachingWidgets.add(widget);
+  try {
+    widget.detach();
+  } finally {
+    trackerDetachingWidgets.delete(widget);
+  }
+}
+
+function connectWidget<WidgetT extends AnyWidget>(element: HTMLElement): void {
+  let widget = Widget.get(element) as WidgetT;
+  if (!widget) {
+    const config = widgetConfigs.get(element);
+    if (!config) {
+      throw new Error('No widgetConfig defined');
+    }
+    widget = instantiateWidget(element, config) as WidgetT;
+  }
+  const parent =
+      (element.parentNode instanceof DocumentFragment) ? element.parentNode : element.parentElementOrShadowHost();
+  if (!parent) {
+    widget.markAsRoot();
+  } else if (!(parent instanceof WidgetElement && parent.controlsChildWidget(element))) {
+    widget.show(parent as HTMLElement, undefined, /* suppressOrphanWidgetError= */ true);
+  }
+}
+
 function setUpLifecycleTracking<WidgetT extends AnyWidget>(element: HTMLElement): void {
   let tracker: WidgetElement<WidgetT>;
   if (element instanceof WidgetElement) {
@@ -273,30 +427,11 @@ function setUpLifecycleTracking<WidgetT extends AnyWidget>(element: HTMLElement)
     }
     const widget = Widget.get(element);
     if (widget) {
-      trackerDetachingWidgets.add(widget);
-      try {
-        widget.detach();
-      } finally {
-        trackerDetachingWidgets.delete(widget);
-      }
+      detachWidgetWithoutRemovingElementFromDOM(widget);
     }
   };
   tracker.onConnect = () => {
-    let widget = Widget.get(element) as WidgetT;
-    if (!widget) {
-      const config = widgetConfigs.get(element);
-      if (!config) {
-        throw new Error('No widgetConfig defined');
-      }
-      widget = instantiateWidget(element, config) as WidgetT;
-    }
-    const parent =
-        (element.parentNode instanceof DocumentFragment) ? element.parentNode : element.parentElementOrShadowHost();
-    if (!parent) {
-      widget.markAsRoot();
-    } else if (!(parent instanceof WidgetElement && parent.controlsChildWidget(element))) {
-      widget.show(parent as HTMLElement, undefined, /* suppressOrphanWidgetError= */ true);
-    }
+    connectWidget(element);
   };
 }
 
@@ -311,6 +446,10 @@ export class WidgetElement<WidgetT extends AnyWidget> extends HTMLElement {
 
   controlsChildWidget(_child: HTMLElement): boolean {
     return false;
+  }
+
+  resizerElement(): Element {
+    return this;
   }
 
   connectedCallback(): void {
@@ -669,6 +808,24 @@ export class Widget<ContentTypeT extends HTMLElement|DocumentFragment = HTMLElem
     return overallUpdatePromise.promise;
   }
 
+  static async flushPendingUpdatesForTesting(): Promise<void> {
+    for (let i = 0; i < 20; i++) {
+      while (inFlightUpdates.size > 0) {
+        await Promise.all([...inFlightUpdates]);
+      }
+      if (currentUpdateQueue) {
+        await new Promise<void>(resolve => queueMicrotask(resolve));
+      }
+      if (nextUpdateQueue.size === 0 && !currentUpdateQueue && currentlyProcessed.size === 0) {
+        return;
+      }
+      if (nextUpdateQueue.size > 0 && !currentUpdateQueue) {
+        cancelAnimationFrameForWindow(window);
+        runNextUpdate();
+      }
+    }
+  }
+
   static getOrCreateWidget(element: HTMLElement): Widget {
     const widget = Widget.get(element);
     if (widget) {
@@ -717,7 +874,7 @@ export class Widget<ContentTypeT extends HTMLElement|DocumentFragment = HTMLElem
     if (!this.element.parentElement) {
       return false;
     }
-    if (this.#hideOnDetach) {
+    if (this.#hideOnDetach || trackerDetachingWidgets.has(this)) {
       return true;
     }
     for (const child of this.#children) {
@@ -889,10 +1046,6 @@ export class Widget<ContentTypeT extends HTMLElement|DocumentFragment = HTMLElem
 
     this.#visible = true;
 
-    if (!wasVisible && this.parentIsShowing()) {
-      this.processWillShow();
-    }
-
     this.element.classList.remove('hidden');
 
     // Reparent
@@ -911,7 +1064,12 @@ export class Widget<ContentTypeT extends HTMLElement|DocumentFragment = HTMLElem
       this.element.removeAttribute('autofocus');
     }
 
+    // Mark the parent showing only after DOM insertion: nested WidgetElement
+    // children created while detached connect and show themselves synchronously
+    // during insertion, so setting #isShowing beforehand would run their
+    // wasShown() early and then a second time in processWasShown() below.
     if (!wasVisible && this.parentIsShowing()) {
+      this.processWillShow();
       this.processWasShown();
     }
 
@@ -972,8 +1130,7 @@ export class Widget<ContentTypeT extends HTMLElement|DocumentFragment = HTMLElem
     //
     // overrideHideOnDetach will override hideOnDetach and the client takes
     // responsibility for the consequences.
-    const removeFromDOM =
-        Boolean(overrideHideOnDetach) || (!trackerDetachingWidgets.has(this) && !this.shouldHideOnDetach());
+    const removeFromDOM = Boolean(overrideHideOnDetach) || !this.shouldHideOnDetach();
     if (this.#visible) {
       this.#hideWidget(removeFromDOM);
     } else if (removeFromDOM) {
@@ -1000,7 +1157,13 @@ export class Widget<ContentTypeT extends HTMLElement|DocumentFragment = HTMLElem
   detachChildWidgets(): void {
     const children = this.#children.slice();
     for (let i = 0; i < children.length; ++i) {
-      children[i].detach();
+      // A Lit template owns the position of the widget elements that it
+      // creates and does not insert them again, so keep them in the DOM.
+      if (widgetConfigs.has(children[i].element)) {
+        detachWidgetWithoutRemovingElementFromDOM(children[i]);
+      } else {
+        children[i].detach();
+      }
     }
   }
 

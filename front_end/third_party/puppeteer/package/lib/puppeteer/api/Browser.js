@@ -4,6 +4,7 @@ import { UnsupportedOperation } from '../common/Errors.js';
 import { EventEmitter } from '../common/EventEmitter.js';
 import { fromEmitterEvent, filterAsync, timeout, fromAbortSignal, } from '../common/util.js';
 import { asyncDisposeSymbol, disposeSymbol } from '../util/disposable.js';
+import { Mutex } from '../util/Mutex.js';
 /**
  * @internal
  */
@@ -70,12 +71,32 @@ export const WEB_PERMISSION_TO_PROTOCOL_PERMISSION = new Map([
  */
 export class Browser extends EventEmitter {
     #logger;
+    #pageScreenshotMutex = new Mutex();
+    #screenshotOperationsCount = 0;
     /**
      * @internal
      */
     constructor(logger) {
         super(undefined, logger);
         this.#logger = logger;
+    }
+    /**
+     * @internal
+     */
+    _startScreenshot() {
+        this.#screenshotOperationsCount++;
+        return this.#pageScreenshotMutex.acquire(() => {
+            this.#screenshotOperationsCount--;
+        });
+    }
+    /**
+     * @internal
+     */
+    _waitForScreenshotOperations() {
+        if (this.#screenshotOperationsCount === 0) {
+            return undefined;
+        }
+        return this.#pageScreenshotMutex.acquire();
     }
     /**
      * @internal
@@ -98,6 +119,9 @@ export class Browser extends EventEmitter {
      * compared to launching the browser with network restrictions, where such targets
      * are detached immediately upon initial attach.
      *
+     * The restrictions have the same WebTransport and WebRTC limitations as
+     * {@link ConnectOptions.blocklist} and {@link ConnectOptions.allowlist}.
+     *
      * @experimental
      */
     restrictNetwork(conditions) {
@@ -114,10 +138,21 @@ export class Browser extends EventEmitter {
      *
      * ```ts
      * await page.evaluate(() => window.open('https://www.example.com/'));
-     * const newWindowTarget = await browser.waitForTarget(
-     *   target => target.url() === 'https://www.example.com/',
-     * );
+     * const newWindowTarget = await browser.waitForTarget(target => {
+     *   return (
+     *     target.type() === 'page' &&
+     *     !target.subtype() &&
+     *     target.url() === 'https://www.example.com/'
+     *   );
+     * });
      * ```
+     *
+     * @remarks
+     *
+     * With CDP, a tab has a `"tab"` target and a `"page"` target with the same
+     * URL, and a prerendered page has a `"page"` target with the `"prerender"`
+     * {@link Target.subtype | subtype}. Check the type and the subtype in the
+     * predicate, as the example shows.
      */
     async waitForTarget(predicate, options = {}) {
         const { timeout: ms = 30000, signal } = options;

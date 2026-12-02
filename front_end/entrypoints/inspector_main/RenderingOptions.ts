@@ -180,13 +180,6 @@ const supportsPrefersReducedData = (): boolean => {
   return window.matchMedia(query).matches;
 };
 
-// TODO(1424879): remove this feature detection and expose the UI
-// unconditionally once prefers-reduced-transparency ships unflagged.
-const supportsPrefersReducedTransparency = (): boolean => {
-  const query = 'not all and (prefers-reduced-transparency), (prefers-reduced-transparency)';
-  return window.matchMedia(query).matches;
-};
-
 const supportsPrefersContrast = (): boolean => {
   const query = 'not all and (prefers-contrast), (prefers-contrast)';
   return window.matchMedia(query).matches;
@@ -214,7 +207,7 @@ export interface ViewInput {
   prefersContrastSetting: Common.Settings.Setting<string>|null;
   prefersReducedMotionSetting: Common.Settings.Setting<string>;
   prefersReducedDataSetting: Common.Settings.Setting<string>|null;
-  prefersReducedTransparencySetting: Common.Settings.Setting<string>|null;
+  prefersReducedTransparencySetting: Common.Settings.Setting<string>;
   colorGamutSetting: Common.Settings.Setting<string>;
   visionDeficiencySetting: Common.Settings.Setting<unknown>;
   osTextScaleSetting: Common.Settings.Setting<string>;
@@ -225,7 +218,7 @@ export interface ViewInput {
 
 export type ViewOutput = undefined;
 
-export type View = (input: ViewInput, output: ViewOutput, target: HTMLElement) => void;
+export type View = (input: ViewInput, output: ViewOutput, target: HTMLElement|DocumentFragment) => void;
 
 function renderCheckbox(label: Common.UIString.LocalizedString, subtitle: Common.UIString.LocalizedString,
                         setting: Common.Settings.Setting<boolean>, onChange?: () => void): Lit.TemplateResult {
@@ -304,9 +297,9 @@ export const DEFAULT_VIEW: View = (input, _output, target) => {
         ${input.prefersReducedDataSetting ? renderControlForSetting(
             input.prefersReducedDataSetting,
             i18nString(UIStrings.forcesCssPrefersreduceddataMedia)) : nothing}
-        ${input.prefersReducedTransparencySetting ? renderControlForSetting(
+        ${renderControlForSetting(
             input.prefersReducedTransparencySetting,
-            i18nString(UIStrings.forcesCssPrefersreducedtransparencyMedia)) : nothing}
+            i18nString(UIStrings.forcesCssPrefersreducedtransparencyMedia))}
         ${renderControlForSetting(
             input.colorGamutSetting,
             i18nString(UIStrings.forcesCssColorgamutMediaFeature))}
@@ -337,13 +330,13 @@ export const DEFAULT_VIEW: View = (input, _output, target) => {
   // clang-format on
 };
 
-export class RenderingOptionsView extends UI.Widget.VBox {
+export class RenderingOptionsView extends UI.Widget.VBox<ShadowRoot> {
   readonly #view: View;
   readonly #autoDarkModeSetting =
       Common.Settings.Settings.instance().resolve(SDK.SDKSettings.emulateAutoDarkModeSettingDescriptor);
 
   constructor(element?: HTMLElement, view: View = DEFAULT_VIEW) {
-    super(element, {useShadowDom: true});
+    super(element, {useShadowDom: 'pure'});
     this.#view = view;
     this.requestUpdate();
   }
@@ -391,9 +384,8 @@ export class RenderingOptionsView extends UI.Widget.VBox {
       prefersReducedDataSetting: supportsPrefersReducedData() ?
           settings.resolve(SDK.SDKSettings.emulatedCSSMediaFeaturePrefersReducedDataSettingDescriptor) :
           null,
-      prefersReducedTransparencySetting: supportsPrefersReducedTransparency() ?
-          settings.resolve(SDK.SDKSettings.emulatedCSSMediaFeaturePrefersReducedTransparencySettingDescriptor) :
-          null,
+      prefersReducedTransparencySetting:
+          settings.resolve(SDK.SDKSettings.emulatedCSSMediaFeaturePrefersReducedTransparencySettingDescriptor),
       colorGamutSetting: settings.resolve(SDK.SDKSettings.emulatedCSSMediaFeatureColorGamutSettingDescriptor),
       visionDeficiencySetting: settings.resolve(SDK.SDKSettings.emulatedVisionDeficiencySettingDescriptor),
       osTextScaleSetting: settings.resolve(SDK.SDKSettings.emulatedOSTextScaleSettingDescriptor),

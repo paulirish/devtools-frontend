@@ -11,7 +11,8 @@ import { type Logger } from '../common/Debug.js';
 import type { TimeoutSettings } from '../common/TimeoutSettings.js';
 import type { EvaluateFunc, HandleFor } from '../common/types.js';
 import type { PuppeteerInjectedUtil } from '../injected/injected.js';
-import type { Realm as BidiRealmCore, DedicatedWorkerRealm, SharedWorkerRealm } from './core/Realm.js';
+import { DedicatedWorkerRealm } from './core/Realm.js';
+import type { Realm as BidiRealmCore, SharedWorkerRealm } from './core/Realm.js';
 import type { WindowRealm } from './core/Realm.js';
 import { BidiElementHandle } from './ElementHandle.js';
 import type { BidiFrame } from './Frame.js';
@@ -39,7 +40,7 @@ export declare abstract class BidiRealm extends Realm {
     destroyHandles(handles: Array<BidiJSHandle<unknown>>): Promise<void>;
     adoptHandle<T extends JSHandle<Node>>(handle: T): Promise<T>;
     transferHandle<T extends JSHandle<Node>>(handle: T): Promise<T>;
-    extension(): Promise<Extension | null>;
+    extension(): Extension | null;
     get origin(): string;
 }
 /**

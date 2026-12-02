@@ -9,7 +9,7 @@ import * as path from 'node:path';
 import yargs from 'yargs';
 import unparse from 'yargs-unparser';
 
-import {commandLineArgs, expandResponseFiles} from './conductor/commandline.js';
+import {commandLineArgs, expandResponseFiles, normalizeForwardedOptions} from './conductor/commandline.js';
 import {
   BUILD_ROOT,
   BUILD_WITH_CHROMIUM,
@@ -74,18 +74,7 @@ function forwardOptions(): string[] {
 
   // @ts-expect-error yargs and unparse have slightly different types
   const unparsed = unparse(forwardedOptions);
-  const args: string[] = [];
-  for (let i = 0; i < unparsed.length - 1; i++) {
-    if (unparsed[i].startsWith('--') && !Number.isNaN(Number(unparsed[i + 1]))) {
-      // Mocha errors on --repeat 1 as it expects --repeat=1. We assume
-      // that this is the same for all args followed by a number.
-      args.push(`${unparsed[i]}=${unparsed[i + 1]}`);
-      i++;
-    } else {
-      args.push(unparsed[i]);
-    }
-  }
-  return args;
+  return normalizeForwardedOptions(unparsed);
 }
 
 function runProcess(exe: string, args: string[], options: childProcess.SpawnSyncOptionsWithStringEncoding) {
@@ -483,21 +472,25 @@ function main() {
     new ScriptTests(path.join(SOURCE_ROOT, 'scripts/gn_deps_verifier/tests')),
     new ScriptTests(path.join(SOURCE_ROOT, 'scripts/ai_assistance')),
     new ScriptTests(path.join(SOURCE_ROOT, 'test/ai_evals/report')),
+    new ScriptTests(path.join(SOURCE_ROOT, 'test/conductor')),
   ];
 
   if (!options['skip-ninja']) {
     // For a devtools only checkout, it is fast enough to build everything. For
     // a chromium checkout we want to build only the targets that are needed.
+    // The location of DevTools inside of the chromium checkout, as a GN label
+    // prefix (e.g. `third_party/devtools`).
+    const devtoolsDir = path.relative(CHECKOUT_ROOT, SOURCE_ROOT).split(path.sep).join('/');
     const targets = BUILD_WITH_CHROMIUM ?
         [
           'chrome',
-          'third_party/devtools-frontend/src/test:test',
-          'third_party/devtools-frontend/src/scripts/hosted_mode:hosted_mode',
-          'third_party/devtools-frontend/src/test/api:devtools_api_tests',
-          'third_party/devtools-frontend/src/test/e2e:devtools_e2e_tests',
-          'third_party/devtools-frontend/src/test/scripts:devtools_script_tests',
-          'third_party/devtools-frontend/src/test/unit:devtools_node_unit_tests',
-          'third_party/devtools-frontend/src/test/unit:devtools_unit_tests',
+          `${devtoolsDir}/test:test`,
+          `${devtoolsDir}/scripts/hosted_mode:hosted_mode`,
+          `${devtoolsDir}/test/api:devtools_api_tests`,
+          `${devtoolsDir}/test/e2e:devtools_e2e_tests`,
+          `${devtoolsDir}/test/scripts:devtools_script_tests`,
+          `${devtoolsDir}/test/unit:devtools_node_unit_tests`,
+          `${devtoolsDir}/test/unit:devtools_unit_tests`,
         ] :
         [];
     const {status} = ninja(isAIAgent() ? 'pipe' : 'inherit', ...targets);

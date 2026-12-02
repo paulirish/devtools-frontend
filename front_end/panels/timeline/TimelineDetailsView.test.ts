@@ -6,13 +6,22 @@ import {assert} from 'chai';
 import {after, afterEach, before, describe, it} from 'mocha';
 import sinon from 'sinon';
 
+import * as Common from '../../core/common/common.js';
+import * as SDK from '../../core/sdk/sdk.js';
 import * as Trace from '../../models/trace/trace.js';
 import * as TraceBounds from '../../services/trace_bounds/trace_bounds.js';
 import {assertScreenshot, doubleRaf, raf, renderElementIntoDOM, setColorScheme} from '../../testing/DOMHelpers.js';
-import {deinitializeGlobalVars, initializeGlobalVars} from '../../testing/EnvironmentHelpers.js';
-import {allThreadEntriesInTrace} from '../../testing/TraceHelpers.js';
+import {
+  createTarget,
+  deinitializeGlobalVars,
+  initializeGlobalVars,
+  setupActionRegistry,
+} from '../../testing/EnvironmentHelpers.js';
+import {allThreadEntriesInTrace, makeCompleteEvent} from '../../testing/TraceHelpers.js';
 import {TraceLoader} from '../../testing/TraceLoader.js';
 import * as UI from '../../ui/legacy/legacy.js';
+import {html, render} from '../../ui/lit/lit.js';
+import * as SettingsUI from '../../ui/settings/settings.js';
 
 import type * as Components from './components/components.js';
 import * as Timeline from './timeline.js';
@@ -34,6 +43,8 @@ class MockViewDelegate implements Timeline.TimelinePanel.TimelineModeViewDelegat
 describe('TimelineDetailsView', function() {
   before(async () => {
     await initializeGlobalVars();
+    SettingsUI.SettingUIRegistration.register(SettingsUI.TimelineSettings.timelineCaptureSelectorStatsSettingDescriptor,
+                                              {});
   });
 
   after(async () => {
@@ -279,8 +290,10 @@ describe('TimelineDetailsView', function() {
     await raf();
 
     const detailsContentElement = detailsView.getDetailsContentElementForTest();
-    const summaryWidget = UI.Widget.Widget.get(detailsContentElement);
-    assert.isDefined(summaryWidget);
+    const rangeSummaryElement = detailsContentElement.querySelector('devtools-widget');
+    assert.isNotNull(rangeSummaryElement);
+    const rangeSummaryWidget = UI.Widget.Widget.get(rangeSummaryElement);
+    assert.isDefined(rangeSummaryWidget);
 
     // Switch to the Bottom-up tab.
     const bottomUpTab = detailsView.headerElement().querySelector<HTMLElement>('#tab-bottom-up');
@@ -288,7 +301,7 @@ describe('TimelineDetailsView', function() {
     bottomUpTab.dispatchEvent(new MouseEvent('mousedown', {button: 0, bubbles: true}));
     await raf();
 
-    const requestUpdateSpy = sinon.spy(summaryWidget, 'requestUpdate');
+    const requestUpdateSpy = sinon.spy(rangeSummaryWidget, 'requestUpdate');
 
     // Update the range selection while Bottom-up is active.
     const subRangeSelection = Timeline.TimelineSelection.selectionFromRangeMilliSeconds(
@@ -308,7 +321,7 @@ describe('TimelineDetailsView', function() {
     await raf();
 
     // Summary view now requests an update when the tab becomes active.
-    sinon.assert.calledOnce(requestUpdateSpy);
+    sinon.assert.called(requestUpdateSpy);
     detailsView.detach();
   });
 
@@ -401,7 +414,7 @@ describe('TimelineDetailsView', function() {
     });
   });
 
-  it('forwards heaviest stack row hover once from AggregatedTimelineTreeView', async () => {
+  it('forwards TREE_ROW_HOVERED from AggregatedTimelineTreeView', async () => {
     const detailsView = new Timeline.TimelineDetailsView.TimelineDetailsPane(mockViewDelegate);
     renderElementIntoDOM(detailsView);
     const hoverSpy = sinon.spy();
@@ -412,9 +425,486 @@ describe('TimelineDetailsView', function() {
     assert.isNotNull(treeEl);
     const bottomUp = UI.Widget.Widget.get(treeEl);
     assert.instanceOf(bottomUp, Timeline.TimelineTreeView.BottomUpTimelineTreeView);
-    bottomUp.stackView.dispatchEventToListeners(Timeline.TimelineTreeView.TimelineStackView.Events.TREE_ROW_HOVERED,
-                                                null);
+    bottomUp.dispatchEventToListeners(Timeline.TimelineTreeView.TimelineTreeView.Events.TREE_ROW_HOVERED, {node: null});
     sinon.assert.calledOnce(hoverSpy);
     detailsView.detach();
+  });
+
+  it('renders the summary container with id #details', () => {
+    const target = document.createElement('div');
+    Timeline.TimelineDetailsView.SUMMARY_TAB_VIEW({
+      summary: {
+        selectedEvent: null,
+        eventToRelatedInsightsMap: null,
+        parsedTrace: null,
+        entityMapper: null,
+        target: null,
+        linkifier: null,
+        filmStrip: null,
+        selectedRange: null,
+      },
+      onTreeRowHovered: () => {},
+      onTreeRowClicked: () => {},
+      onBottomUpButtonClicked: () => {},
+    },
+                                                  undefined, target);
+    const summaryElement = target.querySelector<HTMLElement>('#details');
+    assert.isNotNull(summaryElement);
+    assert.isTrue(summaryElement.classList.contains('timeline-details-view-body'));
+  });
+
+  it('keeps the Summary tab scroll position when switching tabs', async () => {
+    const detailsView = new Timeline.TimelineDetailsView.TimelineDetailsPane(mockViewDelegate);
+    renderElementIntoDOM(detailsView);
+    await detailsView.updateComplete;
+    const summaryElement = detailsView.getDetailsContentElementForTest();
+    summaryElement.style.height = '100px';
+    const tallContent = document.createElement('div');
+    tallContent.style.height = '1000px';
+    summaryElement.appendChild(tallContent);
+    summaryElement.scrollTop = 50;
+
+    detailsView.selectTab(Timeline.TimelineDetailsView.Tab.BottomUp, null);
+    await detailsView.updateComplete;
+    detailsView.selectTab(Timeline.TimelineDetailsView.Tab.Details, null);
+    await detailsView.updateComplete;
+
+    assert.strictEqual(detailsView.getDetailsContentElementForTest().scrollTop, 50);
+    detailsView.detach();
+  });
+
+  it('populates range tree model only on the active range tab when selected', async function() {
+    const parsedTrace = await TraceLoader.traceEngine(this, 'web-dev-with-commit.json.gz');
+    const detailsView = new Timeline.TimelineDetailsView.TimelineDetailsPane(mockViewDelegate);
+    renderElementIntoDOM(detailsView);
+    await detailsView.setModel({
+      parsedTrace,
+      selectedEvents: allThreadEntriesInTrace(parsedTrace),
+      eventToRelatedInsightsMap: null,
+      entityMapper: null,
+    });
+    detailsView.selectTab(Timeline.TimelineDetailsView.Tab.CallTree, null);
+    await detailsView.updateComplete;
+    const callTreeTab = detailsView.headerElement().querySelector('#tab-call-tree');
+    assert.isOk(callTreeTab);
+    assert.isTrue(callTreeTab.classList.contains('selected'));
+    const tabbedPane =
+        UI.Widget.Widget.get(detailsView.element.querySelector('.tabbed-pane')!) as UI.TabbedPane.TabbedPane |
+        undefined;
+    assert.exists(tabbedPane);
+    const callTreeView = tabbedPane.tabView(Timeline.TimelineDetailsView.Tab.CallTree);
+    const bottomUpView = tabbedPane.tabView(Timeline.TimelineDetailsView.Tab.BottomUp);
+    const eventLogView = tabbedPane.tabView(Timeline.TimelineDetailsView.Tab.EventLog);
+    assert.instanceOf(callTreeView, Timeline.TimelineTreeView.CallTreeTimelineTreeView);
+    assert.isAbove(callTreeView.dataGrid.rootNode().children.length, 0);
+    assert.instanceOf(bottomUpView, Timeline.TimelineTreeView.BottomUpTimelineTreeView);
+    assert.lengthOf(bottomUpView.dataGrid.rootNode().children, 0);
+    assert.instanceOf(eventLogView, Timeline.EventsTimelineTreeView.EventsTimelineTreeView);
+    assert.lengthOf(eventLogView.dataGrid.rootNode().children, 0);
+    detailsView.detach();
+  });
+
+  it('preserves pending window update across detach until shown again', async function() {
+    const parsedTrace = await TraceLoader.traceEngine(this, 'web-dev-with-commit.json.gz');
+    const detailsView = new Timeline.TimelineDetailsView.TimelineDetailsPane(mockViewDelegate);
+    renderElementIntoDOM(detailsView);
+    await detailsView.setModel({
+      parsedTrace,
+      selectedEvents: allThreadEntriesInTrace(parsedTrace),
+      eventToRelatedInsightsMap: null,
+      entityMapper: null,
+    });
+    await detailsView.updateComplete;
+
+    const clock = sinon.useFakeTimers();
+    const requestUpdateSpy = sinon.spy(detailsView, 'requestUpdate');
+
+    const {min, max} = parsedTrace.data.Meta.traceBounds;
+    const subBounds = Trace.Helpers.Timing.traceWindowFromMicroSeconds(
+        min,
+        Trace.Types.Timing.Micro(max - 2_000),
+    );
+    TraceBounds.TraceBounds.BoundsManager.instance().setTimelineVisibleWindow(subBounds);
+
+    detailsView.detach(/* overrideHideOnDetach= */ true);
+    await clock.tickAsync(150);
+    sinon.assert.notCalled(requestUpdateSpy);
+
+    renderElementIntoDOM(detailsView);
+    await clock.tickAsync(150);
+    sinon.assert.calledOnce(requestUpdateSpy);
+
+    clock.restore();
+    detailsView.detach(/* overrideHideOnDetach= */ true);
+  });
+
+  it('cancels pending window update when selecting a range', async function() {
+    const parsedTrace = await TraceLoader.traceEngine(this, 'web-dev-with-commit.json.gz');
+    const detailsView = new Timeline.TimelineDetailsView.TimelineDetailsPane(mockViewDelegate);
+    renderElementIntoDOM(detailsView);
+    await detailsView.setModel({
+      parsedTrace,
+      selectedEvents: allThreadEntriesInTrace(parsedTrace),
+      eventToRelatedInsightsMap: null,
+      entityMapper: null,
+    });
+    await detailsView.updateComplete;
+
+    const clock = sinon.useFakeTimers();
+    const requestUpdateSpy = sinon.spy(detailsView, 'requestUpdate');
+
+    const {min, max} = parsedTrace.data.Meta.traceBounds;
+    const windowBounds = Trace.Helpers.Timing.traceWindowFromMicroSeconds(
+        min,
+        Trace.Types.Timing.Micro(max - 2_000),
+    );
+    TraceBounds.TraceBounds.BoundsManager.instance().setTimelineVisibleWindow(windowBounds);
+
+    const rangeBounds = Trace.Helpers.Timing.traceWindowFromMicroSeconds(
+        min,
+        Trace.Types.Timing.Micro(min + 5_000),
+    );
+    const setSelectionPromise = detailsView.setSelection(
+        Timeline.TimelineSelection.selectionFromRangeMicroSeconds(rangeBounds.min, rangeBounds.max));
+    await clock.tickAsync(20);
+    await setSelectionPromise;
+    sinon.assert.calledOnce(requestUpdateSpy);
+
+    await clock.tickAsync(150);
+    sinon.assert.calledOnce(requestUpdateSpy);
+
+    // Re-showing with unchanged bounds must not re-run a stale pending window update.
+    detailsView.detach(/* overrideHideOnDetach= */ true);
+    renderElementIntoDOM(detailsView);
+    await clock.tickAsync(150);
+    sinon.assert.calledOnce(requestUpdateSpy);
+
+    clock.restore();
+    detailsView.detach(/* overrideHideOnDetach= */ true);
+  });
+
+  it('mounts via widget directive and forwards highlightEvent to delegate', async function() {
+    const parsedTrace = await TraceLoader.traceEngine(this, 'web-dev-with-commit.json.gz');
+    const delegate = new MockViewDelegate();
+    const highlightEventSpy = sinon.spy(delegate, 'highlightEvent');
+    const container = renderElementIntoDOM(new UI.Widget.VBox());
+
+    render(html`${UI.Widget.widget(Timeline.TimelineDetailsView.TimelineDetailsPane, {
+             delegate,
+           })}`,
+           container.contentElement);
+
+    const widgetElement = container.contentElement
+                              .querySelector<UI.Widget.WidgetElement<Timeline.TimelineDetailsView.TimelineDetailsPane>>(
+                                  'devtools-widget');
+    assert.exists(widgetElement);
+    const detailsView = widgetElement.getWidget();
+    assert.instanceOf(detailsView, Timeline.TimelineDetailsView.TimelineDetailsPane);
+    assert.strictEqual(detailsView.element, widgetElement);
+    assert.isTrue(detailsView.element.classList.contains('timeline-details'));
+
+    await detailsView.setModel({
+      parsedTrace,
+      selectedEvents: allThreadEntriesInTrace(parsedTrace),
+      eventToRelatedInsightsMap: null,
+      entityMapper: null,
+    });
+    detailsView.selectTab(Timeline.TimelineDetailsView.Tab.EventLog, null);
+    await detailsView.updateComplete;
+
+    const tabbedPane =
+        UI.Widget.Widget.get(detailsView.element.querySelector('.tabbed-pane')!) as UI.TabbedPane.TabbedPane |
+        undefined;
+    assert.exists(tabbedPane);
+    const eventLogView = tabbedPane.tabView(Timeline.TimelineDetailsView.Tab.EventLog);
+    assert.instanceOf(eventLogView, Timeline.EventsTimelineTreeView.EventsTimelineTreeView);
+
+    const firstNode = eventLogView.dataGrid.rootNode().children[0] as Timeline.TimelineTreeView.GridNode | undefined;
+    assert.exists(firstNode);
+    eventLogView.onHover(firstNode.profileNode);
+    sinon.assert.calledOnceWithExactly(highlightEventSpy, firstNode.profileNode.event);
+
+    eventLogView.onHover(null);
+    sinon.assert.calledTwice(highlightEventSpy);
+    sinon.assert.calledWithExactly(highlightEventSpy.secondCall, null);
+
+    container.detach(/* overrideHideOnDetach= */ true);
+  });
+
+  it('does not show the Selector stats tab when a non-RecalcStyle event is selected right after setModel',
+     async function() {
+       const selectorStatsSetting =
+           Common.Settings.Settings.instance().createSetting('timeline-capture-selector-stats', false);
+       selectorStatsSetting.set(true);
+       const parsedTrace = await TraceLoader.traceEngine(this, 'web-dev-with-commit.json.gz');
+       const detailsView = new Timeline.TimelineDetailsView.TimelineDetailsPane(mockViewDelegate);
+       renderElementIntoDOM(detailsView);
+       try {
+         const evalScriptEvent = allThreadEntriesInTrace(parsedTrace).find(event => {
+           return event.name === Trace.Types.Events.Name.EVALUATE_SCRIPT && event.dur && event.dur > 2000;
+         });
+         assert.isOk(evalScriptEvent);
+
+         await detailsView.setModel({
+           parsedTrace,
+           selectedEvents: allThreadEntriesInTrace(parsedTrace),
+           eventToRelatedInsightsMap: null,
+           entityMapper: null,
+         });
+         await detailsView.setSelection(Timeline.TimelineSelection.selectionFromEvent(evalScriptEvent));
+         await raf();
+
+         assert.isNull(detailsView.headerElement().querySelector('#tab-selector-stats'));
+       } finally {
+         selectorStatsSetting.set(false);
+         detailsView.detach();
+       }
+     });
+
+  it('delegates model setter assignments to setModel', () => {
+    const detailsView = new Timeline.TimelineDetailsView.TimelineDetailsPane();
+    renderElementIntoDOM(detailsView);
+    const setModelSpy = sinon.spy(detailsView, 'setModel');
+    const model = {
+      parsedTrace: null,
+      selectedEvents: null,
+      eventToRelatedInsightsMap: null,
+      entityMapper: null,
+    };
+
+    detailsView.model = model;
+    sinon.assert.calledOnceWithExactly(setModelSpy, model);
+  });
+
+  it('skips setModel when assigned an unchanged model', () => {
+    const detailsView = new Timeline.TimelineDetailsView.TimelineDetailsPane();
+    renderElementIntoDOM(detailsView);
+    const model = {
+      parsedTrace: null,
+      selectedEvents: null,
+      eventToRelatedInsightsMap: null,
+      entityMapper: null,
+    };
+    detailsView.model = model;
+
+    const setModelSpy = sinon.spy(detailsView, 'setModel');
+    detailsView.model = {...model};
+    sinon.assert.notCalled(setModelSpy);
+  });
+
+  it('appends the Selector stats tab when a RecalcStyle event is selected', async function() {
+    const parsedTrace = await TraceLoader.traceEngine(this, 'web-dev-with-commit.json.gz');
+    const detailsView = new Timeline.TimelineDetailsView.TimelineDetailsPane(mockViewDelegate);
+    renderElementIntoDOM(detailsView);
+    const recalc = allThreadEntriesInTrace(parsedTrace).find(Trace.Types.Events.isRecalcStyle);
+    assert.isOk(recalc);
+    await detailsView.setModel({
+      parsedTrace,
+      selectedEvents: allThreadEntriesInTrace(parsedTrace),
+      eventToRelatedInsightsMap: null,
+      entityMapper: null,
+    });
+    await detailsView.setSelection(Timeline.TimelineSelection.selectionFromEvent(recalc));
+    await UI.Widget.Widget.allUpdatesComplete;
+    assert.isNotNull(detailsView.headerElement().querySelector('#tab-selector-stats'));
+    detailsView.detach();
+  });
+
+  describe('extra tabs', () => {
+    setupActionRegistry();
+
+    function makeTraceWithPaintSnapshot(parsedTrace: Trace.TraceModel.ParsedTrace): {
+      traceWithPaint: Trace.TraceModel.ParsedTrace,
+      paintEvent: Trace.Types.Events.Paint,
+    } {
+      const paintEvent = makeCompleteEvent(Trace.Types.Events.Name.PAINT, 1000, 500) as Trace.Types.Events.Paint;
+      const snapshotEvent = {
+        name: Trace.Types.Events.Name.DISPLAY_ITEM_LIST_SNAPSHOT,
+        args: {snapshot: {skp64: 'AAAA'}},
+      } as unknown as Trace.Types.Events.DisplayItemListSnapshot;
+      const paintsToSnapshots = new WeakMap<Trace.Types.Events.Paint, Trace.Types.Events.DisplayItemListSnapshot>(
+          [[paintEvent, snapshotEvent]]);
+      const traceWithPaint = {
+        ...parsedTrace,
+        data: {
+          ...parsedTrace.data,
+          LayerTree: {
+            ...parsedTrace.data.LayerTree,
+            paintsToSnapshots,
+          },
+        },
+      };
+      return {traceWithPaint, paintEvent};
+    }
+
+    function createStubSnapshot(): sinon.SinonStubbedInstance<SDK.PaintProfiler.PaintProfilerSnapshot> {
+      const snapshot = sinon.createStubInstance(SDK.PaintProfiler.PaintProfilerSnapshot);
+      snapshot.commandLog.resolves([]);
+      snapshot.profile.resolves([]);
+      snapshot.replay.resolves(null);
+      return snapshot;
+    }
+
+    it('keeps PaintProfiler in tab history when closing an active SelectorStats tab', async function() {
+      const target = createTarget();
+      const paintProfilerModel = target.model(SDK.PaintProfiler.PaintProfilerModel);
+      assert.exists(paintProfilerModel);
+      const loadSnapshotStub =
+          sinon.stub(paintProfilerModel, 'loadSnapshot').callsFake(async () => createStubSnapshot());
+      const parsedTrace = await TraceLoader.traceEngine(this, 'web-dev-with-commit.json.gz');
+      const {traceWithPaint, paintEvent} = makeTraceWithPaintSnapshot(parsedTrace);
+      const recalc = allThreadEntriesInTrace(parsedTrace).find(Trace.Types.Events.isRecalcStyle);
+      assert.isOk(recalc);
+      const detailsView = new Timeline.TimelineDetailsView.TimelineDetailsPane(mockViewDelegate);
+      renderElementIntoDOM(detailsView);
+      try {
+        await detailsView.setModel({
+          parsedTrace: traceWithPaint,
+          selectedEvents: allThreadEntriesInTrace(parsedTrace),
+          eventToRelatedInsightsMap: null,
+          entityMapper: null,
+        });
+
+        await detailsView.setSelection(Timeline.TimelineSelection.selectionFromEvent(paintEvent));
+        await UI.Widget.Widget.allUpdatesComplete;
+        detailsView.selectTab(Timeline.TimelineDetailsView.Tab.PaintProfiler, null);
+        await UI.Widget.Widget.allUpdatesComplete;
+
+        await detailsView.setSelection(Timeline.TimelineSelection.selectionFromEvent(recalc));
+        await UI.Widget.Widget.allUpdatesComplete;
+        detailsView.selectTab(Timeline.TimelineDetailsView.Tab.SelectorStats, null);
+        await UI.Widget.Widget.allUpdatesComplete;
+        assert.isTrue(detailsView.headerElement().querySelector('#tab-selector-stats')?.classList.contains('selected'));
+
+        await detailsView.setSelection(Timeline.TimelineSelection.selectionFromEvent(paintEvent));
+        await UI.Widget.Widget.allUpdatesComplete;
+        assert.isTrue(detailsView.headerElement().querySelector('#tab-paint-profiler')?.classList.contains('selected'));
+      } finally {
+        detailsView.detach();
+        loadSnapshotStub.restore();
+        target.dispose('test');
+      }
+    });
+
+    it('updates PaintProfiler closeable state and releases snapshots across trace changes', async function() {
+      const target = createTarget();
+      const paintProfilerModel = target.model(SDK.PaintProfiler.PaintProfilerModel);
+      assert.exists(paintProfilerModel);
+      const eventSnapshot = createStubSnapshot();
+      const loadSnapshotStub = sinon.stub(paintProfilerModel, 'loadSnapshot').resolves(eventSnapshot);
+      const parsedTrace = await TraceLoader.traceEngine(this, 'web-dev-with-commit.json.gz');
+      const {traceWithPaint, paintEvent} = makeTraceWithPaintSnapshot(parsedTrace);
+      const frame = {
+        ...parsedTrace.data.Frames.frames[0],
+        layerTree: {
+          paints: [],
+          layerTreePromise: async () => null,
+        },
+      } as unknown as Trace.Types.Events.LegacyTimelineFrame;
+      const detailsView = new Timeline.TimelineDetailsView.TimelineDetailsPane(mockViewDelegate);
+      renderElementIntoDOM(detailsView);
+      try {
+        await detailsView.setModel({
+          parsedTrace: traceWithPaint,
+          selectedEvents: allThreadEntriesInTrace(parsedTrace),
+          eventToRelatedInsightsMap: null,
+          entityMapper: null,
+        });
+
+        // Open Layers tab and request Paint profiler from a layer snapshot (closeable: true).
+        await detailsView.setSelection(Timeline.TimelineSelection.selectionFromEvent(frame));
+        await UI.Widget.Widget.allUpdatesComplete;
+        detailsView.selectTab(Timeline.TimelineDetailsView.Tab.LayerViewer, null);
+        await UI.Widget.Widget.allUpdatesComplete;
+        const layersWidgetElement = detailsView.element.querySelector<HTMLElement>('#layer-viewer');
+        assert.exists(layersWidgetElement);
+        const layersView = UI.Widget.Widget.get(layersWidgetElement) as Timeline.TimelineLayersView.TimelineLayersView;
+        assert.exists(layersView.showPaintProfilerCallback);
+
+        const layerSnapshot = createStubSnapshot();
+        layersView.showPaintProfilerCallback(layerSnapshot);
+        await UI.Widget.Widget.allUpdatesComplete;
+        const closeableTab = detailsView.headerElement().querySelector('#tab-paint-profiler');
+        assert.exists(closeableTab);
+        assert.isTrue(closeableTab.classList.contains('closeable'));
+
+        // Switching straight to a Paint event must replace the tab with a non-closeable one.
+        await detailsView.setSelection(Timeline.TimelineSelection.selectionFromEvent(paintEvent));
+        await UI.Widget.Widget.allUpdatesComplete;
+        const nonCloseableTab = detailsView.headerElement().querySelector('#tab-paint-profiler');
+        assert.exists(nonCloseableTab);
+        assert.isFalse(nonCloseableTab.classList.contains('closeable'));
+        sinon.assert.callCount(layerSnapshot.release, 1 + layerSnapshot.addReference.callCount);
+
+        // Clearing the model must release snapshots cached in extra tab hosts (including PaintProfilerView's reference).
+        await detailsView.setModel({
+          parsedTrace: null,
+          selectedEvents: null,
+          eventToRelatedInsightsMap: null,
+          entityMapper: null,
+        });
+        await UI.Widget.Widget.allUpdatesComplete;
+        sinon.assert.callCount(eventSnapshot.release, 1 + eventSnapshot.addReference.callCount);
+
+        // Requesting a snapshot when parsedTrace is null must immediately release it.
+        const droppedSnapshot = createStubSnapshot();
+        layersView.showPaintProfilerCallback(droppedSnapshot);
+        sinon.assert.calledOnce(droppedSnapshot.release);
+      } finally {
+        detailsView.detach();
+        loadSnapshotStub.restore();
+        target.dispose('test');
+      }
+    });
+
+    it('releases an unflushed PaintProfilerSnapshot when closed before performUpdate', async function() {
+      const target = createTarget();
+      const parsedTrace = await TraceLoader.traceEngine(this, 'web-dev-with-commit.json.gz');
+      const frame = {
+        ...parsedTrace.data.Frames.frames[0],
+        layerTree: {
+          paints: [],
+          layerTreePromise: async () => null,
+        },
+      } as unknown as Trace.Types.Events.LegacyTimelineFrame;
+      const detailsView = new Timeline.TimelineDetailsView.TimelineDetailsPane(mockViewDelegate);
+      renderElementIntoDOM(detailsView);
+      try {
+        await detailsView.setModel({
+          parsedTrace,
+          selectedEvents: allThreadEntriesInTrace(parsedTrace),
+          eventToRelatedInsightsMap: null,
+          entityMapper: null,
+        });
+        await detailsView.setSelection(Timeline.TimelineSelection.selectionFromEvent(frame));
+        await UI.Widget.Widget.allUpdatesComplete;
+        detailsView.selectTab(Timeline.TimelineDetailsView.Tab.LayerViewer, null);
+        await UI.Widget.Widget.allUpdatesComplete;
+        const layersWidgetElement = detailsView.element.querySelector<HTMLElement>('#layer-viewer');
+        assert.exists(layersWidgetElement);
+        const layersView = UI.Widget.Widget.get(layersWidgetElement) as Timeline.TimelineLayersView.TimelineLayersView;
+        assert.exists(layersView.showPaintProfilerCallback);
+
+        const snapshot1 = createStubSnapshot();
+        const snapshot2 = createStubSnapshot();
+        layersView.showPaintProfilerCallback(snapshot1);
+        // Replacing before performUpdate releases snapshot1.
+        layersView.showPaintProfilerCallback(snapshot2);
+        sinon.assert.calledOnce(snapshot1.release);
+        sinon.assert.notCalled(snapshot2.release);
+
+        // Clearing model before performUpdate releases snapshot2.
+        await detailsView.setModel({
+          parsedTrace: null,
+          selectedEvents: null,
+          eventToRelatedInsightsMap: null,
+          entityMapper: null,
+        });
+        sinon.assert.calledOnce(snapshot2.release);
+      } finally {
+        detailsView.detach();
+        target.dispose('test');
+      }
+    });
   });
 });

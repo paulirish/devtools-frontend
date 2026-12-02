@@ -1,7 +1,6 @@
 // Copyright 2024 The Chromium Authors
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
-/* eslint-disable @devtools/no-imperative-dom-api */
 /* eslint-disable @devtools/no-lit-render-outside-of-view */
 
 import * as Common from '../../core/common/common.js';
@@ -9,9 +8,10 @@ import * as i18n from '../../core/i18n/i18n.js';
 import type * as Platform from '../../core/platform/platform.js';
 import * as SDK from '../../core/sdk/sdk.js';
 import type * as CodeMirror from '../../third_party/codemirror.next/codemirror.next.js';
+import type * as InlineEditor from '../../ui/legacy/components/inline_editor/inline_editor.js';
 import * as Components from '../../ui/legacy/components/utils/utils.js';
 import * as UI from '../../ui/legacy/legacy.js';
-import {AsyncDirective, Directive, html, type LitTemplate, nothing, render} from '../../ui/lit/lit.js';
+import {AsyncDirective, Directives, html, type LitTemplate, nothing, render} from '../../ui/lit/lit.js';
 import * as VisualLogging from '../../ui/visual_logging/visual_logging.js';
 
 import {ImagePreviewPopover} from './ImagePreviewPopover.js';
@@ -31,6 +31,7 @@ const UIStrings = {
 } as const;
 const str_ = i18n.i18n.registerUIStrings('panels/elements/PropertyRenderer.ts', UIStrings);
 const i18nString = i18n.i18n.getLocalizedString.bind(undefined, str_);
+const {widget} = UI.Widget;
 
 export function precedingSpace(node: CodeMirror.SyntaxNode, ast: SDK.CSSPropertyParser.SyntaxTree,
                                matchedResult?: SDK.CSSPropertyParser.BottomUpTreeMatching): string {
@@ -85,8 +86,8 @@ export class Highlighting {
   readonly #nodesForMatches = new Map<SDK.CSSPropertyParser.Match, Node[][]>();
   readonly #matchesForNodes = new Map<Node, SDK.CSSPropertyParser.Match[]>();
   readonly #registry: Highlight;
-  readonly #boundOnEnter: (e: Event) => void;
-  readonly #boundOnExit: (e: Event) => void;
+  readonly onEnter: (e: Event) => void;
+  readonly onExit: (e: Event) => void;
 
   constructor() {
     const registry = CSS.highlights.get(Highlighting.REGISTRY_NAME);
@@ -94,8 +95,26 @@ export class Highlighting {
     if (!registry) {
       CSS.highlights.set(Highlighting.REGISTRY_NAME, this.#registry);
     }
-    this.#boundOnExit = this.#onExit.bind(this);
-    this.#boundOnEnter = this.#onEnter.bind(this);
+    this.onExit = this.#onExit.bind(this);
+    this.onEnter = this.#onEnter.bind(this);
+  }
+
+  registerMatchElement(match: SDK.CSSPropertyParser.Match, element: HTMLElement): void {
+    const existingMatches = this.#matchesForNodes.get(element);
+    if (existingMatches?.includes(match)) {
+      return;
+    }
+    const ranges = this.#nodesForMatches.get(match);
+    if (ranges) {
+      ranges.push([element]);
+    } else {
+      this.#nodesForMatches.set(match, [[element]]);
+    }
+    if (existingMatches) {
+      existingMatches.push(match);
+    } else {
+      this.#matchesForNodes.set(element, [match]);
+    }
   }
 
   addMatch(match: SDK.CSSPropertyParser.Match, nodes: Node[]): void {
@@ -115,23 +134,31 @@ export class Highlighting {
         this.#matchesForNodes.set(node, [match]);
       }
       if (node instanceof HTMLElement) {
-        node.onmouseenter = this.#boundOnEnter;
-        node.onmouseleave = this.#boundOnExit;
-        node.onfocus = this.#boundOnEnter;
-        node.onblur = this.#boundOnExit;
+        node.onmouseenter = this.onEnter;
+        node.onmouseleave = this.onExit;
+        node.onfocus = this.onEnter;
+        node.onblur = this.onExit;
         node.tabIndex = 0;
       }
     }
   }
 
   * #nodeRangesHitByMouseEvent(e: Event): Generator<Node[]> {
+    let hitTabbableMatch = false;
     for (const node of e.composedPath()) {
       const matches = this.#matchesForNodes.get(node as Node);
-      if (matches) {
-        for (const match of matches) {
-          yield* this.#nodesForMatches.get(match) ?? [];
-        }
+      if (!matches) {
+        continue;
+      }
+      const isTabbable = node instanceof HTMLElement && node.hasAttribute('tabindex');
+      if (hitTabbableMatch && isTabbable) {
         break;
+      }
+      for (const match of matches) {
+        yield* this.#nodesForMatches.get(match) ?? [];
+      }
+      if (isTabbable) {
+        hitTabbableMatch = true;
       }
     }
   }
@@ -161,37 +188,27 @@ export class Highlighting {
   }
 }
 
-class HighlightDirective extends Directive.Directive {
-  #startNode: Node|null = null;
-
-  override update(part: Directive.Part, [highlighting, match]: [Highlighting, SDK.CSSPropertyParser.Match]): unknown {
-    if (part.type !== Directive.PartType.CHILD) {
-      return nothing;
-    }
-    this.#startNode ??= part.startNode?.parentNode?.firstChild ?? null;
-    const nodes: Node[] = [];
-    for (let node = this.#startNode?.nextSibling; node && node !== part.startNode; node = node.nextSibling) {
-      if (!(node instanceof Comment)) {
-        nodes.push(node);
-      }
-    }
-    highlighting.addMatch(match, nodes);
-    return nothing;
-  }
-
-  render(_highlighting: Highlighting, _match: SDK.CSSPropertyParser.Match): typeof nothing {
-    return nothing;
-  }
-}
-
-const highlightDirective = Directive.directive(HighlightDirective);
-
-function highlight(highlighting: Highlighting|undefined, match: SDK.CSSPropertyParser.Match,
-                   template: LitTemplate): LitTemplate {
+function highlight(highlighting: Highlighting|undefined, match: SDK.CSSPropertyParser.Match, template: LitTemplate,
+                   tabbable = true, autofocus = false): LitTemplate {
   if (!highlighting) {
     return template;
   }
-  return html`${template}${highlightDirective(highlighting, match)}`;
+  const register = Directives.ref(element => {
+    if (element instanceof HTMLElement) {
+      highlighting.registerMatchElement(match, element);
+    }
+  });
+  if (!tabbable) {
+    return html`<span ${register}>${template}</span>`;
+  }
+  return html`<span
+      tabindex="0"
+      ?autofocus=${autofocus}
+      @mouseenter=${highlighting.onEnter}
+      @mouseleave=${highlighting.onExit}
+      @focus=${highlighting.onEnter}
+      @blur=${highlighting.onExit}
+      ${register}>${template}</span>`;
 }
 
 class LazyEvaluationBlackboard {
@@ -270,6 +287,8 @@ export class TracingContext {
   #root: {match: SDK.CSSPropertyParser.Match, context: RenderingContext}|null = null;
   #propertyName: string|null;
   #asyncEvalCallbacks: Array<(() => Promise<boolean>)|undefined> = [];
+  #autofocusNextMatch = false;
+  #matchStack: Array<{autofocus: boolean, hasChildMatch: boolean, substituted: boolean}> = [];
   readonly expandPercentagesInShorthands: boolean;
 
   constructor(highlighting: Highlighting, expandPercentagesInShorthands: boolean, initialLonghandOffset = 0,
@@ -283,6 +302,44 @@ export class TracingContext {
     this.#propertyName = matchedResult?.ast.propertyName ?? null;
     this.#longhandOffset = initialLonghandOffset;
     this.expandPercentagesInShorthands = expandPercentagesInShorthands;
+  }
+
+  #rootTracing(): TracingContext {
+    return this.#parent ? this.#parent.#rootTracing() : this;
+  }
+
+  enableAutofocusOnFirstMatch(): void {
+    this.#rootTracing().#autofocusNextMatch = true;
+  }
+
+  beginMatch(): void {
+    const root = this.#rootTracing();
+    const parentFrame = root.#matchStack.at(-1);
+    let autofocus = false;
+    if (parentFrame?.substituted && parentFrame.autofocus && !parentFrame.hasChildMatch) {
+      autofocus = true;
+      parentFrame.autofocus = false;
+    } else if (root.#autofocusNextMatch) {
+      autofocus = true;
+      root.#autofocusNextMatch = false;
+    }
+    if (parentFrame) {
+      parentFrame.hasChildMatch = true;
+    }
+    root.#matchStack.push({autofocus, hasChildMatch: false, substituted: false});
+  }
+
+  endMatch(hasOutput: boolean): {substituted: boolean, autofocus: boolean} {
+    const root = this.#rootTracing();
+    const frame = root.#matchStack.pop();
+    if (!frame) {
+      return {substituted: false, autofocus: false};
+    }
+    const substituted = frame.substituted && frame.hasChildMatch;
+    if (!hasOutput && frame.autofocus) {
+      root.#autofocusNextMatch = true;
+    }
+    return {substituted, autofocus: hasOutput && !substituted && frame.autofocus};
   }
 
   get highlighting(): Highlighting {
@@ -303,7 +360,7 @@ export class TracingContext {
 
   renderingContext(context: RenderingContext): RenderingContext {
     return new RenderingContext(context.ast, context.property, context.renderers, context.matchedResult,
-                                context.cssControls, context.options, this);
+                                context.options, this);
   }
 
   nextSubstitution(): boolean {
@@ -403,6 +460,10 @@ export class TracingContext {
       this.#setHasMoreSubstitutions();
       return null;
     }
+    const parentFrame = this.#rootTracing().#matchStack.at(-1);
+    if (parentFrame) {
+      parentFrame.substituted = true;
+    }
     const child = new TracingContext(this.#highlighting, this.expandPercentagesInShorthands);
     child.#parent = this;
     child.#substitutionDepth = this.#substitutionDepth - 1;
@@ -439,8 +500,24 @@ export class TracingContext {
   }
 }
 
-export const CSSControlMap: MapConstructor = Map;
-export type CSSControlMap = Map<string, HTMLElement[]>;
+/**
+ * Callbacks passed by a parent renderer to `Renderer.render` to observe values reported by its direct children.
+ * Callbacks are not forwarded automatically into nested `Renderer.render` calls.
+ */
+export interface RenderingCallbacks {
+  /**
+   * Called by a child color renderer during initial render and whenever the color changes. Receives a CSS color
+   * string when the child does not resolve to a `Common.Color.Color` (for example, `color-mix()`), or `null` when
+   * the color is not yet resolved during initial render (for example, `light-dark()`). `origin` identifies the
+   * child match reporting the color.
+   */
+  onColor?: (color: Common.Color.Color|string|null, origin: SDK.CSSPropertyParser.Match) => void;
+
+  /**
+   * Called by a child angle renderer whenever the angle changes.
+   */
+  onAngle?: (angle: InlineEditor.CSSAngleUtils.Angle) => void;
+}
 
 /**
  * Records that the text of `original` was modified to `value`, e.g. because the user changed it in an editor. In a
@@ -553,17 +630,19 @@ export class ValueEditEvent extends CustomEvent<string> {
   }
 }
 
-interface EditableContentViewInput {
+export interface ViewInput {
   editedValue: string|null;
-  onValueEdit: (event: ValueEditEvent) => void;
+  onValueEdit: (value: string) => void;
 }
 
-type EditableContentView = (input: EditableContentViewInput, output: undefined, target: HTMLElement|DocumentFragment) =>
-    void;
+export type View = (input: ViewInput, output: undefined, target: HTMLElement|DocumentFragment) => void;
 
-const EDITABLE_CONTENT_DEFAULT_VIEW: EditableContentView = (input, _output, target) => {
-  render(html`<slot name="icon" @valueedit=${input.onValueEdit}></slot>${input.editedValue ?? html`<slot></slot>`}`,
-         target);
+export const DEFAULT_VIEW: View = (input, _output, target) => {
+  const onValueEdit = (event: ValueEditEvent): void => {
+    event.stopPropagation();
+    input.onValueEdit(event.detail);
+  };
+  render(html`<slot name="icon" @valueedit=${onValueEdit}></slot>${input.editedValue ?? html`<slot></slot>`}`, target);
 };
 
 /**
@@ -575,9 +654,9 @@ const EDITABLE_CONTENT_DEFAULT_VIEW: EditableContentView = (input, _output, targ
  **/
 export class EditableContent extends UI.Widget.Widget<DocumentFragment> {
   #editedValue: string|null = null;
-  readonly #view: EditableContentView;
+  readonly #view: View;
 
-  constructor(element?: HTMLElement, view: EditableContentView = EDITABLE_CONTENT_DEFAULT_VIEW) {
+  constructor(element?: HTMLElement, view: View = DEFAULT_VIEW) {
     super(element, {useShadowDom: 'pure'});
     this.element.classList.remove('widget');
     this.#view = view;
@@ -585,9 +664,12 @@ export class EditableContent extends UI.Widget.Widget<DocumentFragment> {
     this.performUpdate();
   }
 
-  #onValueEdit = (event: ValueEditEvent): void => {
-    event.stopPropagation();
-    this.#editedValue = event.detail;
+  #onValueEdit = (value: string): void => {
+    if (this.#editedValue === value) {
+      return;
+    }
+    this.#editedValue = value;
+    // Render synchronously so that synchronous callers (e.g. `renderedPropertyText()`) observe the updated text immediately.
     this.performUpdate();
   };
 
@@ -596,14 +678,154 @@ export class EditableContent extends UI.Widget.Widget<DocumentFragment> {
   }
 }
 
+export interface CSSPropertyValueViewInput {
+  property: SDK.CSSProperty.CSSProperty|{name: string, value: string};
+  matchedResult: SDK.CSSPropertyParser.BottomUpTreeMatching|null;
+  renderers: Array<MatchRenderer<SDK.CSSPropertyParser.Match>>;
+  tracing?: TracingContext;
+  signal?: AbortSignal;
+  edits?: ValueUpdateTracking;
+}
+
+export type CSSPropertyValueView = (input: CSSPropertyValueViewInput, output: undefined, target: HTMLElement) => void;
+
+export const DEFAULT_CSS_PROPERTY_VALUE_VIEW: CSSPropertyValueView = (input, _output, target) => {
+  const nodes = Renderer.renderValueNodes(input.property, input.matchedResult, input.renderers, input.tracing,
+                                          input.signal, input.edits);
+  render(nodes, target);
+};
+
+/**
+ * Renders the value of a CSS property. The view runs the renderers, see `Renderer.renderValueNodes`.
+ *
+ * The renderers create the controls of the value, e.g. swatches, and the controls hold UI state, such as the color
+ * that the user picked. The value is rendered again only when one of the inputs changes.
+ **/
+export class CSSPropertyValueWidget extends UI.Widget.Widget {
+  #property?: SDK.CSSProperty.CSSProperty|{name: string, value: string};
+  #matchedResult: SDK.CSSPropertyParser.BottomUpTreeMatching|null = null;
+  #renderers: Array<MatchRenderer<SDK.CSSPropertyParser.Match>> = [];
+  #tracing?: TracingContext;
+  #signal?: AbortSignal;
+  #edits?: ValueUpdateTracking;
+  #needsUpdate = false;
+  readonly #view: CSSPropertyValueView;
+
+  constructor(element?: HTMLElement, view: CSSPropertyValueView = DEFAULT_CSS_PROPERTY_VALUE_VIEW) {
+    super(element);
+    this.#view = view;
+  }
+
+  get property(): SDK.CSSProperty.CSSProperty|{name: string, value: string}|undefined {
+    return this.#property;
+  }
+
+  set property(property: SDK.CSSProperty.CSSProperty|{name: string, value: string}|undefined) {
+    if (this.#property === property) {
+      return;
+    }
+    this.#property = property;
+    this.#needsUpdate = true;
+    this.requestUpdate();
+  }
+
+  get matchedResult(): SDK.CSSPropertyParser.BottomUpTreeMatching|null {
+    return this.#matchedResult;
+  }
+
+  set matchedResult(matchedResult: SDK.CSSPropertyParser.BottomUpTreeMatching|null) {
+    if (this.#matchedResult === matchedResult) {
+      return;
+    }
+    this.#matchedResult = matchedResult;
+    this.#needsUpdate = true;
+    this.requestUpdate();
+  }
+
+  get renderers(): Array<MatchRenderer<SDK.CSSPropertyParser.Match>> {
+    return this.#renderers;
+  }
+
+  set renderers(renderers: Array<MatchRenderer<SDK.CSSPropertyParser.Match>>) {
+    if (this.#renderers === renderers) {
+      return;
+    }
+    this.#renderers = renderers;
+    this.#needsUpdate = true;
+    this.requestUpdate();
+  }
+
+  get tracing(): TracingContext|undefined {
+    return this.#tracing;
+  }
+
+  set tracing(tracing: TracingContext|undefined) {
+    if (this.#tracing === tracing) {
+      return;
+    }
+    this.#tracing = tracing;
+    this.#needsUpdate = true;
+    this.requestUpdate();
+  }
+
+  get signal(): AbortSignal|undefined {
+    return this.#signal;
+  }
+
+  set signal(signal: AbortSignal|undefined) {
+    if (this.#signal === signal) {
+      return;
+    }
+    this.#signal = signal;
+    this.#needsUpdate = true;
+    this.requestUpdate();
+  }
+
+  get edits(): ValueUpdateTracking|undefined {
+    return this.#edits;
+  }
+
+  set edits(edits: ValueUpdateTracking|undefined) {
+    if (this.#edits === edits) {
+      return;
+    }
+    this.#edits = edits;
+    this.#needsUpdate = true;
+    this.requestUpdate();
+  }
+
+  override wasShown(): void {
+    super.wasShown();
+    if (this.#needsUpdate) {
+      this.requestUpdate();
+    }
+  }
+
+  override performUpdate(): void {
+    if (!this.#property) {
+      return;
+    }
+    this.#needsUpdate = false;
+    this.#view({
+      property: this.#property,
+      matchedResult: this.#matchedResult,
+      renderers: this.#renderers,
+      tracing: this.#tracing,
+      signal: this.#signal,
+      edits: this.#edits,
+    },
+               undefined, this.contentElement);
+  }
+}
+
 export class RenderingContext {
   constructor(readonly ast: SDK.CSSPropertyParser.SyntaxTree, readonly property: SDK.CSSProperty.CSSProperty|null,
               readonly renderers: Map<Platform.Constructor.Constructor<SDK.CSSPropertyParser.Match>,
                                       MatchRenderer<SDK.CSSPropertyParser.Match>>,
               readonly matchedResult: SDK.CSSPropertyParser.BottomUpTreeMatching,
-              readonly cssControls?: CSSControlMap|undefined, readonly options: {readonly?: boolean} = {},
-              readonly tracing?: TracingContext|undefined, readonly signal?: AbortSignal|undefined,
-              readonly edits?: ValueUpdateTracking|undefined) {
+              readonly options: {readonly?: boolean} = {}, readonly tracing?: TracingContext|undefined,
+              readonly signal?: AbortSignal|undefined, readonly edits?: ValueUpdateTracking|undefined,
+              readonly callbacks: RenderingCallbacks = {}) {
   }
 
   // Records that a renderer changed the text of `match` to `value`, e.g. because the user picked a color, so that the
@@ -611,17 +833,6 @@ export class RenderingContext {
   // together. Does nothing if the context doesn't track changes, e.g. for value traces.
   recordEdit(match: SDK.CSSPropertyParser.Match, value: string|(() => string)): void {
     this.edits?.recordEdit(match, value);
-  }
-
-  addControl(cssType: string, control: HTMLElement): void {
-    if (this.cssControls) {
-      const controls = this.cssControls.get(cssType);
-      if (!controls) {
-        this.cssControls.set(cssType, [control]);
-      } else {
-        controls.push(control);
-      }
-    }
   }
 
   getComputedLonghandName(node: CodeMirror.SyntaxNode): string|null {
@@ -665,30 +876,31 @@ export class Renderer extends SDK.CSSPropertyParser.TreeWalker {
       renderers: Map<Platform.Constructor.Constructor<SDK.CSSPropertyParser.Match>,
                      MatchRenderer<SDK.CSSPropertyParser.Match>>,
       matchedResult: SDK.CSSPropertyParser.BottomUpTreeMatching,
-      cssControls: CSSControlMap,
       options: {
         readonly?: boolean,
       },
       tracing: TracingContext|undefined,
       signal: AbortSignal|undefined,
       edits: ValueUpdateTracking|undefined,
+      callbacks: RenderingCallbacks|undefined,
   ) {
     super(ast);
     this.#matchedResult = matchedResult;
-    this.#context = new RenderingContext(this.ast, property, renderers, this.#matchedResult, cssControls, options,
-                                         tracing, signal, edits);
+    this.#context = new RenderingContext(this.ast, property, renderers, this.#matchedResult, options, tracing, signal,
+                                         edits, callbacks);
   }
 
-  static render(nodeOrNodes: CodeMirror.SyntaxNode|CodeMirror.SyntaxNode[],
-                context: RenderingContext): {nodes: LitTemplate, cssControls: CSSControlMap} {
+  // Renders `nodeOrNodes` and passes `callbacks` to the renderers of the matches in them. The callbacks of `context`
+  // are not forwarded automatically; see `RenderingCallbacks`.
+  static render(nodeOrNodes: CodeMirror.SyntaxNode|CodeMirror.SyntaxNode[], context: RenderingContext,
+                callbacks?: RenderingCallbacks): LitTemplate {
     if (!Array.isArray(nodeOrNodes)) {
-      return this.render([nodeOrNodes], context);
+      return this.render([nodeOrNodes], context, callbacks);
     }
-    const cssControls = new CSSControlMap();
     const renderers =
         nodeOrNodes.map(node => this.walkExcludingSuccessors(
                             context.ast.subtree(node), context.property, context.renderers, context.matchedResult,
-                            cssControls, context.options, context.tracing, context.signal, context.edits));
+                            context.options, context.tracing, context.signal, context.edits, callbacks));
     const nodes = renderers.reduce((nodes: LitTemplate[], renderer) => {
       if (renderer !== renderers[0]) {
         const spacing = precedingSpace(renderer.ast.tree, context.ast, context.matchedResult);
@@ -699,7 +911,7 @@ export class Renderer extends SDK.CSSPropertyParser.TreeWalker {
       nodes.push(...renderer.#output);
       return nodes;
     }, []);
-    return {nodes: html`${nodes}`, cssControls};
+    return html`${nodes}`;
   }
 
   renderedMatchForTest(_nodes: LitTemplate, _match: SDK.CSSPropertyParser.Match): void {
@@ -710,8 +922,13 @@ export class Renderer extends SDK.CSSPropertyParser.TreeWalker {
     const renderer = match &&
         this.#context.renderers.get(match.constructor as Platform.Constructor.Constructor<SDK.CSSPropertyParser.Match>);
     if (renderer || match instanceof SDK.CSSPropertyParserMatchers.TextMatch) {
+      this.#context.tracing?.beginMatch();
       const rendered = renderer?.render(match, this.#context) ?? html`<span>${match.text}</span>`;
-      const output = highlight(this.#context.tracing?.highlighting, match, rendered);
+      const {substituted, autofocus} =
+          this.#context.tracing?.endMatch(rendered !== nothing) ?? {substituted: false, autofocus: false};
+      const output = rendered === nothing ?
+          nothing :
+          highlight(this.#context.tracing?.highlighting, match, rendered, !substituted, autofocus);
       this.renderedMatchForTest(output, match);
       if (this.#output.some(t => t !== nothing)) {
         const spacing = precedingSpace(node, this.#context.ast, this.#matchedResult);
@@ -765,26 +982,28 @@ export class Renderer extends SDK.CSSPropertyParser.TreeWalker {
   static renderValueElement(property: SDK.CSSProperty.CSSProperty|{name: string, value: string},
                             matchedResult: SDK.CSSPropertyParser.BottomUpTreeMatching|null,
                             renderers: Array<MatchRenderer<SDK.CSSPropertyParser.Match>>, tracing?: TracingContext,
-                            signal?: AbortSignal,
-                            edits?: ValueUpdateTracking): {valueElement: HTMLElement, cssControls: CSSControlMap} {
-    const {template, cssControls} = this.valueTemplate(property, matchedResult, renderers, tracing, signal, edits);
+                            signal?: AbortSignal, edits?: ValueUpdateTracking): HTMLElement {
+    const template = this.valueTemplate(property, matchedResult, renderers, tracing, signal, edits);
     const fragment = document.createDocumentFragment();
     render(template, fragment);
     const valueElement = fragment.firstElementChild as HTMLElement;
     // Detach from the render fragment so callers get a standalone element.
     valueElement.remove();
-    valueElement.normalize();
-    return {valueElement, cssControls};
+    return valueElement;
   }
 
+  // When `matchedResult` is present, the value is rendered by a `CSSPropertyValueWidget` inside of the value element
+  // on the next animation frame after the element enters the document. Without a `matchedResult` (such as lazy
+  // placeholders), the plain text is rendered directly to avoid widget overhead.
   static valueTemplate(property: SDK.CSSProperty.CSSProperty|{name: string, value: string},
                        matchedResult: SDK.CSSPropertyParser.BottomUpTreeMatching|null,
                        renderers: Array<MatchRenderer<SDK.CSSPropertyParser.Match>>, tracing?: TracingContext,
-                       signal?: AbortSignal,
-                       edits?: ValueUpdateTracking): {template: LitTemplate, cssControls: CSSControlMap} {
-    const {nodes, cssControls} = this.renderValueNodes(property, matchedResult, renderers, tracing, signal, edits);
+                       signal?: AbortSignal, edits?: ValueUpdateTracking): LitTemplate {
+    const content = matchedResult ?
+        widget(CSSPropertyValueWidget, {property, matchedResult, renderers, tracing, signal, edits}) :
+        property.value;
     // clang-format off
-    const template = html`<span
+    return html`<span
       jslog=${VisualLogging.value().track({
         change: true,
         keydown: 'ArrowLeft|ArrowUp|PageUp|Home|PageDown|ArrowRight|ArrowDown|End|Space|Tab|Enter|Escape',
@@ -792,18 +1011,17 @@ export class Renderer extends SDK.CSSPropertyParser.TreeWalker {
       aria-label=${i18nString(UIStrings.cssPropertyValue, {PH1: property.value})}
       class="value"
       tabindex="-1"
-    >${nodes}</span>`;
+    >${content}</span>`;
     // clang-format on
-    return {template, cssControls};
   }
 
   static renderValueNodes(property: SDK.CSSProperty.CSSProperty|{name: string, value: string},
                           matchedResult: SDK.CSSPropertyParser.BottomUpTreeMatching|null,
                           renderers: Array<MatchRenderer<SDK.CSSPropertyParser.Match>>, tracing?: TracingContext,
-                          signal?: AbortSignal,
-                          edits?: ValueUpdateTracking): {nodes: LitTemplate, cssControls: CSSControlMap} {
+                          signal?: AbortSignal, edits?: ValueUpdateTracking,
+                          callbacks?: RenderingCallbacks): LitTemplate {
     if (!matchedResult) {
-      return {nodes: html`${property.value}`, cssControls: new Map()};
+      return html`${property.value}`;
     }
     const rendererMap = new Map<Platform.Constructor.Constructor<SDK.CSSPropertyParser.Match>,
                                 MatchRenderer<SDK.CSSPropertyParser.Match>>();
@@ -813,8 +1031,8 @@ export class Renderer extends SDK.CSSPropertyParser.TreeWalker {
 
     const context =
         new RenderingContext(matchedResult.ast, property instanceof SDK.CSSProperty.CSSProperty ? property : null,
-                             rendererMap, matchedResult, undefined, {}, tracing, signal, edits);
-    return Renderer.render([matchedResult.ast.tree, ...matchedResult.ast.trailingNodes], context);
+                             rendererMap, matchedResult, {}, tracing, signal, edits);
+    return Renderer.render([matchedResult.ast.tree, ...matchedResult.ast.trailingNodes], context, callbacks);
   }
 }
 
@@ -823,18 +1041,20 @@ const URLRendererBase: RendererBase<SDK.CSSPropertyParserMatchers.URLMatch> =
 // clang-format off
 export class URLRenderer extends URLRendererBase {
   // clang-format on
-  constructor(private readonly rule: SDK.CSSRule.CSSRule|null, private readonly node: SDK.DOMModel.DOMNode|null) {
+  readonly #rule: SDK.CSSRule.CSSRule|null;
+  readonly #node: SDK.DOMModel.DOMNode|null;
+  constructor(rule: SDK.CSSRule.CSSRule|null, node: SDK.DOMModel.DOMNode|null) {
     super();
+    this.#rule = rule;
+    this.#node = node;
   }
   override render(match: SDK.CSSPropertyParserMatchers.URLMatch): LitTemplate {
     const url = unescapeCssString(match.url) as Platform.DevToolsPath.UrlString;
-    const container = document.createDocumentFragment();
-    UI.UIUtils.createTextChild(container, 'url(');
     let hrefUrl: Platform.DevToolsPath.UrlString|null = null;
-    if (this.rule?.resourceURL()) {
-      hrefUrl = Common.ParsedURL.ParsedURL.completeURL(this.rule.resourceURL(), url);
-    } else if (this.node) {
-      hrefUrl = this.node.resolveURL(url);
+    if (this.#rule?.resourceURL()) {
+      hrefUrl = Common.ParsedURL.ParsedURL.completeURL(this.#rule.resourceURL(), url);
+    } else if (this.#node) {
+      hrefUrl = this.#node.resolveURL(url);
     }
     const link = ImagePreviewPopover.setImageUrl(Components.Linkifier.Linkifier.linkifyURL(hrefUrl || url, {
       text: url,
@@ -847,9 +1067,7 @@ export class URLRenderer extends URLRendererBase {
       showColumnNumber: false,
     }),
                                                  hrefUrl || url);
-    container.appendChild(link);
-    UI.UIUtils.createTextChild(container, ')');
-    return html`${[container]}`;
+    return html`url(${link})`;
   }
 }
 
@@ -859,10 +1077,7 @@ const StringRendererBase: RendererBase<SDK.CSSPropertyParserMatchers.StringMatch
 export class StringRenderer extends StringRendererBase {
   // clang-format on
   override render(match: SDK.CSSPropertyParserMatchers.StringMatch): LitTemplate {
-    const element = document.createElement('span');
-    element.innerText = match.text;
-    UI.Tooltip.Tooltip.install(element, unescapeCssString(match.text));
-    return html`${[element]}`;
+    return html`<span title=${unescapeCssString(match.text)}>${match.text}</span>`;
   }
 }
 
@@ -873,8 +1088,8 @@ export class BinOpRenderer extends BinOpRendererBase {
   // clang-format on
   override render(match: SDK.CSSPropertyParserMatchers.BinOpMatch, context: RenderingContext): LitTemplate {
     const [lhs, binop, rhs] = SDK.CSSPropertyParser.ASTUtils.children(match.node)
-                                  .map(child => html`<span>${Renderer.render(child, context).nodes}</span>`);
+                                  .map(child => html`<span>${Renderer.render(child, context)}</span>`);
 
-    return html`${[lhs, document.createTextNode(' '), binop, document.createTextNode(' '), rhs]}`;
+    return html`${lhs} ${binop} ${rhs}`;
   }
 }

@@ -343,9 +343,6 @@ describeWithEnvironment('DOMTreeElementWidget', () => {
       const nameElement = attributeElement.querySelector('.webkit-html-attribute-name');
       assert.exists(nameElement);
 
-      // Wait for async linkify to finish rendering
-      await new Promise(resolve => setTimeout(resolve, 0));
-
       assert.include(nameElement.textContent || '', 'LINKIFIED_TARGET');
 
       // Value element should NOT exist
@@ -391,9 +388,6 @@ describeWithEnvironment('DOMTreeElementWidget', () => {
 
       const valueElement = attributeElement.querySelector('.webkit-html-attribute-value');
       assert.exists(valueElement);
-
-      // Wait for async linkify to finish rendering
-      await new Promise(resolve => setTimeout(resolve, 0));
 
       assert.include(valueElement.textContent || '', 'LINKIFIED_TARGET');
       sinon.assert.calledOnce(linkifyStub);
@@ -1064,10 +1058,9 @@ describeWithEnvironment('DOMTreeElementWidget highlighting', () => {
 
   // Updating DOMTreeWidget renders the outer devtools-tree element. The child
   // ElementsTreeWidgets schedule their own updates once they are connected, so
-  // yield a tick between the two rounds of widget updates.
+  // wait for the two rounds of widget updates.
   async function waitForTreeUpdates(): Promise<void> {
     await UI.Widget.Widget.allUpdatesComplete;
-    await new Promise(resolve => setTimeout(resolve, 0));
     await UI.Widget.Widget.allUpdatesComplete;
   }
 
@@ -1672,9 +1665,10 @@ describeWithEnvironment('DOMTreeElementWidget issue management', () => {
       },
     };
     const issue = IssuesManager.GenericIssue.GenericIssue.fromInspectorIssue(mockModel, inspectorIssue)[0];
+    const issueAdded = domIssuesManager.once(IssuesManager.DOMIssuesManager.Events.DOM_ISSUE_ADDED);
     issuesManager.dispatchEventToListeners(IssuesManager.IssuesManager.Events.ISSUE_ADDED,
                                            {issuesModel: mockModel, issue});
-    await new Promise(resolve => setTimeout(resolve, 0));
+    await issueAdded;
     const tagElement = widget.contentElement.querySelectorAll('.webkit-html-tag-name')[0];
     assert.isTrue(tagElement.classList.contains('violating-element'));
     assert.deepEqual(domIssuesManager.issuesForNode(labelNode), [issue]);
@@ -1693,12 +1687,132 @@ describeWithEnvironment('DOMTreeElementWidget issue management', () => {
     };
     const issue = IssuesManager.ElementAccessibilityIssue.ElementAccessibilityIssue.fromInspectorIssue(
         mockModel, inspectorIssue)[0];
+    const issueAdded = domIssuesManager.once(IssuesManager.DOMIssuesManager.Events.DOM_ISSUE_ADDED);
     issuesManager.dispatchEventToListeners(IssuesManager.IssuesManager.Events.ISSUE_ADDED,
                                            {issuesModel: mockModel, issue});
-    await new Promise(resolve => setTimeout(resolve, 0));
+    await issueAdded;
     const tagElement = widget.contentElement.querySelectorAll('.webkit-html-tag-name')[0];
     assert.isTrue(tagElement.classList.contains('violating-element'));
     assert.deepEqual(domIssuesManager.issuesForNode(labelNode), [issue]);
+  });
+
+  it('highlights the tag name of the parent element for an issue on an inlined text node', async () => {
+    const divNode = SDK.DOMModel.DOMNode.create(testDomModel, labelNode.ownerDocument, false, {
+      nodeId: 3 as Protocol.DOM.NodeId,
+      backendNodeId: 3 as Protocol.DOM.BackendNodeId,
+      nodeType: Node.ELEMENT_NODE,
+      nodeName: 'DIV',
+      localName: 'div',
+      nodeValue: '',
+      childNodeCount: 1,
+      children: [{
+        nodeId: 4 as Protocol.DOM.NodeId,
+        backendNodeId: 4 as Protocol.DOM.BackendNodeId,
+        nodeType: Node.TEXT_NODE,
+        nodeName: '#text',
+        localName: '',
+        nodeValue: 'bad element',
+      }],
+    });
+    const textNode = divNode.firstChild;
+    assert.exists(textNode);
+    (SDK.DOMModel.DeferredDOMNode.prototype.resolvePromise as sinon.SinonStub).resolves(textNode);
+
+    widget.node = divNode;
+    widget.performUpdate();
+    const tagElement = widget.contentElement.querySelectorAll('.webkit-html-tag-name')[0];
+    assert.strictEqual(tagElement.textContent, 'div');
+    assert.isFalse(tagElement.classList.contains('violating-element'));
+
+    const inspectorIssue = {
+      code: Protocol.Audits.InspectorIssueCode.ElementAccessibilityIssue,
+      details: {
+        elementAccessibilityIssueDetails: {
+          nodeId: 4 as Protocol.DOM.BackendNodeId,
+          elementAccessibilityIssueReason: Protocol.Audits.ElementAccessibilityIssueReason.DisallowedSelectChild,
+          hasDisallowedAttributes: false,
+        },
+      },
+    };
+    const issue = IssuesManager.ElementAccessibilityIssue.ElementAccessibilityIssue.fromInspectorIssue(
+        mockModel, inspectorIssue)[0];
+    const issueAdded = domIssuesManager.once(IssuesManager.DOMIssuesManager.Events.DOM_ISSUE_ADDED);
+    issuesManager.dispatchEventToListeners(IssuesManager.IssuesManager.Events.ISSUE_ADDED,
+                                           {issuesModel: mockModel, issue});
+    assert.strictEqual((await issueAdded).node, textNode);
+
+    assert.isTrue(tagElement.classList.contains('violating-element'));
+    assert.deepEqual(domIssuesManager.issuesForNode(divNode), []);
+    assert.deepEqual(widget.issues, [issue]);
+  });
+
+  it('highlights a standalone text node row for an issue on that text node', async () => {
+    const selectNode = SDK.DOMModel.DOMNode.create(testDomModel, labelNode.ownerDocument, false, {
+      nodeId: 3 as Protocol.DOM.NodeId,
+      backendNodeId: 3 as Protocol.DOM.BackendNodeId,
+      nodeType: Node.ELEMENT_NODE,
+      nodeName: 'SELECT',
+      localName: 'select',
+      nodeValue: '',
+      childNodeCount: 2,
+      children: [
+        {
+          nodeId: 4 as Protocol.DOM.NodeId,
+          backendNodeId: 4 as Protocol.DOM.BackendNodeId,
+          nodeType: Node.ELEMENT_NODE,
+          nodeName: 'OPTION',
+          localName: 'option',
+          nodeValue: '',
+          childNodeCount: 0,
+        },
+        {
+          nodeId: 5 as Protocol.DOM.NodeId,
+          backendNodeId: 5 as Protocol.DOM.BackendNodeId,
+          nodeType: Node.TEXT_NODE,
+          nodeName: '#text',
+          localName: '',
+          nodeValue: 'Stray select text',
+        },
+      ],
+    });
+    const textNode = selectNode.children()?.[1];
+    assert.exists(textNode);
+    (SDK.DOMModel.DeferredDOMNode.prototype.resolvePromise as sinon.SinonStub).resolves(textNode);
+
+    widget.node = textNode;
+    widget.performUpdate();
+    const textElement = widget.contentElement.querySelector('.webkit-html-text-node');
+    assert.exists(textElement);
+    assert.strictEqual(textElement.textContent, 'Stray select text');
+    assert.isFalse(textElement.classList.contains('violating-element'));
+
+    const inspectorIssue = {
+      code: Protocol.Audits.InspectorIssueCode.ElementAccessibilityIssue,
+      details: {
+        elementAccessibilityIssueDetails: {
+          nodeId: 5 as Protocol.DOM.BackendNodeId,
+          elementAccessibilityIssueReason: Protocol.Audits.ElementAccessibilityIssueReason.DisallowedSelectChild,
+          hasDisallowedAttributes: false,
+        },
+      },
+    };
+    const issue = IssuesManager.ElementAccessibilityIssue.ElementAccessibilityIssue.fromInspectorIssue(
+        mockModel, inspectorIssue)[0];
+    const issueAdded = domIssuesManager.once(IssuesManager.DOMIssuesManager.Events.DOM_ISSUE_ADDED);
+    issuesManager.dispatchEventToListeners(IssuesManager.IssuesManager.Events.ISSUE_ADDED,
+                                           {issuesModel: mockModel, issue});
+    assert.strictEqual((await issueAdded).node, textNode);
+
+    assert.isTrue(textElement.classList.contains('violating-element'));
+    assert.deepEqual(widget.issues, [issue]);
+
+    issue.setHidden(true);
+    const issueRemoved = domIssuesManager.once(IssuesManager.DOMIssuesManager.Events.DOM_ISSUE_REMOVED);
+    issuesManager.dispatchEventToListeners(IssuesManager.IssuesManager.Events.ISSUE_HIDDEN_STATUS_UPDATED, {issue});
+    assert.strictEqual((await issueRemoved).node, textNode);
+
+    assert.isFalse(textElement.classList.contains('violating-element'));
+    assert.deepEqual(widget.issues, []);
   });
 
   it('adds attribute-specific issue to tree element and highlights attribute name', async () => {
@@ -1714,9 +1828,10 @@ describeWithEnvironment('DOMTreeElementWidget issue management', () => {
       },
     };
     const issue = IssuesManager.GenericIssue.GenericIssue.fromInspectorIssue(mockModel, inspectorIssue)[0];
+    const issueAdded = domIssuesManager.once(IssuesManager.DOMIssuesManager.Events.DOM_ISSUE_ADDED);
     issuesManager.dispatchEventToListeners(IssuesManager.IssuesManager.Events.ISSUE_ADDED,
                                            {issuesModel: mockModel, issue});
-    await new Promise(resolve => setTimeout(resolve, 0));
+    await issueAdded;
     const attrElement = widget.contentElement.querySelector('.webkit-html-attribute-name');
     assert.isNotNull(attrElement);
     assert.isTrue(attrElement!.classList.contains('violating-element'));
@@ -1738,7 +1853,6 @@ describeWithEnvironment('DOMTreeElementWidget issue management', () => {
         mockModel, inspectorIssue)[0];
     issuesManager.dispatchEventToListeners(IssuesManager.IssuesManager.Events.ISSUE_ADDED,
                                            {issuesModel: mockModel, issue});
-    await new Promise(resolve => setTimeout(resolve, 0));
     const tagElement = widget.contentElement.querySelectorAll('.webkit-html-tag-name')[0];
     assert.isFalse(tagElement.classList.contains('violating-element'));
   });
@@ -1755,15 +1869,17 @@ describeWithEnvironment('DOMTreeElementWidget issue management', () => {
       },
     };
     const issue = IssuesManager.GenericIssue.GenericIssue.fromInspectorIssue(mockModel, inspectorIssue)[0];
+    const issueAdded = domIssuesManager.once(IssuesManager.DOMIssuesManager.Events.DOM_ISSUE_ADDED);
     issuesManager.dispatchEventToListeners(IssuesManager.IssuesManager.Events.ISSUE_ADDED,
                                            {issuesModel: mockModel, issue});
-    await new Promise(resolve => setTimeout(resolve, 0));
+    await issueAdded;
     const tagElement = widget.contentElement.querySelectorAll('.webkit-html-tag-name')[0];
     assert.isTrue(tagElement.classList.contains('violating-element'));
 
     issue.setHidden(true);
+    const issueRemoved = domIssuesManager.once(IssuesManager.DOMIssuesManager.Events.DOM_ISSUE_REMOVED);
     issuesManager.dispatchEventToListeners(IssuesManager.IssuesManager.Events.ISSUE_HIDDEN_STATUS_UPDATED, {issue});
-    await new Promise(resolve => setTimeout(resolve, 0));
+    await issueRemoved;
     assert.isFalse(tagElement.classList.contains('violating-element'));
   });
 
@@ -1782,13 +1898,13 @@ describeWithEnvironment('DOMTreeElementWidget issue management', () => {
     issue.setHidden(true);
     issuesManager.dispatchEventToListeners(IssuesManager.IssuesManager.Events.ISSUE_ADDED,
                                            {issuesModel: mockModel, issue});
-    await new Promise(resolve => setTimeout(resolve, 0));
     const tagElement = widget.contentElement.querySelectorAll('.webkit-html-tag-name')[0];
     assert.isFalse(tagElement.classList.contains('violating-element'));
 
     issue.setHidden(false);
+    const issueAdded = domIssuesManager.once(IssuesManager.DOMIssuesManager.Events.DOM_ISSUE_ADDED);
     issuesManager.dispatchEventToListeners(IssuesManager.IssuesManager.Events.ISSUE_HIDDEN_STATUS_UPDATED, {issue});
-    await new Promise(resolve => setTimeout(resolve, 0));
+    await issueAdded;
     assert.isTrue(tagElement.classList.contains('violating-element'));
   });
 
@@ -1807,7 +1923,6 @@ describeWithEnvironment('DOMTreeElementWidget issue management', () => {
     preHiddenIssue.setHidden(true);
     issuesManager.dispatchEventToListeners(IssuesManager.IssuesManager.Events.ISSUE_ADDED,
                                            {issuesModel: mockModel, issue: preHiddenIssue});
-    await new Promise(resolve => setTimeout(resolve, 0));
     const tagElement = widget.contentElement.querySelectorAll('.webkit-html-tag-name')[0];
     assert.isFalse(tagElement.classList.contains('violating-element'));
   });
@@ -2247,9 +2362,12 @@ describeWithEnvironment('DOMTreeElementWidget Change Tracking', () => {
 
   /** Starts editing the node as HTML and waits for the multiline editor to be rendered. */
   async function startEditingAsHTML(): Promise<TextEditor.TextEditor.TextEditor> {
+    const setMultilineEditing = sinon.stub();
+    widget.setMultilineEditing = setMultilineEditing;
+    const editingStarted = expectCall(setMultilineEditing);
     widget.toggleEditAsHTML();
     // `toggleEditAsHTML` reads the outer HTML asynchronously before it creates the editor.
-    await new Promise(resolve => setTimeout(resolve, 0));
+    await editingStarted;
     await UI.Widget.Widget.allUpdatesComplete;
 
     const editor = widget.contentElement.querySelector<TextEditor.TextEditor.TextEditor>('devtools-text-editor');

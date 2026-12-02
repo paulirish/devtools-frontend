@@ -2385,4 +2385,146 @@ describeWithEnvironment('FlameChart', () => {
     sinon.assert.callCount(drawOverrideSpies[0], 1);
     sinon.assert.callCount(drawOverrideSpies[1], 1);
   });
+
+  it('clears search result popover state on reset', () => {
+    class SearchPopoverProvider extends FakeFlameChartProvider {
+      override timelineData(): PerfUI.FlameChart.FlameChartTimelineData {
+        return PerfUI.FlameChart.FlameChartTimelineData.create({
+          entryLevels: [0],
+          entryTotalTimes: [10],
+          entryStartTimes: [10],
+          groups: [{
+            name: 'Test Group' as Platform.UIString.LocalizedString,
+            startLevel: 0,
+            style: defaultGroupStyle,
+            expanded: true,
+          }],
+        });
+      }
+
+      override preparePopoverElement(entryIndex: number): Element|null {
+        const element = document.createElement('div');
+        element.textContent = `Entry ${entryIndex}`;
+        return element;
+      }
+    }
+
+    const provider = new SearchPopoverProvider();
+    chartInstance = new PerfUI.FlameChart.FlameChart(provider, new MockFlameChartDelegate());
+    renderWidgetInVbox(chartInstance, {width: 400, height: 150});
+    chartInstance.setWindowTimes(0, 100);
+    chartInstance.update();
+
+    chartInstance.showPopoverForSearchResult(0);
+    assert.strictEqual(chartInstance.getPopoverElementForTest().innerText, 'Entry 0');
+
+    const preparePopoverSpy = sinon.spy(provider, 'preparePopoverElement');
+    chartInstance.reset();
+    assert.strictEqual(chartInstance.getPopoverElementForTest().innerText, '');
+
+    chartInstance.setWindowTimes(0, 100);
+    chartInstance.update();
+    sinon.assert.notCalled(preparePopoverSpy);
+    assert.strictEqual(chartInstance.getPopoverElementForTest().innerText, '');
+
+    // Subsequent popovers for the same entry index must not hit a stale cache entry.
+    chartInstance.showPopoverForSearchResult(0);
+    sinon.assert.calledOnceWithExactly(preparePopoverSpy, 0);
+    assert.strictEqual(chartInstance.getPopoverElementForTest().innerText, 'Entry 0');
+  });
+
+  it('offsets the track configuration confirm button only when the vertical scrollbar is visible', () => {
+    class TrackConfigurationProvider extends FakeProvider {
+      override hasTrackConfigurationMode(): boolean {
+        return true;
+      }
+    }
+
+    const provider = new TrackConfigurationProvider();
+    chartInstance = new PerfUI.FlameChart.FlameChart(provider, new MockFlameChartDelegate());
+    renderWidgetInVbox(chartInstance, {width: 600, height: 400});
+    chartInstance.setWindowTimes(0, 100);
+    chartInstance.update();
+    chartInstance.update();
+    chartInstance.enterTrackConfigurationMode();
+
+    assert.isFalse(chartInstance.verticalScrollBarVisible());
+    const confirmButton = chartInstance.contentElement.querySelector<HTMLElement>('.flame-chart-edit-confirm');
+    assert.isNotNull(confirmButton);
+    assert.strictEqual(window.getComputedStyle(confirmButton).right, '12px');
+
+    chartInstance.alwaysShowVerticalScroll();
+    chartInstance.update();
+    assert.isTrue(chartInstance.verticalScrollBarVisible());
+    assert.strictEqual(window.getComputedStyle(confirmButton).right, '28px');
+  });
+
+  it('replaces the default popover element via tooltipElement setter', () => {
+    chartInstance = new PerfUI.FlameChart.FlameChart(new FakeProvider(), new MockFlameChartDelegate());
+    const defaultPopover = chartInstance.getPopoverElementForTest();
+    assert.isNotNull(defaultPopover.parentElement);
+
+    const customTooltip = document.createElement('div');
+    chartInstance.tooltipElement = customTooltip;
+    assert.strictEqual(chartInstance.getPopoverElementForTest(), customTooltip);
+    assert.isNull(defaultPopover.parentElement);
+  });
+
+  it('preserves an external tooltip element in its parent when replaced', () => {
+    const host = document.createElement('div');
+    const firstTooltip = host.createChild('div');
+    const secondTooltip = host.createChild('div');
+    chartInstance = new PerfUI.FlameChart.FlameChart(new FakeProvider(), new MockFlameChartDelegate(),
+                                                     {tooltipElement: firstTooltip});
+
+    chartInstance.tooltipElement = secondTooltip;
+    assert.strictEqual(chartInstance.getPopoverElementForTest(), secondTooltip);
+    assert.strictEqual(firstTooltip.parentElement, host);
+  });
+
+  it('keeps the rendered popover intact when setting tooltipElement to the current element', () => {
+    const provider = new FakeProvider();
+    const preparePopoverStub = sinon.stub(provider, 'preparePopoverElement').callsFake(entryIndex => {
+      const element = document.createElement('div');
+      element.textContent = `Entry ${entryIndex}`;
+      return element;
+    });
+    const host = document.createElement('div');
+    const tooltip = host.createChild('div');
+    chartInstance = new PerfUI.FlameChart.FlameChart(provider, new MockFlameChartDelegate(), {tooltipElement: tooltip});
+    renderWidgetInVbox(chartInstance, {width: 400, height: 150});
+    chartInstance.setWindowTimes(0, 100);
+    chartInstance.update();
+    chartInstance.showPopoverForSearchResult(0);
+    const renderedChild = tooltip.firstElementChild;
+    assert.strictEqual(tooltip.textContent, 'Entry 0');
+    sinon.assert.calledOnce(preparePopoverStub);
+
+    chartInstance.tooltipElement = tooltip;
+    assert.strictEqual(tooltip.parentElement, host);
+    assert.strictEqual(tooltip.textContent, 'Entry 0');
+    assert.strictEqual(tooltip.firstElementChild, renderedChild);
+    sinon.assert.calledOnce(preparePopoverStub);
+  });
+
+  it('renders the active search result popover into the new element after tooltipElement is replaced', () => {
+    const provider = new FakeProvider();
+    sinon.stub(provider, 'preparePopoverElement').callsFake(entryIndex => {
+      const element = document.createElement('div');
+      element.textContent = `Entry ${entryIndex}`;
+      return element;
+    });
+    chartInstance = new PerfUI.FlameChart.FlameChart(provider, new MockFlameChartDelegate());
+    renderWidgetInVbox(chartInstance, {width: 400, height: 150});
+    chartInstance.setWindowTimes(0, 100);
+    chartInstance.update();
+    chartInstance.showPopoverForSearchResult(0);
+    const defaultPopover = chartInstance.getPopoverElementForTest();
+    assert.strictEqual(defaultPopover.textContent, 'Entry 0');
+
+    const customTooltip = document.createElement('div');
+    chartInstance.tooltipElement = customTooltip;
+    assert.strictEqual(customTooltip.textContent, 'Entry 0');
+    assert.strictEqual(defaultPopover.textContent, '');
+  });
 });

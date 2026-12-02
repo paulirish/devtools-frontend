@@ -346,6 +346,71 @@ describe('CSSMatchedStyles', () => {
                          'inherited-color');
     });
 
+    it('resolves vars with unresolved CSS-wide keywords in pseudo elements', async () => {
+      const node = sinon.createStubInstance(SDK.DOMModel.DOMNode);
+      node.id = 1 as Protocol.DOM.NodeId;
+      const parent = sinon.createStubInstance(SDK.DOMModel.DOMNode);
+      parent.id = 2 as Protocol.DOM.NodeId;
+      node.parentNode = parent;
+      node.pseudoElements.returns(new Map());
+
+      const matchedStyles = await getMatchedStyles({
+        connection,
+        node,
+        inheritedPayload: [{
+          matchedCSSRules: [ruleMatch(':root',
+                                      [
+                                        {name: '--sel-inherit', value: 'inherit'},
+                                        {name: '--sel-unset', value: 'unset'},
+                                        {name: '--sel-revert', value: 'revert'},
+                                      ])],
+        }],
+        pseudoPayload: [{
+          pseudoType: Protocol.DOM.PseudoType.Selection,
+          matches: [ruleMatch('::selection', [{name: 'color', value: 'var(--sel-inherit)'}])],
+        }],
+        inheritedPseudoPayload: [{
+          pseudoElements: [{
+            pseudoType: Protocol.DOM.PseudoType.Selection,
+            matches: [ruleMatch('::selection', [{name: '--sel-inherit', value: 'blue'}])],
+          }],
+        }],
+      });
+
+      const selectionStyles = matchedStyles.pseudoStyles(Protocol.DOM.PseudoType.Selection);
+      assert.lengthOf(selectionStyles, 2);
+      const selectionStyle = selectionStyles[0];
+      assert.strictEqual(matchedStyles.computeCSSVariable(selectionStyle, '--sel-inherit')?.value, 'inherit');
+      assert.strictEqual(matchedStyles.computeCSSVariable(selectionStyle, '--sel-unset')?.value, 'unset');
+      assert.strictEqual(matchedStyles.computeCSSVariable(selectionStyle, '--sel-revert')?.value, 'revert');
+    });
+
+    it('resolves vars with inherited CSS-wide keywords in pseudo elements', async () => {
+      const node = sinon.createStubInstance(SDK.DOMModel.DOMNode);
+      node.id = 1 as Protocol.DOM.NodeId;
+      const parent = sinon.createStubInstance(SDK.DOMModel.DOMNode);
+      parent.id = 2 as Protocol.DOM.NodeId;
+      node.parentNode = parent;
+      node.pseudoElements.returns(new Map());
+
+      const matchedStyles = await getMatchedStyles({
+        connection,
+        node,
+        matchedPayload: [ruleMatch('div', [{name: '--color', value: 'inherit'}])],
+        inheritedPayload: [{
+          matchedCSSRules: [ruleMatch(':root', [{name: '--color', value: 'red'}])],
+        }],
+        pseudoPayload: [{
+          pseudoType: Protocol.DOM.PseudoType.After,
+          matches: [ruleMatch('div::after', [{name: 'color', value: 'var(--color)'}])],
+        }],
+      });
+
+      const afterStyles = matchedStyles.pseudoStyles(Protocol.DOM.PseudoType.After);
+      assert.lengthOf(afterStyles, 1);
+      assert.strictEqual(matchedStyles.computeCSSVariable(afterStyles[0], '--color')?.value, 'red');
+    });
+
     it('correcty handles cycles', async () => {
       async function compute(name: string, styleRules: string[], inheritedRules: string[][]) {
         const ruleToRuleMatch = (rule: string, index: number) => ruleMatch(
@@ -2303,6 +2368,165 @@ describe('CSSMatchedStyles', () => {
                          SDK.CSSMatchedStyles.PropertyState.ACTIVE);
       assert.strictEqual(matchedStyles.propertyState(findProperty(matchedStyles, 'padding', '20px')),
                          SDK.CSSMatchedStyles.PropertyState.OVERLOADED);
+    });
+  });
+
+  describe('flat-tree inherited node attribution', () => {
+    let nextNodeId = 1;
+
+    function createNode(
+        parentNode: SDK.DOMModel.DOMNode|null = null,
+        options?: {
+          isShadowRoot?: boolean,
+          nodeType?: SDK.DOMModel.NodeType,
+          assignedSlot?: SDK.DOMModel.DOMNode,
+        },
+        ): sinon.SinonStubbedInstance<SDK.DOMModel.DOMNode> {
+      const node = sinon.createStubInstance(SDK.DOMModel.DOMNode);
+      node.id = nextNodeId++ as Protocol.DOM.NodeId;
+      node.parentNode = parentNode;
+      node.isShadowRoot.returns(Boolean(options?.isShadowRoot));
+      node.nodeType.returns(
+          options?.nodeType ??
+          (options?.isShadowRoot ? SDK.DOMModel.NodeType.DOCUMENT_FRAGMENT_NODE : SDK.DOMModel.NodeType.ELEMENT_NODE));
+      if (options?.assignedSlot) {
+        node.hasAssignedSlot.returns(true);
+        const deferredNode = sinon.createStubInstance(SDK.DOMModel.DeferredDOMNode);
+        deferredNode.resolvePromise.resolves(options.assignedSlot);
+        node.assignedSlot = {
+          nodeType: SDK.DOMModel.NodeType.ELEMENT_NODE,
+          nodeName: 'SLOT',
+          deferredNode,
+          childShortcuts: [],
+        };
+      }
+      return node;
+    }
+
+    function inheritedEntry(selector: string): Protocol.CSS.InheritedStyleEntry {
+      return {matchedCSSRules: [ruleMatch(selector, [{name: 'color', value: 'red'}])]};
+    }
+
+    function ruleNodePairs(
+        matched: SDK.CSSMatchedStyles.CSSMatchedStyles,
+        styles: SDK.CSSStyleDeclaration.CSSStyleDeclaration[] = matched.nodeStyles(),
+        ): Array<[string, SDK.DOMModel.DOMNode | null]> {
+      return styles.flatMap(style => {
+        if (!matched.isInherited(style) || !(style.parentRule instanceof SDK.CSSRule.CSSStyleRule)) {
+          return [];
+        }
+        return [[style.parentRule.selectorText(), matched.nodeForStyle(style)]];
+      });
+    }
+
+    it('skips shadow roots for nested and direct shadow children', async () => {
+      const doc = createNode(null, {nodeType: SDK.DOMModel.NodeType.DOCUMENT_NODE});
+      const body = createNode(doc);
+      const outer = createNode(body);
+      const host = createNode(outer);
+      const shadowRoot = createNode(host, {isShadowRoot: true});
+      const wrapper = createNode(shadowRoot);
+      const inner = createNode(wrapper);
+
+      // Nested shadow child skips #shadow-root between wrapper and host.
+      const innerMatched = await getMatchedStyles({
+        connection,
+        node: inner,
+        inheritedPayload: [
+          inheritedEntry('#wrapper'),
+          inheritedEntry(':host'),
+          inheritedEntry('#outer'),
+          inheritedEntry('body'),
+        ],
+      });
+      assert.deepEqual(ruleNodePairs(innerMatched), [
+        ['#wrapper', wrapper],
+        [':host', host],
+        ['#outer', outer],
+        ['body', body],
+      ]);
+      const hostRule =
+          innerMatched.nodeStyles()
+              .find(s => s.parentRule instanceof SDK.CSSRule.CSSStyleRule && s.parentRule.selectorText() === ':host')
+              ?.parentRule;
+      assert.deepEqual(innerMatched.getMatchingSelectors(hostRule as SDK.CSSRule.CSSStyleRule), [0]);
+
+      // Direct child of #shadow-root starts at host rather than #shadow-root.
+      const wrapperMatched = await getMatchedStyles({
+        connection,
+        node: wrapper,
+        inheritedPayload: [inheritedEntry(':host'), inheritedEntry('#outer')],
+      });
+      assert.deepEqual(ruleNodePairs(wrapperMatched), [
+        [':host', host],
+        ['#outer', outer],
+      ]);
+    });
+
+    it('follows assignedSlot for slotted elements and chained slots, stopping at document', async () => {
+      const doc = createNode(null, {nodeType: SDK.DOMModel.NodeType.DOCUMENT_NODE});
+      const outerHost = createNode(doc);
+      const outerShadow = createNode(outerHost, {isShadowRoot: true});
+      const outerWrap = createNode(outerShadow);
+      const outerSlot = createNode(outerWrap);
+      const innerHost = createNode(outerHost);
+      const innerShadow = createNode(innerHost, {isShadowRoot: true});
+      const innerSlot = createNode(innerShadow, {assignedSlot: outerSlot});
+      const slotted = createNode(innerHost, {assignedSlot: innerSlot});
+
+      const matched = await getMatchedStyles({
+        connection,
+        node: slotted,
+        inheritedPayload: [
+          inheritedEntry('#inner-slot'),
+          inheritedEntry('#outer-slot'),
+          inheritedEntry('#outer-wrap'),
+          inheritedEntry('#outer-host'),
+          // Extra entry past the document root must not be attributed to #document.
+          inheritedEntry('past-root'),
+        ],
+      });
+      assert.deepEqual(ruleNodePairs(matched), [
+        ['#inner-slot', innerSlot],
+        ['#outer-slot', outerSlot],
+        ['#outer-wrap', outerWrap],
+        ['#outer-host', outerHost],
+      ]);
+    });
+
+    it('attributes inherited pseudo-element styles across shadow roots and slots', async () => {
+      const doc = createNode(null, {nodeType: SDK.DOMModel.NodeType.DOCUMENT_NODE});
+      const host = createNode(doc);
+      const shadowRoot = createNode(host, {isShadowRoot: true});
+      const slotWrapper = createNode(shadowRoot);
+      const slot = createNode(slotWrapper);
+      const slotted = createNode(host, {assignedSlot: slot});
+
+      const matched = await getMatchedStyles({
+        connection,
+        node: slotted,
+        pseudoPayload: [],
+        inheritedPseudoPayload: [
+          {pseudoElements: []},
+          {
+            pseudoElements: [{
+              pseudoType: Protocol.DOM.PseudoType.Selection,
+              matches: [ruleMatch('#slot-wrapper::selection', [{name: 'color', value: 'purple'}])],
+            }],
+          },
+          {
+            pseudoElements: [{
+              pseudoType: Protocol.DOM.PseudoType.Highlight,
+              matches: [ruleMatch(':host::highlight(custom)', [{name: 'color', value: 'orange'}])],
+            }],
+          },
+        ],
+      });
+
+      assert.deepEqual(ruleNodePairs(matched, matched.pseudoStyles(Protocol.DOM.PseudoType.Selection)),
+                       [['#slot-wrapper::selection', slotWrapper]]);
+      assert.deepEqual(ruleNodePairs(matched, matched.customHighlightPseudoStyles('custom')),
+                       [[':host::highlight(custom)', host]]);
     });
   });
 });

@@ -14,6 +14,7 @@ import * as Bindings from '../../models/bindings/bindings.js';
 import * as Formatter from '../../models/formatter/formatter.js';
 import * as SourceMapScopes from '../../models/source_map_scopes/source_map_scopes.js';
 import * as CodeMirror from '../../third_party/codemirror.next/codemirror.next.js';
+import * as Dialogs from '../../ui/components/dialogs/dialogs.js';
 import * as TextEditor from '../../ui/components/text_editor/text_editor.js';
 import * as ObjectUI from '../../ui/legacy/components/object_ui/object_ui.js';
 import * as UI from '../../ui/legacy/legacy.js';
@@ -133,8 +134,9 @@ export class ConsolePrompt extends ConsolePromptBase {
   #editorHistory?: TextEditor.TextEditorHistory.TextEditorHistory;
   #selfXssWarningShown = false;
   #javaScriptCompletionCompartment: CodeMirror.Compartment = new CodeMirror.Compartment();
+  #aiCodeCompletionCompartment: CodeMirror.Compartment = new CodeMirror.Compartment();
 
-  private aiCodeCompletionConfig?: TextEditor.AiCodeCompletionProvider.AiCodeCompletionConfig;
+  #aiCodeCompletionConfig?: TextEditor.AiCodeCompletionProvider.AiCodeCompletionConfig;
   private aiCodeCompletionProvider?: TextEditor.AiCodeCompletionProvider.AiCodeCompletionProvider;
 
   #getJavaScriptCompletionExtensions(): CodeMirror.Extension {
@@ -157,9 +159,10 @@ export class ConsolePrompt extends ConsolePromptBase {
     this.editor?.dispatch({effects});
   }
 
-  constructor(aiCodeCompletionConfig?: TextEditor.AiCodeCompletionProvider.AiCodeCompletionConfig,
+  constructor(configOrElement?: TextEditor.AiCodeCompletionProvider.AiCodeCompletionConfig|HTMLElement,
               view: View = DEFAULT_VIEW) {
-    super();
+    super(configOrElement instanceof HTMLElement ? configOrElement : undefined);
+    const aiCodeCompletionConfig = configOrElement instanceof HTMLElement ? undefined : configOrElement;
     this.#view = view;
     this.addCompletionsFromHistory = true;
     this.#history = new TextEditor.AutocompleteHistory.AutocompleteHistory(
@@ -183,6 +186,12 @@ export class ConsolePrompt extends ConsolePromptBase {
         TextEditor.Config.DynamicSetting.bool(Settings.ConsoleSettings.consoleAutocompleteOnEnterSettingDescriptor, [],
                                               TextEditor.Config.conservativeCompletion);
 
+    this.#aiCodeCompletionConfig = aiCodeCompletionConfig;
+    if (this.#aiCodeCompletionConfig) {
+      this.aiCodeCompletionProvider =
+          TextEditor.AiCodeCompletionProvider.AiCodeCompletionProvider.createInstance(this.#aiCodeCompletionConfig);
+    }
+
     const extensions = [
       CodeMirror.keymap.of(this.editorKeymap()),
       CodeMirror.EditorView.updateListener.of(update => this.editorUpdate(update)),
@@ -199,14 +208,9 @@ export class ConsolePrompt extends ConsolePromptBase {
       CodeMirror.EditorView.lineWrapping,
       CodeMirror.autocompletion({aboveCursor: true}),
       this.#javaScriptCompletionCompartment.of(this.#getJavaScriptCompletionExtensions()),
+      this.#aiCodeCompletionCompartment.of(this.aiCodeCompletionProvider ? this.aiCodeCompletionProvider.extension() :
+                                                                           []),
     ];
-
-    this.aiCodeCompletionConfig = aiCodeCompletionConfig;
-    if (this.aiCodeCompletionConfig) {
-      this.aiCodeCompletionProvider =
-          TextEditor.AiCodeCompletionProvider.AiCodeCompletionProvider.createInstance(this.aiCodeCompletionConfig);
-      extensions.push(...this.aiCodeCompletionProvider.extension());
-    }
 
     const doc = this.initialText;
     this.#editorState = CodeMirror.EditorState.create({doc, extensions});
@@ -220,6 +224,34 @@ export class ConsolePrompt extends ConsolePromptBase {
     // Record the console tool load time after the console prompt constructor is
     // complete.
     UI.UIUserMetrics.UIUserMetrics.instance().panelLoaded('console', 'DevTools.Launch.Console');
+  }
+
+  set aiCodeCompletionConfig(config: TextEditor.AiCodeCompletionProvider.AiCodeCompletionConfig|undefined) {
+    if (this.#aiCodeCompletionConfig === config) {
+      return;
+    }
+    this.#aiCodeCompletionConfig = config;
+    this.aiCodeCompletionProvider?.dispose();
+    this.aiCodeCompletionProvider =
+        config ? TextEditor.AiCodeCompletionProvider.AiCodeCompletionProvider.createInstance(config) : undefined;
+    const extension = this.aiCodeCompletionProvider ? this.aiCodeCompletionProvider.extension() : [];
+    const effects = this.#aiCodeCompletionCompartment.reconfigure(extension);
+    if (this.editor) {
+      this.editor.dispatch({effects});
+      if (this.aiCodeCompletionProvider) {
+        this.aiCodeCompletionProvider.editorInitialized(this.editor);
+        this.editor.editor.dispatch({
+          effects: TextEditor.AiCodeCompletionProvider.setAiCodeCompletionTeaserMode.of(
+              TextEditor.AiCodeCompletionProvider.AiCodeCompletionTeaserMode.ONLY_SHOW_ON_EMPTY),
+        });
+      }
+    } else {
+      this.#editorState = this.#editorState.update({effects}).state;
+    }
+  }
+
+  set addCompletionsFromHistoryEnabled(value: boolean) {
+    this.setAddCompletionsFromHistory(value);
   }
 
   override performUpdate(): void {
@@ -458,8 +490,7 @@ export class ConsolePrompt extends ConsolePromptBase {
       return;
     }
     if (this.#selfXssWarningShown &&
-        (this.text() === i18nString(UIStrings.allowPasting) ||
-         this.text() === `'${i18nString(UIStrings.allowPasting)}'`)) {
+        Dialogs.TypeToAllowDialog.TypeToAllowDialog.matchesPhrase(this.text(), i18nString(UIStrings.allowPasting))) {
       Common.Console.Console.instance().log(this.text());
       this.editor.dispatch({
         changes: {from: 0, to: this.editor.state.doc.length},
@@ -564,7 +595,7 @@ export class ConsolePrompt extends ConsolePromptBase {
 }
 
 export const enum Events {
-  TEXT_CHANGED = 'TextChanged',
+  TEXT_CHANGED = 'text-changed',
 }
 
 export interface EventTypes {

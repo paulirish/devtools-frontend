@@ -528,6 +528,40 @@ describeWithEnvironment('Overlays', () => {
       assert.isOk(overlayDOM);
     });
 
+    it('can render entries link overlay and start creating link', async function() {
+      const parsedTrace = await TraceLoader.traceEngine(this, 'web-dev.json.gz', {withModificationsManager: true});
+      const {overlays, container, charts} = setupChartWithDimensionsAndAnnotationOverlayListeners(parsedTrace);
+      renderElementIntoDOM(container, {allowMultipleChildren: true});
+      const eventFrom = charts.mainProvider.eventByIndex?.(50);
+      const eventTo = charts.mainProvider.eventByIndex?.(51);
+      assert.isOk(eventFrom);
+      assert.isOk(eventTo);
+
+      const linkOverlay = overlays.add({
+        type: 'ENTRIES_LINK',
+        entryFrom: eventFrom,
+        entryTo: eventTo,
+        state: Trace.Types.File.EntriesLinkState.CREATION_NOT_STARTED,
+      });
+      await overlays.update();
+      await UI.Widget.Widget.allUpdatesComplete;
+
+      const overlayDOM = container.querySelector<HTMLElement>('.overlay-type-ENTRIES_LINK');
+      assert.isNotNull(overlayDOM);
+      const createLinkIcon = overlayDOM.querySelector<HTMLElement>('.create-link-icon');
+      assert.isNotNull(createLinkIcon);
+
+      const startCreatingSpy = sinon.spy();
+      overlayDOM.addEventListener(Components.EntriesLinkOverlay.EntryLinkStartCreating.eventName, startCreatingSpy);
+      dispatchClickEvent(createLinkIcon);
+      await UI.Widget.Widget.allUpdatesComplete;
+
+      sinon.assert.calledOnce(startCreatingSpy);
+      assert.strictEqual(linkOverlay.state, Trace.Types.File.EntriesLinkState.PENDING_TO_EVENT);
+      const line = overlayDOM.querySelector<SVGLineElement>('line');
+      assert.strictEqual(line?.style.display, 'block');
+    });
+
     it('dispatches an event when the entry label overlay is clicked', async function() {
       const parsedTrace = await TraceLoader.traceEngine(this, 'web-dev.json.gz', {withModificationsManager: true});
       const {overlays, container, charts} = setupChartWithDimensionsAndAnnotationOverlayListeners(parsedTrace);
@@ -572,7 +606,7 @@ describeWithEnvironment('Overlays', () => {
              enabled: true,
            },
          });
-         Common.Settings.Settings.instance().moduleSetting('ai-annotations-enabled').set(false);
+         Common.Settings.Settings.instance().createSetting('ai-annotations-enabled', false).set(false);
          const {elementsWrapper, inputField} = await createAnnotationsLabelElement(this, 'web-dev.json.gz', 50);
 
          // Double click on the label box to make it editable and focus on it
@@ -609,7 +643,7 @@ describeWithEnvironment('Overlays', () => {
              enabled: true,
            },
          });
-         Common.Settings.Settings.instance().moduleSetting('ai-annotations-enabled').set(true);
+         Common.Settings.Settings.instance().createSetting('ai-annotations-enabled', false).set(true);
          const {elementsWrapper, inputField} = await createAnnotationsLabelElement(this, 'web-dev.json.gz', 50);
 
          // Double click on the label box to make it editable and focus on it
@@ -678,7 +712,7 @@ describeWithEnvironment('Overlays', () => {
       });
 
       const {elementsWrapper, inputField, component} = await createAnnotationsLabelElement(this, 'web-dev.json.gz', 50);
-      Common.Settings.Settings.instance().moduleSetting('ai-annotations-enabled').set(true);
+      Common.Settings.Settings.instance().createSetting('ai-annotations-enabled', false).set(true);
 
       const generateButton = elementsWrapper.querySelector<HTMLElement>('.ai-label-button');
       assert.isOk(generateButton, 'could not find "Generate label" button');
@@ -1598,5 +1632,98 @@ describeWithEnvironment('Overlays', () => {
       assert.isTrue(labelEl.classList.contains('labelTruncated'));
       assert.strictEqual(labelEl.style.marginLeft, '');
     });
+  });
+
+  it('defers rendering until setContainer and preserves display state', async () => {
+    const charts = createCharts();
+    const overlays = new Overlays.Overlays.Overlays({
+      flameChartsContainers: {
+        main: document.createElement('div'),
+        network: document.createElement('div'),
+      },
+      charts,
+      entryQueries: FAKE_OVERLAY_ENTRY_QUERIES,
+    });
+    overlays.updateChartDimensions('main', {
+      widthPixels: 1000,
+      heightPixels: 500,
+      scrollOffsetPixels: 0,
+      allGroupsCollapsed: false,
+    });
+    overlays.updateVisibleWindow(microsecondsTraceWindow(0, 1_000));
+    overlays.toggleAllOverlaysDisplayed(false);
+    const marker = overlays.add({type: 'TIMESTAMP_MARKER', timestamp: Trace.Types.Timing.Micro(500)});
+    await overlays.update();
+    assert.isNull(overlays.elementForOverlay(marker));
+
+    const container = document.createElement('div');
+    renderElementIntoDOM(container, {allowMultipleChildren: true});
+    overlays.setContainer(container);
+    assert.strictEqual(container.style.display, 'none');
+    const markerElement = container.querySelector<HTMLElement>('.overlay-type-TIMESTAMP_MARKER');
+    assert.exists(markerElement);
+    assert.strictEqual(markerElement.style.left, '500px');
+  });
+
+  it('does not render overlays cleared before setContainer', async () => {
+    const charts = createCharts();
+    const overlays = new Overlays.Overlays.Overlays({
+      flameChartsContainers: {
+        main: document.createElement('div'),
+        network: document.createElement('div'),
+      },
+      charts,
+      entryQueries: FAKE_OVERLAY_ENTRY_QUERIES,
+    });
+    overlays.updateChartDimensions('main', {
+      widthPixels: 1000,
+      heightPixels: 500,
+      scrollOffsetPixels: 0,
+      allGroupsCollapsed: false,
+    });
+    overlays.updateVisibleWindow(microsecondsTraceWindow(0, 1_000));
+    overlays.add({type: 'TIMESTAMP_MARKER', timestamp: Trace.Types.Timing.Micro(500)});
+    await overlays.update();
+    overlays.reset();
+
+    const updatedSpy = sinon.spy();
+    overlays.addEventListener(Overlays.Overlays.OverlaysUpdated.eventName, updatedSpy);
+
+    const container = document.createElement('div');
+    overlays.setContainer(container);
+    assert.isEmpty(container.children);
+    sinon.assert.notCalled(updatedSpy);
+  });
+
+  it('moves existing overlays when setContainer replaces an existing container', async () => {
+    const firstContainer = document.createElement('div');
+    const secondContainer = document.createElement('div');
+    renderElementIntoDOM(firstContainer, {allowMultipleChildren: true});
+    renderElementIntoDOM(secondContainer, {allowMultipleChildren: true});
+    const overlays = new Overlays.Overlays.Overlays({
+      container: firstContainer,
+      flameChartsContainers: {
+        main: document.createElement('div'),
+        network: document.createElement('div'),
+      },
+      charts: createCharts(),
+      entryQueries: FAKE_OVERLAY_ENTRY_QUERIES,
+    });
+    overlays.updateChartDimensions('main', {
+      widthPixels: 1000,
+      heightPixels: 500,
+      scrollOffsetPixels: 0,
+      allGroupsCollapsed: false,
+    });
+    overlays.updateVisibleWindow(microsecondsTraceWindow(0, 1_000));
+    overlays.add({type: 'TIMESTAMP_MARKER', timestamp: Trace.Types.Timing.Micro(250)});
+    await overlays.update();
+    assert.lengthOf(firstContainer.querySelectorAll('.overlay-type-TIMESTAMP_MARKER'), 1);
+
+    overlays.setContainer(secondContainer);
+    assert.isEmpty(firstContainer.children);
+    const moved = secondContainer.querySelector<HTMLElement>('.overlay-type-TIMESTAMP_MARKER');
+    assert.exists(moved);
+    assert.strictEqual(moved.style.left, '250px');
   });
 });

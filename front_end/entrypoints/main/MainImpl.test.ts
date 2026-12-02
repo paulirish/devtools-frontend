@@ -3,7 +3,7 @@
 // found in the LICENSE file.
 
 import {assert} from 'chai';
-import {afterEach, beforeEach, it} from 'mocha';
+import {afterEach, beforeEach, describe, it} from 'mocha';
 import sinon from 'sinon';
 
 import * as Common from '../../core/common/common.js';
@@ -11,12 +11,15 @@ import * as Host from '../../core/host/host.js';
 import * as Root from '../../core/root/root.js';
 import * as SDK from '../../core/sdk/sdk.js';
 import type * as Protocol from '../../generated/protocol.js';
+import * as PanelCommon from '../../panels/common/common.js';
 import {getMenuForToolbarButton} from '../../testing/ContextMenuHelpers.js';
-import {renderElementIntoDOM} from '../../testing/DOMHelpers.js';
+import {dispatchKeyDownEvent, renderElementIntoDOM} from '../../testing/DOMHelpers.js';
 import {createTarget, describeWithEnvironment} from '../../testing/EnvironmentHelpers.js';
 import {expectCall} from '../../testing/ExpectStubCall.js';
+import {setupLocaleHooks} from '../../testing/LocaleHelpers.js';
 import {checkForPendingActivity} from '../../testing/TrackAsyncOperations.js';
 import {getVeHash} from '../../testing/VisualLoggingHelpers.js';
+import * as Components from '../../ui/legacy/components/utils/utils.js';
 import * as UI from '../../ui/legacy/legacy.js';
 import * as VisualLogging from '../../ui/visual_logging/visual_logging.js';
 
@@ -90,6 +93,128 @@ describeWithEnvironment('MainMenuItem', () => {
     // Verify focus is not scheduled on AFTER_DOCK_SIDE_CHANGED.
     sinon.assert.notCalled(focusSpy);
   });
+
+  it('passes dock state and shortcut title to the view when docking is supported', () => {
+    const dockController = UI.DockController.DockController.instance({forceNew: true, canDock: true});
+    dockController.setDockSide(UI.DockController.DockState.RIGHT);
+
+    const view = sinon.spy((_input: Main.MainImpl.ViewInput, _output: undefined, _target: HTMLElement) => {});
+    const item = new Main.MainImpl.MainMenuItem(view).item();
+    assert.instanceOf(item, UI.Toolbar.ToolbarMenuButton);
+
+    getMenuForToolbarButton(item);
+
+    sinon.assert.calledOnce(view);
+    const [input, output, target] = view.firstCall.args;
+    assert.strictEqual(input.dockSide, UI.DockController.DockState.RIGHT);
+    assert.strictEqual(input.toggleDockSideShortcutTitle, 'Ctrl+Shift+D');
+    assert.isUndefined(output);
+    assert.instanceOf(target, HTMLDivElement);
+  });
+
+  it('omits dock side header item when docking is not supported', () => {
+    UI.DockController.DockController.instance({forceNew: true, canDock: false});
+
+    const view = sinon.spy((_input: Main.MainImpl.ViewInput, _output: undefined, _target: HTMLElement) => {});
+    const item = new Main.MainImpl.MainMenuItem(view).item();
+    assert.instanceOf(item, UI.Toolbar.ToolbarMenuButton);
+
+    const menu = getMenuForToolbarButton(item);
+
+    sinon.assert.notCalled(view);
+    assert.isEmpty(menu.headerSection().items);
+  });
+
+  it('focuses main menu button after switching between docked sides', async () => {
+    const dockController = UI.DockController.DockController.instance({forceNew: true, canDock: true});
+    dockController.setDockSide(UI.DockController.DockState.BOTTOM);
+
+    const view = sinon.spy((_input: Main.MainImpl.ViewInput, _output: undefined, _target: HTMLElement) => {});
+    const item = new Main.MainImpl.MainMenuItem(view).item();
+    assert.instanceOf(item, UI.Toolbar.ToolbarMenuButton);
+    renderElementIntoDOM(item.element);
+    const focusStub = sinon.stub(item.element, 'focus');
+    const focused = new Promise<void>(resolve => focusStub.callsFake(() => resolve()));
+
+    const menu = getMenuForToolbarButton(item);
+    const discardSpy = sinon.spy(menu, 'discard');
+
+    sinon.assert.calledOnce(view);
+    view.firstCall.args[0].onSelectDockSide(UI.DockController.DockState.LEFT);
+
+    assert.strictEqual(dockController.dockSide(), UI.DockController.DockState.LEFT);
+    sinon.assert.calledOnce(discardSpy);
+    await focused;
+    sinon.assert.calledOnce(focusStub);
+  });
+});
+
+describe('MainMenuItem view', () => {
+  setupLocaleHooks();
+
+  function renderView(
+      overrides: Partial<Main.MainImpl.ViewInput> = {},
+      parent?: HTMLElement,
+      ): HTMLElement {
+    const target = document.createElement('div');
+    if (parent) {
+      parent.appendChild(target);
+      renderElementIntoDOM(parent);
+    } else {
+      renderElementIntoDOM(target);
+    }
+    Main.MainImpl.DEFAULT_VIEW({
+      dockSide: UI.DockController.DockState.BOTTOM,
+      toggleDockSideShortcutTitle: 'Ctrl+Shift+D',
+      onSelectDockSide: () => {},
+      ...overrides,
+    },
+                               undefined, target);
+    return target;
+  }
+
+  it('renders dock buttons and active state', () => {
+    const target = renderView();
+    assert.isTrue(target.classList.contains('location-menu'));
+    assert.strictEqual(
+        target.getAttribute('aria-label'),
+        'Dock side Use left and right arrow keys to navigate the options',
+    );
+    const buttons = Array.from(target.querySelectorAll('devtools-button'));
+    assert.deepEqual(
+        buttons.map(b => b.getAttribute('aria-label')),
+        ['Undock into separate window', 'Dock to left', 'Dock to bottom', 'Dock to right'],
+    );
+    assert.deepEqual(buttons.map(b => b.toggled), [false, false, true, false]);
+  });
+
+  it('invokes onSelectDockSide when a dock button is clicked', () => {
+    const onSelectDockSide = sinon.spy();
+    const target = renderView({onSelectDockSide});
+    target.querySelector<HTMLElement>('devtools-button[aria-label="Dock to right"]')?.click();
+    sinon.assert.calledOnceWithExactly(onSelectDockSide, UI.DockController.DockState.RIGHT);
+  });
+
+  it('navigates dock buttons with ArrowLeft and ArrowRight', () => {
+    const target = renderView();
+    const buttons = Array.from(target.querySelectorAll('devtools-button'));
+    dispatchKeyDownEvent(target, {key: 'ArrowRight'});
+    assert.isTrue(buttons[0].hasFocus());
+    dispatchKeyDownEvent(target, {key: 'ArrowRight'});
+    assert.isTrue(buttons[1].hasFocus());
+    dispatchKeyDownEvent(target, {key: 'ArrowLeft'});
+    assert.isTrue(buttons[0].hasFocus());
+  });
+
+  it('forwards ArrowDown to soft context menu', () => {
+    const softContextMenu = document.createElement('div');
+    softContextMenu.classList.add('soft-context-menu');
+    const target = renderView({}, softContextMenu);
+    const menuKeyDownSpy = sinon.spy();
+    softContextMenu.addEventListener('keydown', menuKeyDownSpy);
+    dispatchKeyDownEvent(target, {key: 'ArrowDown'});
+    sinon.assert.calledOnce(menuKeyDownSpy);
+  });
 });
 
 describeWithEnvironment('ConsoleProfileFinishedListener', () => {
@@ -114,10 +239,55 @@ describeWithEnvironment('ConsoleProfileFinishedListener', () => {
   });
 });
 
+let loadAppProviderForTest: (() => Promise<UI.AppProvider.AppProvider>)|null = null;
+
+UI.AppProvider.registerAppProvider({
+  condition: () => loadAppProviderForTest !== null,
+  loadAppProvider: () => loadAppProviderForTest!(),
+  order: -1,
+});
+
+function setupMainImplStubs(): void {
+  Root.Runtime.experiments.clearForTest();
+  sinon.stub(Main.MainImpl.MainImpl.prototype, 'requestAndRegisterLocaleData').resolves();
+  sinon.stub(UI.ContextMenu.ContextMenu, 'installHandler');
+  sinon.stub(UI.ARIAUtils.LiveAnnouncer, 'initializeAnnouncerElements');
+  // The link decorator can't be unregistered, so it would otherwise leak into subsequent tests.
+  sinon.stub(Components.Linkifier.Linkifier, 'setLinkDecorator');
+}
+
+async function teardownMainImpl(): Promise<void> {
+  loadAppProviderForTest = null;
+  await checkForPendingActivity();
+  VisualLogging.setVeDebugLoggingEnabled(false);
+  await VisualLogging.stopLogging();
+  for (const style of document.body.querySelectorAll(':scope > style')) {
+    style.remove();
+  }
+  document.body.classList.remove('overlay-scrollbar-enabled');
+  document.documentElement.classList.remove('platform-' + Host.Platform.platform());
+  Main.MainImpl.MainImpl.instanceForTest?.disposeForTest();
+  Main.MainImpl.MainImpl.instanceForTest = null;
+  Reflect.deleteProperty(globalThis, 'universe');
+  PanelCommon.ExtensionServer.ExtensionServer.removeInstance();
+  Reflect.deleteProperty(self, 'Extensions');
+}
+
 describeWithEnvironment('MainImpl clipboard forwarding', () => {
+  beforeEach(() => {
+    setupMainImplStubs();
+    loadAppProviderForTest = async () => ({
+      createApp: () => ({presentUI: () => {}}),
+    });
+    sinon.stub(UI.InspectorView.InspectorView.prototype, 'createToolbars').resolves();
+  });
+
+  afterEach(teardownMainImpl);
+
   it('dispatches a composed clipboard event when a clipboard event is triggered on an active element inside shadow DOM',
-     () => {
+     async () => {
        const main = new Main.MainImpl.MainImpl();
+       await main.readyForTest();
 
        const container = document.createElement('div');
        const shadowRoot = container.attachShadow({mode: 'open'});
@@ -140,38 +310,43 @@ describeWithEnvironment('MainImpl clipboard forwarding', () => {
        assert.isTrue((receivedEvent as CustomEvent).composed);
        assert.isTrue((receivedEvent as CustomEvent).bubbles);
      });
+
+  it('disposes the previous instance listeners when a new MainImpl is constructed', async () => {
+    const first = new Main.MainImpl.MainImpl();
+    await first.readyForTest();
+    const disposeSpy = sinon.spy(first, 'disposeForTest');
+
+    const container = document.createElement('div');
+    const input = document.createElement('input');
+    container.appendChild(input);
+    renderElementIntoDOM(container);
+    input.focus();
+
+    let copyEventsCount = 0;
+    container.addEventListener('clipboard-copy', () => {
+      copyEventsCount++;
+    });
+
+    Root.Runtime.experiments.clearForTest();
+    const second = new Main.MainImpl.MainImpl();
+    await second.readyForTest();
+
+    sinon.assert.calledOnce(disposeSpy);
+    assert.strictEqual(Main.MainImpl.MainImpl.instanceForTest, second);
+
+    // Disposing the second instance leaves no active document copy listeners from the first instance.
+    second.disposeForTest();
+    const copyEvent = new Event('copy', {bubbles: true});
+    Object.defineProperty(copyEvent, 'target', {value: document.body});
+    document.dispatchEvent(copyEvent);
+    assert.strictEqual(copyEventsCount, 0);
+  });
 });
 
 describeWithEnvironment('MainImpl VE logging startup', () => {
-  let loadAppProviderForTest: (() => Promise<UI.AppProvider.AppProvider>)|null = null;
+  beforeEach(setupMainImplStubs);
 
-  UI.AppProvider.registerAppProvider({
-    condition: () => loadAppProviderForTest !== null,
-    loadAppProvider: () => loadAppProviderForTest!(),
-    order: -1,
-  });
-
-  beforeEach(() => {
-    Root.Runtime.experiments.clearForTest();
-    sinon.stub(Main.MainImpl.MainImpl.prototype, 'requestAndRegisterLocaleData').resolves();
-    sinon.stub(UI.ContextMenu.ContextMenu, 'installHandler');
-    sinon.stub(UI.ARIAUtils.LiveAnnouncer, 'initializeAnnouncerElements');
-  });
-
-  afterEach(async () => {
-    loadAppProviderForTest = null;
-    await checkForPendingActivity();
-    VisualLogging.setVeDebugLoggingEnabled(false);
-    await VisualLogging.stopLogging();
-    for (const style of document.body.querySelectorAll(':scope > style')) {
-      style.remove();
-    }
-    document.body.classList.remove('overlay-scrollbar-enabled');
-    document.documentElement.classList.remove('platform-' + Host.Platform.platform());
-    Main.MainImpl.MainImpl.instanceForTest = null;
-    Reflect.deleteProperty(globalThis, 'universe');
-    Reflect.deleteProperty(self, 'Extensions');
-  });
+  afterEach(teardownMainImpl);
 
   it('starts VE logging only after app UI and toolbars are rendered without burning leading-edge slot', async () => {
     sinon.stub(Host.InspectorFrontendHost.InspectorFrontendHostInstance, 'getHostConfig')

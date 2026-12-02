@@ -28,6 +28,31 @@ Use it for self-review before upload and for reviewing other people's CLs.
 
 ## 2. Consult the specialized skills and rules
 
+### Read the module contracts first
+
+Before you review or write code in a directory, read its module contract:
+
+- **`README.md`**: For each directory the diff touches, read the
+  `README.md` in that directory. If there is none, read the nearest parent
+  `README.md` (for example `front_end/panels/sources/README.md` for
+  `front_end/panels/sources/components/Foo.ts`). Treat these sections as
+  binding:
+  - `## Public Interface & Entrypoints`: Flag new `visibility` holes, and
+    new exports in the barrel that don't fit the module's stated purpose.
+  - `## Local Invariants & Anti-Patterns`: Flag code that matches a ❌
+    example, and point to the ✅ pattern.
+  - `## Verification`: Check that the CL ran or added the listed tests.
+- **`SECURITY.md`**: Read the nearest `SECURITY.md` (the root
+  `SECURITY.md` if there is no closer one) when the diff touches host
+  bindings, CDP message handling, file system access, or rendering of
+  untrusted strings.
+- **Stale contracts**: If the diff changes a public entrypoint, a
+  `visibility` list, or a documented invariant, the same CL must update the
+  `README.md`. If a directory has no `README.md`, you may suggest one with
+  the `devtools-readme-bootstrap` skill. Do not block the CL on it.
+
+### Load the matching skills and rules
+
 Load the skill or `.agents/rules/` files that match what the diff touches, and apply their rules:
 
 | If the diff touches… | Load skill or rules |
@@ -49,6 +74,7 @@ Load the skill or `.agents/rules/` files that match what the diff touches, and a
 | `Settings` registrations and descriptors | `devtools-setting-migration` |
 | Stack traces, source maps, `DebuggerWorkspaceBinding` | `devtools-source-maps` |
 | Building, running tests, or lint | `devtools-verification` |
+| Adding or changing a directory `README.md` module contract | `devtools-readme-bootstrap` |
 
 ## 3. Boundaries vs. Interiors
 
@@ -124,10 +150,40 @@ findings):
   that it passes on `<body>` of the main frame.
 - **Right suite:** Ask whether an E2E test could be a unit test, or whether the
   E2E coverage is intentional for a user story. See `devtools-testing-guidance`.
+- **No `describeWithEnvironment` or `describeWithMockConnection`:** Flag newly
+  added `describeWithEnvironment` or `describeWithMockConnection` suite blocks
+  in new or migrated unit tests; prescribe plain `describe` (from `'mocha'`)
+  with `TestUniverse` and modular setup hooks (`setupLocaleHooks()`,
+  `setupSettingsHooks()`, `setupRuntimeHooks()`; see
+  `foundation-test-migration`) instead. Do not require a small bugfix CL that
+  only adds or updates an `it()` inside an untouched pre-existing
+  `describeWithEnvironment` or `describeWithMockConnection` suite to migrate the
+  whole file.
 - **E2E selectors match real UI:** Labels and `aria-label`s must match the
   actual strings, for example "Show user agent shadow DOM" and not "User agent
   shadow DOM". Check that the setting being toggled actually affects the
   scenario.
+- **E2E async rendering & split-view selectors:** Watch for two common E2E
+  selector races:
+  - **Async `requestUpdate()` state transitions:** Bare `waitFor('.pane')` on an
+    already-mounted element resolves before the next animation frame runs
+    `performUpdate()`. Require a compound state selector such as
+    `waitFor('.pane.minimized')` or `waitFor('.pane:not(.minimized)')`.
+  - **`<devtools-split-view>` hidden sidebars:** `<devtools-split-view>` hides
+    collapsed sidebars via `hideWidget()` (adding `.hidden`) instead of
+    `detach()`. Require `:not(.hidden)` in `waitFor` / `waitForNone` sidebar or
+    drawer selectors (for example `.drawer-tabbed-pane:not(.hidden)`).
+- **Type-signature sweeps & untyped Sinon assertions:** When a constructor,
+  method, or `ViewInput` callback signature changes, check untouched `.test.ts`
+  and `.test.api.ts` callers across the repository (`devtools_entrypoint`
+  bundles with `esbuild` and `--skip-ninja` skips `tsc`, so stale cross-module
+  callers are missed until `front_end:unittests` and `front_end:api_tests`
+  build). Also inspect untyped `sinon.assert.calledOnceWithExactly(...)` and
+  `calledWith(...)` calls, where TypeScript will not flag stale argument lists.
+- **Manifest reachability in `front_end/BUILD.gn`:** When a CL adds a new
+  subdirectory `:unittests`, `:foundation_unittests`, or `:api_tests` target,
+  verify it is wired into the matching root `group(...)` in `front_end/BUILD.gn`
+  (see `devtools-testing-guidance`).
 - **Fail fast:** Throw or assert when a required value is missing. Don't let
   the test time out later.
 - **Pre-migration tests for legacy widgets:** When reviewing tests added ahead of
@@ -143,9 +199,12 @@ findings):
 - Pair every `beforeEach` singleton creation with a cleanup in `afterEach`
   (for example, `CSSWorkspaceBinding.removeInstance()` or
   `WorkspaceImpl.removeInstance()`) so that state does not leak between tests.
-- Restore fake timers in `try { … } finally { clock.restore(); }`, or use the
-  sandbox or cleanup that the test runner provides. Keep the scope of fake
-  timers small.
+- Do not add manual `try { … } finally { clock.restore(); }` or
+  `afterEach(() => sinon.restore())` boilerplate: `front_end/testing/test_setup.ts`
+  automatically drains and restores Sinon fake timers, stubs, and spies after
+  every test, and `@devtools/no-manual-sinon-restore` flags `.restore()` inside
+  `afterEach`/`after`. Only call `.restore()` mid-test when re-stubbing a method
+  or returning to real timers inside the same `it()` block.
 - Don't stub the same method twice without calling `restore()` first. Sinon
   throws `Attempted to wrap … which is already wrapped` when the object is the
   same instance.
@@ -186,9 +245,10 @@ findings):
   cleanup-only tail CL.
 - **Never add Piper `KEY=VALUE` tags:** Flag any column-0 lines matching
   `TAG=`, `CONV=`, `BUG=`, `FIXED=`, or `MARKDOWN=true`. DevTools commit
-  descriptions must use standard Git trailers (`Bug:`, `Fixed:`) only; Piper
-  tags break Git trailer parsing and are rejected by `PRESUBMIT.py`. Agent
-  conversations should be linked out of band via
+  descriptions must use standard Git trailers (such as `Bug:`, `Fixed:`, and
+  `Ai-Assisted: true` for AI-assisted CLs) rather than Piper tags, which break
+  Git trailer parsing and are rejected by `PRESUBMIT.py`. Agent conversations
+  should be linked out of band via
   `git config --global cl.upload-conversation-id true`.
 - **UI Eng Vision migration completeness & `Fixed:` vs `Bug:`**: Flag
   `Fixed: <id>` on UI Eng Vision migration CLs when core violations remain in
@@ -205,10 +265,24 @@ findings):
   **not** prove completeness because ESLint misses `TreeElement` subclasses and
   `UI.ListControl`. Intermediate CLs in a multi-CL migration must use
   `Bug: <id>`, reserving `Fixed: <id>` for the final CL.
+- **Fixing legacy Blink `http/tests/devtools` web tests:** Flag presenters that
+  call synchronous `this.performUpdate()` solely to keep legacy `chromium/src`
+  `http/tests/devtools/**` web tests passing (when production code does not
+  immediately focus or measure rendered DOM). Update the web test or
+  `*TestRunner.js` helper to `await UI.Widget.Widget.allUpdatesComplete` (and
+  `devtoolsTree.flushPendingUpdatesForTesting()` when dumping `<devtools-tree>`)
+  instead.
 - **Component contract preservation**: Flag feature or panel migrations that
   widen `front_end/ui/legacy/` component contracts (such as exporting internal
   classes or turning `*ForTest()` or `*ForTesting()` methods on `Treeoutline.ts`
   into public APIs).
+- **`.agents/` rules, skills, & `docs/` changes:** Whenever a CL adds a new
+  `.agents/rules/<group>/*.md` file, require registering its path in the root
+  `DIR_METADATA` `agentic_review` block (`CheckDirMetadataFormat` in
+  `PRESUBMIT.py`) so `ChromiumCodeReviewAgent` loads it. Verify that code
+  snippets in `.agents/` and `docs/` use valid TypeScript/GN syntax, reference
+  real repository class, method, and GN target names, and preserve coverage from
+  existing rule examples.
 - Disabled tests reference a bug.
 - Presubmit, lint, and format pass. See `devtools-verification`.
 

@@ -1,7 +1,6 @@
 // Copyright 2021 The Chromium Authors
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
-/* eslint-disable @devtools/no-imperative-dom-api */
 
 /*
  * Copyright (C) 2007 Apple Inc.  All rights reserved.
@@ -32,26 +31,27 @@
  * THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
 
+import '../../ui/legacy/components/inline_editor/inline_editor.js';
 import '../../ui/legacy/legacy.js';
 
 import * as Common from '../../core/common/common.js';
 import * as i18n from '../../core/i18n/i18n.js';
 import * as Platform from '../../core/platform/platform.js';
 import * as SDK from '../../core/sdk/sdk.js';
-import type * as ComputedStyleModule from '../../models/computed_style/computed_style.js';
+import * as ComputedStyleModule from '../../models/computed_style/computed_style.js';
 import * as TreeOutline from '../../ui/components/tree_outline/tree_outline.js';
-import * as InlineEditor from '../../ui/legacy/components/inline_editor/inline_editor.js';
 import * as Components from '../../ui/legacy/components/utils/utils.js';
 import * as UI from '../../ui/legacy/legacy.js';
-import {html, type LitTemplate, nothing, render, type TemplateResult} from '../../ui/lit/lit.js';
+import {Directives, html, type LitTemplate, nothing, render, type TemplateResult} from '../../ui/lit/lit.js';
 
 import * as ElementsComponents from './components/components.js';
 import computedStyleWidgetStyles from './computedStyleWidget.css.js';
 import {ImagePreviewPopover} from './ImagePreviewPopover.js';
 import {categorizePropertyName, type Category, DefaultCategoryOrder} from './PropertyNameCategories.js';
-import {Renderer, rendererBase, type RenderingContext, StringRenderer, URLRenderer} from './PropertyRenderer.js';
+import {Renderer, rendererBase, StringRenderer, URLRenderer} from './PropertyRenderer.js';
 import {StylePropertiesSection} from './StylePropertiesSection.js';
 
+const {classMap, ref} = Directives;
 const {bindToSetting} = UI.UIUtils;
 const {widget} = UI.Widget;
 
@@ -110,11 +110,9 @@ function renderPropertyContents(node: SDK.DOMModel.DOMNode, cache: Map<string, {
   }
   const name = Renderer.renderNameElement(propertyName);
   name.slot = 'name';
-  const value = Renderer
-                    .renderValueElement(
-                        {name: propertyName, value: propertyValue}, matchProperty(propertyName, propertyValue),
-                        [new ColorRenderer(), new URLRenderer(null, node), new StringRenderer()])
-                    .valueElement;
+  const value = Renderer.renderValueElement({name: propertyName, value: propertyValue},
+                                            matchProperty(propertyName, propertyValue),
+                                            [new ColorRenderer(), new URLRenderer(null, node), new StringRenderer()]);
   value.slot = 'value';
   cache.set(cacheKey, {name, value});
   return {name, value};
@@ -142,7 +140,7 @@ const createPropertyElement =
             }
           },
         })}
-        @oncontextmenu=${onContextMenu}>
+        @contextmenu=${onContextMenu}>
           ${name}
           ${value}
       </devtools-widget>`;
@@ -151,15 +149,12 @@ const createPropertyElement =
 
 const createTraceElement =
     (node: SDK.DOMModel.DOMNode, property: SDK.CSSProperty.CSSProperty, isPropertyOverloaded: boolean,
-     matchedStyles: SDK.CSSMatchedStyles.CSSMatchedStyles,
-     linkifier: Components.Linkifier.Linkifier): ElementsComponents.ComputedStyleTrace.ComputedStyleTrace => {
-      const trace = new ElementsComponents.ComputedStyleTrace.ComputedStyleTrace();
-
-      const {valueElement} = Renderer.renderValueElement(
-          property, matchProperty(property.name, property.value),
-          [new ColorRenderer(), new URLRenderer(null, node), new StringRenderer()]);
+     matchedStyles: SDK.CSSMatchedStyles.CSSMatchedStyles, linkifier: Components.Linkifier.Linkifier,
+     onContextMenu: (event: Event) => void): TemplateResult => {
+      const valueElement =
+          Renderer.renderValueElement(property, matchProperty(property.name, property.value),
+                                      [new ColorRenderer(), new URLRenderer(null, node), new StringRenderer()]);
       valueElement.slot = 'trace-value';
-      trace.appendChild(valueElement);
 
       const rule = (property.ownerStyle.parentRule as SDK.CSSRule.CSSStyleRule | null);
       let ruleOriginNode;
@@ -177,30 +172,37 @@ const createTraceElement =
         selector = 'transitions style';
       }
 
-      trace.data = {
-        selector,
-        active: !isPropertyOverloaded,
-        onNavigateToSource: navigateToSource.bind(null, property),
-        ruleOriginNode,
-      };
-
-      return trace;
+      // The view adds the `computed-style-trace` class to the host when it
+      // renders, so selectors only match traces whose shadow DOM is ready.
+      // clang-format off
+      return html`<devtools-widget
+        ${widget(ElementsComponents.ComputedStyleTrace.ComputedStyleTrace, {
+          selector,
+          active: !isPropertyOverloaded,
+          onNavigateToSource: getBoundNavigateToSource(navigateToSource, property),
+        })}
+        @contextmenu=${onContextMenu}>
+          ${valueElement}
+          <span slot="trace-link">${ruleOriginNode}</span>
+      </devtools-widget>`;
+      // clang-format on
     };
 
 // clang-format off
 class ColorRenderer extends rendererBase(SDK.CSSPropertyParserMatchers.ColorMatch) {
   // clang-format on
-  override render(match: SDK.CSSPropertyParserMatchers.ColorMatch, context: RenderingContext): LitTemplate {
+  override render(match: SDK.CSSPropertyParserMatchers.ColorMatch): LitTemplate {
     const color = Common.Color.parse(match.text);
     if (!color) {
       return html`${match.text}`;
     }
 
-    const swatch = new InlineEditor.ColorSwatch.ColorSwatch();
-    swatch.setReadonly(true);
-    swatch.renderColor(color);
-    context.addControl('color', swatch);
-    return html`${swatch}<span>${match.text}</span>`;
+    // clang-format off
+    return html`<devtools-color-swatch
+      .color=${color}
+      .readonly=${true}
+    ></devtools-color-swatch><span>${match.text}</span>`;
+    // clang-format on
   }
 
   matcher(): SDK.CSSPropertyParserMatchers.ColorMatcher {
@@ -208,24 +210,34 @@ class ColorRenderer extends rendererBase(SDK.CSSPropertyParserMatchers.ColorMatc
   }
 }
 
-const navigateToSource = (cssProperty: SDK.CSSProperty.CSSProperty, event?: Event): void => {
+type NavigateToSourceFn = (cssProperty: SDK.CSSProperty.CSSProperty, event?: Event) => void;
+
+const navigateToSource: NavigateToSourceFn = (cssProperty, event) => {
   void Common.Revealer.reveal(cssProperty);
   event?.consume(true);
 };
 
-const propertySorter = (propA: string, propB: string): number => {
-  if (propA.startsWith('--') !== propB.startsWith('--')) {
-    return propA.startsWith('--') ? 1 : -1;
-  }
-  if (propA.startsWith('-webkit') !== propB.startsWith('-webkit')) {
-    return propA.startsWith('-webkit') ? 1 : -1;
-  }
-  const canonicalA = SDK.CSSMetadata.cssMetadata().canonicalPropertyName(propA);
-  const canonicalB = SDK.CSSMetadata.cssMetadata().canonicalPropertyName(propB);
-  return Platform.StringUtilities.compare(canonicalA, canonicalB);
-};
+const boundNavigateCallbacks =
+    new WeakMap<NavigateToSourceFn, WeakMap<SDK.CSSProperty.CSSProperty, (event?: Event) => void>>();
 
-type ComputedStyleData = {
+function getBoundNavigateToSource(
+    fn: NavigateToSourceFn,
+    property: SDK.CSSProperty.CSSProperty,
+    ): (event?: Event) => void {
+  let byProperty = boundNavigateCallbacks.get(fn);
+  if (!byProperty) {
+    byProperty = new WeakMap();
+    boundNavigateCallbacks.set(fn, byProperty);
+  }
+  let callback = byProperty.get(property);
+  if (!callback) {
+    callback = fn.bind(null, property);
+    byProperty.set(property, callback);
+  }
+  return callback;
+}
+
+export type ComputedStyleData = {
   tag: 'property',
   propertyName: string,
   propertyValue: string,
@@ -240,21 +252,26 @@ type ComputedStyleData = {
   name: string,
 };
 
-interface ComputedStyleWidgetInput {
-  computedStylesTree: TreeOutline.TreeOutline.TreeOutline<ComputedStyleData>;
+export interface ComputedStyleWidgetInput {
+  treeData: TreeOutline.TreeOutline.TreeOutlineData<ComputedStyleData>;
+  isNarrow: boolean;
   hasMatches: boolean;
   showInheritedComputedStylePropertiesSetting: Common.Settings.Setting<boolean>;
   groupComputedStylesSetting: Common.Settings.Setting<boolean>;
-  onFilterChanged: (event: CustomEvent<string>) => void;
+  onFilterChanged: (filterText: string) => void;
   filterText: string;
   filterIsRegex: boolean;
-  onRegexToggled: (event: CustomEvent<boolean>) => void;
+  onRegexToggled: (isRegex: boolean) => void;
   includeToolbar: boolean;
 }
 
-type View = (input: ComputedStyleWidgetInput, output: null, target: HTMLElement) => void;
+export interface ViewOutput {
+  expandGroupLists?: () => Promise<void>;
+}
 
-export const DEFAULT_VIEW: View = (input, _output, target) => {
+export type View = (input: ComputedStyleWidgetInput, output: ViewOutput, target: HTMLElement) => void;
+
+export const DEFAULT_VIEW: View = (input, output, target) => {
   // clang-format off
   render(html`
     <style>${computedStyleWidgetStyles}</style>
@@ -267,8 +284,8 @@ export const DEFAULT_VIEW: View = (input, _output, target) => {
             ?regex=${true}
             ?regex-toggled=${input.filterIsRegex}
             value=${input.filterText}
-            @change=${input.onFilterChanged}
-            @regextoggle=${input.onRegexToggled}
+            @change=${(event: CustomEvent<string>) => input.onFilterChanged(event.detail)}
+            @regextoggle=${(event: CustomEvent<boolean>) => input.onRegexToggled(event.detail)}
           ></devtools-toolbar-input>
           <devtools-checkbox
             title=${i18nString(UIStrings.showAll)}
@@ -281,9 +298,19 @@ export const DEFAULT_VIEW: View = (input, _output, target) => {
         </devtools-toolbar>
       </div>
       ` : nothing}
-    ${input.computedStylesTree}
-    ${!input.hasMatches ? html`<div class="gray-info-message">${i18nString(UIStrings.noMatchingProperty)}</div>` : ''}
-  `, target);
+    <devtools-tree-outline
+      class=${classMap({'computed-narrow': input.isNarrow})}
+      .data=${input.treeData}
+      ${ref(el => {
+        if (el instanceof TreeOutline.TreeOutline.TreeOutline) {
+          output.expandGroupLists = () => el.expandRecursively(0);
+        } else {
+          output.expandGroupLists = undefined;
+        }
+      })}
+    ></devtools-tree-outline>
+    ${!input.hasMatches ? html`<div class="gray-info-message">${i18nString(UIStrings.noMatchingProperty)}</div>` : nothing}
+  `, target, {container: {classes: ['styles-sidebar-computed-style-widget']}});
   // clang-format on
 };
 
@@ -299,9 +326,9 @@ export class ComputedStyleWidget extends UI.Widget.VBox {
   #nodeStyle: ComputedStyleModule.ComputedStyleModel.ComputedStyle|null = null;
   #matchedStyles: SDK.CSSMatchedStyles.CSSMatchedStyles|null = null;
   #propertyTraces: Map<string, SDK.CSSProperty.CSSProperty[]>|null = null;
-  private readonly showInheritedComputedStylePropertiesSetting: Common.Settings.Setting<boolean>;
-  private readonly groupComputedStylesSetting: Common.Settings.Setting<boolean>;
-  private filterRegex: RegExp|null = null;
+  readonly #showInheritedComputedStylePropertiesSetting: Common.Settings.Setting<boolean>;
+  readonly #groupComputedStylesSetting: Common.Settings.Setting<boolean>;
+  #filterRegex: RegExp|null = null;
   private readonly linkifier: Components.Linkifier.Linkifier;
   private readonly imagePreviewPopover: ImagePreviewPopover;
   /**
@@ -323,10 +350,19 @@ export class ComputedStyleWidget extends UI.Widget.VBox {
    */
   #propertyElementsCache = new Map<string, {name: Element, value: Element}>();
 
-  #computedStylesTree = new TreeOutline.TreeOutline.TreeOutline<ComputedStyleData>();
   #treeData?: TreeOutline.TreeOutline.TreeOutlineData<ComputedStyleData>;
+  #treeDataDirty = true;
+  #filterDirty = true;
+  #filteredTreeData: TreeOutline.TreeOutline.TreeOutlineData<ComputedStyleData> = {
+    tree: [],
+    compact: true,
+    defaultRenderer: node => html`${node.id}`,
+  };
+  #hasMatches = true;
+  #isNarrow = false;
   #enableNarrowViewResizing = true;
   readonly #view: View;
+  readonly #viewOutput: ViewOutput = {};
 
   /**
    * TODO(b/407751272): the state here is confusing (3 instance variables relating to filtering).
@@ -339,13 +375,12 @@ export class ComputedStyleWidget extends UI.Widget.VBox {
     super(element, {useShadowDom: true});
     this.#view = view;
 
-    this.contentElement.classList.add('styles-sidebar-computed-style-widget');
-
-    this.showInheritedComputedStylePropertiesSetting =
+    this.#showInheritedComputedStylePropertiesSetting =
         Common.Settings.Settings.instance().createSetting('show-inherited-computed-style-properties', false);
-    this.groupComputedStylesSetting = Common.Settings.Settings.instance().createSetting('group-computed-styles', false);
+    this.#groupComputedStylesSetting =
+        Common.Settings.Settings.instance().createSetting('group-computed-styles', false);
 
-    this.filterRegex = null;
+    this.#filterRegex = null;
     this.linkifier = new Components.Linkifier.Linkifier(maxLinkLength);
     this.imagePreviewPopover = new ImagePreviewPopover(
         this.contentElement,
@@ -361,26 +396,35 @@ export class ComputedStyleWidget extends UI.Widget.VBox {
           return liveFeatures ?? this.#storedNodeFeatures ?? undefined;
         });
 
-    this.#updateView({hasMatches: true});
+    this.requestUpdate();
+  }
+
+  #onSettingChanged(): void {
+    this.#treeDataDirty = true;
+    this.requestUpdate();
   }
 
   override wasShown(): void {
     super.wasShown();
-    this.showInheritedComputedStylePropertiesSetting.addChangeListener(this.requestUpdate, this);
-    this.groupComputedStylesSetting.addChangeListener(this.requestUpdate, this);
+    this.#showInheritedComputedStylePropertiesSetting.addChangeListener(this.#onSettingChanged, this);
+    this.#groupComputedStylesSetting.addChangeListener(this.#onSettingChanged, this);
     // The settings might have changed while the widget was hidden.
-    this.requestUpdate();
+    this.#onSettingChanged();
   }
 
   override willHide(): void {
     super.willHide();
-    this.showInheritedComputedStylePropertiesSetting.removeChangeListener(this.requestUpdate, this);
-    this.groupComputedStylesSetting.removeChangeListener(this.requestUpdate, this);
+    this.#showInheritedComputedStylePropertiesSetting.removeChangeListener(this.#onSettingChanged, this);
+    this.#groupComputedStylesSetting.removeChangeListener(this.#onSettingChanged, this);
   }
 
   override onResize(): void {
     const isNarrow = this.#enableNarrowViewResizing && this.contentElement.offsetWidth < 260;
-    this.#computedStylesTree.classList.toggle('computed-narrow', isNarrow);
+    if (this.#isNarrow === isNarrow) {
+      return;
+    }
+    this.#isNarrow = isNarrow;
+    this.requestUpdate();
   }
 
   get enableNarrowViewResizing(): boolean {
@@ -388,6 +432,9 @@ export class ComputedStyleWidget extends UI.Widget.VBox {
   }
 
   set enableNarrowViewResizing(enable: boolean) {
+    if (this.#enableNarrowViewResizing === enable) {
+      return;
+    }
     this.#enableNarrowViewResizing = enable;
     this.onResize();
   }
@@ -404,14 +451,15 @@ export class ComputedStyleWidget extends UI.Widget.VBox {
   }
 
   set filterText(newFilter: RegExp|string) {
-    if (typeof newFilter === 'string') {
-      this.#filterText = newFilter;
-      this.#filterIsRegex = false;
-    } else {
-      this.#filterText = newFilter.source;
-      this.#filterIsRegex = true;
+    const nextFilterText = typeof newFilter === 'string' ? newFilter : newFilter.source;
+    const nextFilterIsRegex = typeof newFilter !== 'string';
+    if (this.#filterText === nextFilterText && this.#filterIsRegex === nextFilterIsRegex) {
+      return;
     }
-    this.filterRegex = this.#buildFilterRegex(this.#filterText);
+    this.#filterText = nextFilterText;
+    this.#filterIsRegex = nextFilterIsRegex;
+    this.#filterRegex = this.#buildFilterRegex(this.#filterText);
+    this.#filterDirty = true;
     this.requestUpdate();
   }
 
@@ -420,26 +468,12 @@ export class ComputedStyleWidget extends UI.Widget.VBox {
   }
 
   set allowUserControl(inc: boolean) {
+    if (this.#allowUserControl === inc) {
+      return;
+    }
     this.#allowUserControl = inc;
+    this.#treeDataDirty = true;
     this.requestUpdate();
-  }
-
-  /**
-   * @param input.hasMatches Whether any properties matched the current filter (or if any properties exist at all).
-   */
-  #updateView({hasMatches}: {hasMatches: boolean}): void {
-    this.#view({
-      computedStylesTree: this.#computedStylesTree,
-      includeToolbar: this.#allowUserControl,
-      hasMatches,
-      showInheritedComputedStylePropertiesSetting: this.showInheritedComputedStylePropertiesSetting,
-      groupComputedStylesSetting: this.groupComputedStylesSetting,
-      onFilterChanged: this.onFilterChanged.bind(this),
-      filterText: this.#filterText,
-      filterIsRegex: this.#filterIsRegex,
-      onRegexToggled: this.onRegexToggled.bind(this),
-    },
-               null, this.contentElement);
   }
 
   get nodeStyle(): ComputedStyleModule.ComputedStyleModel.ComputedStyle|null {
@@ -447,11 +481,18 @@ export class ComputedStyleWidget extends UI.Widget.VBox {
   }
 
   set nodeStyle(nodeStyle: ComputedStyleModule.ComputedStyleModel.ComputedStyle|null) {
+    if (this.#nodeStyle === nodeStyle) {
+      return;
+    }
     this.#nodeStyle = nodeStyle;
+    this.#treeDataDirty = true;
     if (nodeStyle) {
       // Make sure we get the node features before we request an update so we
       // don't run the update before we have the features fetched.
-      void this.#storeNodeFeatures(nodeStyle.node).then(() => this.requestUpdate());
+      void this.#storeNodeFeatures(nodeStyle.node).then(() => {
+        this.#treeDataDirty = true;
+        this.requestUpdate();
+      });
     } else {
       this.requestUpdate();
     }
@@ -462,12 +503,20 @@ export class ComputedStyleWidget extends UI.Widget.VBox {
   }
 
   set matchedStyles(matchedStyles: SDK.CSSMatchedStyles.CSSMatchedStyles|null) {
+    if (this.#matchedStyles === matchedStyles) {
+      return;
+    }
     this.#matchedStyles = matchedStyles;
+    this.#treeDataDirty = true;
     this.requestUpdate();
   }
 
   set propertyTraces(propertyTraces: Map<string, SDK.CSSProperty.CSSProperty[]>|null) {
+    if (this.#propertyTraces === propertyTraces) {
+      return;
+    }
     this.#propertyTraces = propertyTraces;
+    this.#treeDataDirty = true;
     this.requestUpdate();
   }
 
@@ -481,56 +530,79 @@ export class ComputedStyleWidget extends UI.Widget.VBox {
   }
 
   #shouldGroupStyles(): boolean {
-    return this.#allowUserControl && this.groupComputedStylesSetting.get();
+    return this.#allowUserControl && this.#groupComputedStylesSetting.get();
   }
 
   #shouldShowAllStyles(): boolean {
-    return this.#allowUserControl && this.showInheritedComputedStylePropertiesSetting.get();
+    return this.#allowUserControl && this.#showInheritedComputedStylePropertiesSetting.get();
   }
 
   override async performUpdate(): Promise<void> {
     const nodeStyles = this.#nodeStyle;
     const matchedStyles = this.#matchedStyles;
+    let shouldExpandGroups = false;
     if (!nodeStyles || !matchedStyles) {
-      this.#updateView({hasMatches: false});
-      return;
-    }
-    if (this.#shouldGroupStyles()) {
-      await this.rebuildGroupedList(nodeStyles, matchedStyles);
+      this.#treeData = undefined;
+      this.#filteredTreeData = {
+        tree: [],
+        compact: true,
+        defaultRenderer: node => html`${node.id}`,
+      };
+      this.#hasMatches = false;
+      this.#treeDataDirty = false;
+      this.#filterDirty = false;
     } else {
-      await this.rebuildAlphabeticalList(nodeStyles, matchedStyles);
+      const shouldGroup = this.#shouldGroupStyles();
+      if (this.#treeDataDirty || !this.#treeData) {
+        this.#treeDataDirty = false;
+        this.#filterDirty = true;
+        if (shouldGroup) {
+          this.#rebuildGroupedList(nodeStyles, matchedStyles);
+        } else {
+          this.#rebuildAlphabeticalList(nodeStyles, matchedStyles);
+        }
+      }
+      if (this.#filterDirty) {
+        this.#filterDirty = false;
+        if (shouldGroup) {
+          await this.#filterGroupLists();
+          shouldExpandGroups = true;
+        } else {
+          this.#filterAlphabeticalList();
+        }
+      }
+    }
+
+    this.#view({
+      treeData: this.#filteredTreeData,
+      isNarrow: this.#isNarrow,
+      includeToolbar: this.#allowUserControl,
+      hasMatches: this.#hasMatches,
+      showInheritedComputedStylePropertiesSetting: this.#showInheritedComputedStylePropertiesSetting,
+      groupComputedStylesSetting: this.#groupComputedStylesSetting,
+      onFilterChanged: this.#onFilterChanged.bind(this),
+      filterText: this.#filterText,
+      filterIsRegex: this.#filterIsRegex,
+      onRegexToggled: this.#onRegexToggled.bind(this),
+    },
+               this.#viewOutput, this.contentElement);
+
+    if (shouldExpandGroups) {
+      await this.#viewOutput.expandGroupLists?.();
     }
   }
 
-  private async rebuildAlphabeticalList(
-      nodeStyle: ComputedStyleModule.ComputedStyleModel.ComputedStyle,
-      matchedStyles: SDK.CSSMatchedStyles.CSSMatchedStyles): Promise<void> {
+  #rebuildAlphabeticalList(nodeStyle: ComputedStyleModule.ComputedStyleModel.ComputedStyle,
+                           matchedStyles: SDK.CSSMatchedStyles.CSSMatchedStyles): void {
     this.imagePreviewPopover.hide();
     this.linkifier.reset();
 
-    const uniqueProperties = [...nodeStyle.computedStyle.keys()];
-    uniqueProperties.sort(propertySorter);
-
     const node = nodeStyle.node;
     const propertyTraces = this.#propertyTraces || new Map();
-    const nonInheritedProperties = this.computeNonInheritedProperties(matchedStyles);
-    const showInherited = this.#shouldShowAllStyles();
-    const tree: Array<TreeOutline.TreeOutlineUtils.TreeNode<ComputedStyleData>> = [];
-    for (const propertyName of uniqueProperties) {
-      const propertyValue = nodeStyle.computedStyle.get(propertyName) || '';
-      const canonicalName = SDK.CSSMetadata.cssMetadata().canonicalPropertyName(propertyName);
-      const isInherited = !nonInheritedProperties.has(canonicalName);
-      if (!showInherited && isInherited && !alwaysShownComputedProperties.has(propertyName)) {
-        continue;
-      }
-      if (!showInherited && propertyName.startsWith('--')) {
-        continue;
-      }
-      if (propertyName !== canonicalName && propertyValue === nodeStyle.computedStyle.get(canonicalName)) {
-        continue;
-      }
-      tree.push(this.buildTreeNode(propertyTraces, propertyName, propertyValue, isInherited));
-    }
+    const properties = ComputedStyleModule.ComputedStyleModel.filterComputedStyleProperties(
+        nodeStyle.computedStyle, matchedStyles, {showAll: this.#shouldShowAllStyles()});
+    const tree = properties.map(
+        property => this.buildTreeNode(propertyTraces, property.name, property.value, property.inherited));
 
     const defaultRenderer = this.createTreeNodeRenderer(propertyTraces, node, matchedStyles);
     this.#treeData = {
@@ -538,60 +610,38 @@ export class ComputedStyleWidget extends UI.Widget.VBox {
       compact: true,
       defaultRenderer,
     };
-    this.filterAlphabeticalList();
   }
 
-  private async rebuildGroupedList(
-      nodeStyle: ComputedStyleModule.ComputedStyleModel.ComputedStyle|null,
-      matchedStyles: SDK.CSSMatchedStyles.CSSMatchedStyles|null): Promise<void> {
+  #rebuildGroupedList(nodeStyle: ComputedStyleModule.ComputedStyleModel.ComputedStyle,
+                      matchedStyles: SDK.CSSMatchedStyles.CSSMatchedStyles): void {
     this.imagePreviewPopover.hide();
     this.linkifier.reset();
-    if (!nodeStyle || !matchedStyles) {
-      this.#updateView({hasMatches: false});
-      return;
-    }
 
     const node = nodeStyle.node;
     const propertyTraces = this.#propertyTraces || new Map();
-    const nonInheritedProperties = this.computeNonInheritedProperties(matchedStyles);
-    const showInherited = this.showInheritedComputedStylePropertiesSetting.get();
+    const properties = ComputedStyleModule.ComputedStyleModel.filterComputedStyleProperties(
+        nodeStyle.computedStyle, matchedStyles,
+        {showAll: this.#showInheritedComputedStylePropertiesSetting.get(), sort: false});
 
-    const propertiesByCategory = new Map<Category, string[]>();
+    const propertiesByCategory = new Map<Category, ComputedStyleModule.ComputedStyleModel.ComputedStyleProperty[]>();
 
     const tree: Array<TreeOutline.TreeOutlineUtils.TreeNode<ComputedStyleData>> = [];
-    for (const [propertyName, propertyValue] of nodeStyle.computedStyle) {
-      const canonicalName = SDK.CSSMetadata.cssMetadata().canonicalPropertyName(propertyName);
-      const isInherited = !nonInheritedProperties.has(canonicalName);
-      if (!showInherited && isInherited && !alwaysShownComputedProperties.has(propertyName)) {
-        continue;
-      }
-      if (!showInherited && propertyName.startsWith('--')) {
-        continue;
-      }
-      if (propertyName !== canonicalName && propertyValue === nodeStyle.computedStyle.get(canonicalName)) {
-        continue;
-      }
-
-      const categories = categorizePropertyName(propertyName);
+    for (const property of properties) {
+      const categories = categorizePropertyName(property.name);
       for (const category of categories) {
         if (!propertiesByCategory.has(category)) {
           propertiesByCategory.set(category, []);
         }
-        propertiesByCategory.get(category)?.push(propertyName);
+        propertiesByCategory.get(category)?.push(property);
       }
     }
 
-    this.#computedStylesTree.removeChildren();
     for (const category of DefaultCategoryOrder) {
-      const properties = propertiesByCategory.get(category);
-      if (properties && properties.length > 0) {
-        const propertyNodes: Array<TreeOutline.TreeOutlineUtils.TreeNode<ComputedStyleData>> = [];
-        for (const propertyName of properties) {
-          const propertyValue = nodeStyle.computedStyle.get(propertyName) || '';
-          const canonicalName = SDK.CSSMetadata.cssMetadata().canonicalPropertyName(propertyName);
-          const isInherited = !nonInheritedProperties.has(canonicalName);
-          propertyNodes.push(this.buildTreeNode(propertyTraces, propertyName, propertyValue, isInherited, category));
-        }
+      const categoryProperties = propertiesByCategory.get(category);
+      if (categoryProperties && categoryProperties.length > 0) {
+        const propertyNodes =
+            categoryProperties.map(property => this.buildTreeNode(propertyTraces, property.name, property.value,
+                                                                  property.inherited, category));
         tree.push({id: category, treeNodeData: {tag: 'category', name: category}, children: async () => propertyNodes});
       }
     }
@@ -601,7 +651,6 @@ export class ComputedStyleWidget extends UI.Widget.VBox {
       compact: true,
       defaultRenderer,
     };
-    return await this.filterGroupLists();
   }
 
   private buildTraceNode(property: SDK.CSSProperty.CSSProperty,
@@ -642,11 +691,8 @@ export class ComputedStyleWidget extends UI.Widget.VBox {
       if (data.tag === 'traceElement') {
         const isPropertyOverloaded =
             matchedStyles.propertyState(data.property) === SDK.CSSMatchedStyles.PropertyState.OVERLOADED;
-        const traceElement =
-            createTraceElement(domNode, data.property, isPropertyOverloaded, matchedStyles, this.linkifier);
-        traceElement.addEventListener(
-            'contextmenu', this.handleContextMenuEvent.bind(this, matchedStyles, data.property));
-        return html`${traceElement}`;
+        return createTraceElement(domNode, data.property, isPropertyOverloaded, matchedStyles, this.linkifier,
+                                  this.handleContextMenuEvent.bind(this, matchedStyles, data.property));
       }
       return html`<span style="cursor: text; color: var(--sys-color-on-surface-subtle);">${data.name}</span>`;
     };
@@ -700,19 +746,6 @@ export class ComputedStyleWidget extends UI.Widget.VBox {
     void contextMenu.show();
   }
 
-  private computeNonInheritedProperties(matchedStyles: SDK.CSSMatchedStyles.CSSMatchedStyles): Set<string> {
-    const result = new Set<string>();
-    for (const style of matchedStyles.nodeStyles()) {
-      for (const property of style.allProperties()) {
-        if (!matchedStyles.propertyState(property)) {
-          continue;
-        }
-        result.add(SDK.CSSMetadata.cssMetadata().canonicalPropertyName(property.name));
-      }
-    }
-    return result;
-  }
-
   #buildFilterRegex(text: string): RegExp|null {
     if (!text) {
       return null;
@@ -727,32 +760,33 @@ export class ComputedStyleWidget extends UI.Widget.VBox {
     return new RegExp(Platform.StringUtilities.escapeForRegExp(text), 'i');
   }
 
-  private async onRegexToggled(event: CustomEvent<boolean>): Promise<void> {
-    this.#filterIsRegex = event.detail;
-    this.requestUpdate();
+  async #onRegexToggled(isRegex: boolean): Promise<void> {
+    if (this.#filterIsRegex === isRegex) {
+      return;
+    }
+    this.#filterIsRegex = isRegex;
     await this.filterComputedStyles(this.#buildFilterRegex(this.#filterText));
   }
 
-  private async onFilterChanged(event: CustomEvent<string>): Promise<void> {
-    this.#filterText = event.detail;
-    await this.filterComputedStyles(this.#buildFilterRegex(event.detail));
+  async #onFilterChanged(filterText: string): Promise<void> {
+    this.#filterText = filterText;
+    await this.filterComputedStyles(this.#buildFilterRegex(filterText));
 
-    if (event.detail && this.#computedStylesTree.data && this.#computedStylesTree.data.tree) {
-      UI.ARIAUtils.LiveAnnouncer.alert(i18nString(
-          UIStrings.filterUpdateAriaText, {PH1: event.detail, PH2: this.#computedStylesTree.data.tree.length}));
+    if (filterText) {
+      UI.ARIAUtils.LiveAnnouncer.alert(
+          i18nString(UIStrings.filterUpdateAriaText, {PH1: filterText, PH2: this.#filteredTreeData.tree.length}));
     }
   }
 
   async filterComputedStyles(regex: RegExp|null): Promise<void> {
-    this.filterRegex = regex;
-    if (this.groupComputedStylesSetting.get()) {
-      return await this.filterGroupLists();
-    }
-    return this.filterAlphabeticalList();
+    this.#filterRegex = regex;
+    this.#filterDirty = true;
+    this.requestUpdate();
+    await this.updateComplete;
   }
 
   private nodeFilter(node: TreeOutline.TreeOutlineUtils.TreeNode<ComputedStyleData>): boolean {
-    const regex = this.filterRegex;
+    const regex = this.#filterRegex;
     const data = node.treeNodeData;
     if (data.tag === 'property') {
       const matched = !regex || regex.test(data.propertyName) || regex.test(data.propertyValue);
@@ -761,20 +795,20 @@ export class ComputedStyleWidget extends UI.Widget.VBox {
     return true;
   }
 
-  private filterAlphabeticalList(): void {
+  #filterAlphabeticalList(): void {
     if (!this.#treeData) {
       return;
     }
     const tree = this.#treeData.tree.filter(this.nodeFilter.bind(this));
-    this.#computedStylesTree.data = {
+    this.#filteredTreeData = {
       tree,
       defaultRenderer: this.#treeData.defaultRenderer,
       compact: this.#treeData.compact,
     };
-    this.#updateView({hasMatches: Boolean(tree.length)});
+    this.#hasMatches = Boolean(tree.length);
   }
 
-  private async filterGroupLists(): Promise<void> {
+  async #filterGroupLists(): Promise<void> {
     if (!this.#treeData) {
       return;
     }
@@ -792,15 +826,13 @@ export class ComputedStyleWidget extends UI.Widget.VBox {
       }
     }
 
-    this.#computedStylesTree.data = {
+    this.#filteredTreeData = {
       tree,
       defaultRenderer: this.#treeData.defaultRenderer,
       compact: this.#treeData.compact,
     };
-    await this.#computedStylesTree.expandRecursively(0);
-    this.#updateView({hasMatches: Boolean(tree.length)});
+    this.#hasMatches = Boolean(tree.length);
   }
 }
 
 const maxLinkLength = 30;
-const alwaysShownComputedProperties = new Set<string>(['display', 'height', 'width']);

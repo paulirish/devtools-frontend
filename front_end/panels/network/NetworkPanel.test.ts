@@ -21,6 +21,7 @@ import {createNetworkRequest} from '../../testing/NetworkRequestHelpers.js';
 import * as RenderCoordinator from '../../ui/components/render_coordinator/render_coordinator.js';
 import * as PerfUI from '../../ui/legacy/components/perf_ui/perf_ui.js';
 import * as UI from '../../ui/legacy/legacy.js';
+import * as PanelUtils from '../utils/utils.js';
 
 import * as NetworkForward from './forward/forward.js';
 import * as Network from './network.js';
@@ -38,14 +39,18 @@ describeWithEnvironment('NetworkPanel', () => {
   });
 
   afterEach(async () => {
-    await RenderCoordinator.done();
     networkPanel.detach();
+    for (const activeTarget of SDK.TargetManager.TargetManager.instance().targets()) {
+      activeTarget.dispose('afterEach');
+    }
+    await UI.Widget.Widget.allUpdatesComplete;
+    await RenderCoordinator.done();
   });
 
   const tracingTests = (inScope: boolean) => () => {
     it('starts recording on page reload', async () => {
       SDK.TargetManager.TargetManager.instance().setScopeTarget(inScope ? target : null);
-      Common.Settings.Settings.instance().moduleSetting('network-record-film-strip-setting').set(true);
+      Common.Settings.Settings.instance().createSetting('network-record-film-strip-setting', false).set(true);
       const resourceTreeModel = target.model(SDK.ResourceTreeModel.ResourceTreeModel);
       assert.exists(resourceTreeModel);
       const tracingManager = target.model(Tracing.TracingManager.TracingManager);
@@ -57,7 +62,7 @@ describeWithEnvironment('NetworkPanel', () => {
 
     it('stops recording on page load', async () => {
       SDK.TargetManager.TargetManager.instance().setScopeTarget(target);
-      Common.Settings.Settings.instance().moduleSetting('network-record-film-strip-setting').set(true);
+      Common.Settings.Settings.instance().createSetting('network-record-film-strip-setting', false).set(true);
       const resourceTreeModel = target.model(SDK.ResourceTreeModel.ResourceTreeModel);
       assert.exists(resourceTreeModel);
       const tracingManager = target.model(Tracing.TracingManager.TracingManager);
@@ -66,8 +71,10 @@ describeWithEnvironment('NetworkPanel', () => {
       SDK.TargetManager.TargetManager.instance().setScopeTarget(inScope ? target : null);
 
       const tracingStop = sinon.spy(tracingManager, 'stop');
+      const clock = sinon.useFakeTimers({toFake: ['setTimeout', 'clearTimeout']});
       resourceTreeModel.dispatchEventToListeners(SDK.ResourceTreeModel.Events.Load, {resourceTreeModel, loadTime: 42});
-      await new Promise(resolve => setTimeout(resolve, 0));
+      // Recording stops after `displayScreenshotDelay`, which is 0 in tests.
+      await clock.tickAsync(0);
       assert.strictEqual(tracingStop.called, inScope);
     });
   };
@@ -76,7 +83,7 @@ describeWithEnvironment('NetworkPanel', () => {
   describe('out of scpe', tracingTests(false));
 
   it('filters network log when a film strip frame is selected', async () => {
-    Common.Settings.Settings.instance().moduleSetting('network-record-film-strip-setting').set(true);
+    Common.Settings.Settings.instance().createSetting('network-record-film-strip-setting', false).set(true);
     const filmStripElement = networkPanel.element.querySelector('.network-film-strip');
     assert.instanceOf(filmStripElement, HTMLElement);
     const filmStripView = UI.Widget.Widget.get(filmStripElement) as PerfUI.FilmStripView.FilmStripView;
@@ -104,6 +111,82 @@ describeWithEnvironment('NetworkPanel', () => {
     button.click();
     await RenderCoordinator.done({waitForWork: true});
     sinon.assert.called(networkLogResetSpy);
+  });
+
+  it('renders checkboxes and file input in DEFAULT_SETTINGS_PANE_VIEW', () => {
+    const target = document.createElement('div');
+    const output: Network.NetworkPanel.SettingsPaneViewOutput = {};
+    const setting = Common.Settings.Settings.instance().createSetting('network-view-test', true);
+    const onLoadFromFile = sinon.spy();
+    Network.NetworkPanel.DEFAULT_SETTINGS_PANE_VIEW(
+        {
+          showSettingsPane: true,
+          largeRowsSetting: setting,
+          groupByFrameSetting: setting,
+          showOverviewSetting: setting,
+          recordFilmStripSetting: setting,
+          onLoadFromFile,
+        },
+        output,
+        target,
+    );
+    const pane = target.querySelector<HTMLElement>('.network-settings-pane');
+    assert.isNotNull(pane);
+    assert.isFalse(pane.hidden);
+    assert.lengthOf(pane.querySelectorAll('devtools-checkbox'), 4);
+    assert.isFunction(output.openFileSelector);
+  });
+
+  it('toggles overview pane visibility independently of film strip view', () => {
+    const showOverviewSetting = Common.Settings.Settings.instance().createSetting('network-log-show-overview', true);
+    const showFilmstripSetting =
+        Common.Settings.Settings.instance().createSetting('network-record-film-strip-setting', false);
+
+    const isOverviewShowing = (): boolean => {
+      const overviewElement = networkPanel.element.querySelector('#network-overview-pane');
+      const widget = overviewElement ? UI.Widget.Widget.get(overviewElement) : undefined;
+      return widget instanceof PerfUI.TimelineOverviewPane.TimelineOverviewPane && widget.isShowing();
+    };
+
+    const isFilmstripShowing = (): boolean => {
+      const filmStripElement = networkPanel.element.querySelector('.network-film-strip');
+      const widget = filmStripElement ? UI.Widget.Widget.get(filmStripElement) : undefined;
+      return widget instanceof PerfUI.FilmStripView.FilmStripView && widget.isShowing();
+    };
+
+    showOverviewSetting.set(false);
+    showFilmstripSetting.set(false);
+    assert.isFalse(isOverviewShowing());
+    assert.isFalse(isFilmstripShowing());
+
+    showOverviewSetting.set(true);
+    showFilmstripSetting.set(false);
+    assert.isTrue(isOverviewShowing());
+    assert.isFalse(isFilmstripShowing());
+
+    showOverviewSetting.set(false);
+    showFilmstripSetting.set(true);
+    assert.isFalse(isOverviewShowing());
+    assert.isTrue(isFilmstripShowing());
+
+    showOverviewSetting.set(true);
+    showFilmstripSetting.set(true);
+    assert.isTrue(isOverviewShowing());
+    assert.isTrue(isFilmstripShowing());
+  });
+
+  it('reveals the network throttling select', async () => {
+    const showViewStub = sinon.stub(UI.ViewManager.ViewManager.instance(), 'showView').resolves();
+    const highlightStub = sinon.stub(PanelUtils.PanelUtils, 'highlightElement');
+    const throttlingSelect = networkPanel.throttlingSelectForTest().element.querySelector('select');
+    assert.isOk(throttlingSelect);
+
+    const revealer = new Network.NetworkPanel.NetworkThrottlingRevealer();
+    await revealer.reveal();
+
+    sinon.assert.calledOnceWithExactly(showViewStub, 'network');
+    assert.strictEqual(document.activeElement, throttlingSelect);
+    sinon.assert.calledOnceWithExactly(highlightStub, throttlingSelect);
   });
 });
 

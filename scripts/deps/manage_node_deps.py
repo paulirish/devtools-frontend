@@ -31,6 +31,7 @@ A typical dependency bump is:
 """
 
 import argparse
+from dataclasses import dataclass
 import gzip
 import hashlib
 import json
@@ -77,6 +78,67 @@ GCS_PUBLIC_URL = 'https://storage.googleapis.com'
 # Name of the gcs dependency in DEPS that `--upload` updates.
 DEPS_ENTRY_NAME = 'node_modules'
 
+NODE_MODULE_PATCHES = [
+    "scripts/deps/node_module_patches/karma-mocha.patch",
+    # Removes the global declarations of the Mocha test interface (`describe`,
+    # `it`, ...). Tests have to import them explicitly instead.
+    "scripts/deps/node_module_patches/types-mocha.patch",
+]
+
+REFERENCE_SKIP_DIRS = frozenset(
+    ['.git', 'node_modules', 'out', 'third_party', '__pycache__'])
+
+
+@dataclass(frozen=True)
+class NodeDepsTarget:
+    name: str
+    rel_dir: str
+    deps_entry: str
+    gcs_prefix: str
+    default_archive_name: str
+    patches: tuple = ()
+    fix_chai: bool = False
+    remove_dependencies: bool = False
+    reference_skip_dirs: frozenset = REFERENCE_SKIP_DIRS
+    deps_condition: str = 'non_git_source'
+
+    def root_dir(self):
+        root = devtools_paths.devtools_root_path()
+        return path.join(root, self.rel_dir) if self.rel_dir else root
+
+    def package_json_path(self):
+        return (path.join(self.root_dir(), 'package.json')
+                if self.rel_dir else devtools_paths.package_json_path())
+
+    def package_json_relpath(self):
+        return f'{self.rel_dir}/package.json' if self.rel_dir else 'package.json'
+
+    def lockfile_relpath(self):
+        return f'{self.rel_dir}/package-lock.json' if self.rel_dir else 'package-lock.json'
+
+    def node_modules_path(self):
+        return (path.join(self.root_dir(), 'node_modules')
+                if self.rel_dir else devtools_paths.node_modules_path())
+
+    def default_archive_path(self):
+        return path.join(devtools_paths.devtools_root_path(), 'out',
+                         self.default_archive_name)
+
+    def exists(self):
+        return path.isfile(self.package_json_path())
+
+
+ROOT_TARGET = NodeDepsTarget('root',
+                             '',
+                             DEPS_ENTRY_NAME,
+                             GCS_PREFIX,
+                             'node_modules.tar.gz',
+                             patches=tuple(NODE_MODULE_PATCHES),
+                             fix_chai=True,
+                             remove_dependencies=True,
+                             reference_skip_dirs=REFERENCE_SKIP_DIRS
+                             | {'for_agents'})
+
 # Files inside node_modules/ that gclient writes when it manages the directory
 # as a gcs dependency, plus the archive itself. They must never end up inside
 # a new archive, regardless of the exclude list.
@@ -116,16 +178,41 @@ def load_json_file(location):
     return json.load(location, object_pairs_hook=OrderedDict)
 
 
-def load_dev_dependencies():
-    with open(devtools_paths.package_json_path(), 'r') as pkg_file:
-        return load_json_file(pkg_file)["devDependencies"]
+# The parts of package.json that affect node_modules (not `scripts` etc.).
+PACKAGE_JSON_DEPENDENCY_KEYS = ('dependencies', 'devDependencies',
+                                'optionalDependencies', 'peerDependencies',
+                                'overrides')
+
+_SEMVER_EXACT = r'\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?'
+_NPM_PACKAGE_NAME = r'(?:@[a-z0-9][a-z0-9._-]*/)?[a-z0-9][a-z0-9._-]*'
+EXACT_VERSION_PATTERN = re.compile(
+    rf'^(?:npm:{_NPM_PACKAGE_NAME}@)?{_SEMVER_EXACT}$')
 
 
-def exec_command(cmd):
+def _collect_unpinned(section, mapping, unpinned):
+    for name, value in mapping.items():
+        if isinstance(value, dict):
+            _collect_unpinned(f'{section}.{name}', value, unpinned)
+        elif not isinstance(value,
+                            str) or not EXACT_VERSION_PATTERN.match(value):
+            unpinned.append((section, name, value))
+
+
+def find_unpinned_dependencies(pkg_data):
+    """Returns [(section, name, value)] for non-exact version specs."""
+    unpinned = []
+    for section in PACKAGE_JSON_DEPENDENCY_KEYS:
+        entries = pkg_data.get(section)
+        if isinstance(entries, dict):
+            _collect_unpinned(section, entries, unpinned)
+    return unpinned
+
+
+def exec_command(cmd, cwd=None, env=None):
     try:
-        new_env = os.environ.copy()
+        new_env = os.environ.copy() if env is None else env
         subprocess.check_call(cmd,
-                              cwd=devtools_paths.devtools_root_path(),
+                              cwd=cwd or devtools_paths.devtools_root_path(),
                               env=new_env)
     except Exception as error:
         print(error)
@@ -134,18 +221,22 @@ def exec_command(cmd):
     return False
 
 
-def ensure_licenses():
+def ensure_licenses(target=ROOT_TARGET):
     cmd = [
         devtools_paths.node_path(),
-        devtools_paths.license_checker_path(), '--onlyAllow',
-        ('%s' % (';'.join(LICENSES)))
+        devtools_paths.license_checker_path(),
+        '--start',
+        target.root_dir(),
+        '--onlyAllow',
+        ('%s' % (';'.join(LICENSES))),
     ]
 
     return exec_command(cmd)
 
 
-def remove_package_json_entries():
-    with open(devtools_paths.package_json_path(), 'r+') as pkg_file:
+def remove_package_json_entries(target=ROOT_TARGET):
+    pkg_path = target.package_json_path()
+    with open(pkg_path, 'r+', encoding='utf-8') as pkg_file:
         try:
             pkg_data = load_json_file(pkg_file)
 
@@ -160,29 +251,20 @@ def remove_package_json_entries():
             json.dump(pkg_data, pkg_file, indent=2, separators=(',', ': '))
             pkg_file.write('\n')
         except:
-            print('Unable to fix: %s' % devtools_paths.package_json_path())
+            print('Unable to fix: %s' % pkg_path)
             return True
     return False
 
 
-def fixChaiExports():
-    file_path = path.join(devtools_paths.node_modules_path(), 'chai',
-                          'package.json')
-    with open(file_path, 'r+') as pkg_json:
+def fixChaiExports(target=ROOT_TARGET):
+    file_path = path.join(target.node_modules_path(), 'chai', 'package.json')
+    with open(file_path, 'r+', encoding='utf-8') as pkg_json:
         content = pkg_json.read()
         pkg_json.seek(0)
         # Buggy export in the current chai version. Can be removed once the chai version is fixed.
         content = content.replace('"./": "./"', '"./*": "./*.js"')
         pkg_json.write(content)
         pkg_json.truncate()
-
-
-NODE_MODULE_PATCHES = [
-    "scripts/deps/node_module_patches/karma-mocha.patch",
-    # Removes the global declarations of the Mocha test interface (`describe`,
-    # `it`, ...). Tests have to import them explicitly instead.
-    "scripts/deps/node_module_patches/types-mocha.patch",
-]
 
 
 def apply_patch(patch_path):
@@ -205,8 +287,8 @@ def apply_patch(patch_path):
     return exec_command(["git", "apply", patch_path])
 
 
-def apply_patches():
-    return any(apply_patch(patch_path) for patch_path in NODE_MODULE_PATCHES)
+def apply_patches(patches=NODE_MODULE_PATCHES):
+    return any(apply_patch(patch_path) for patch_path in patches)
 
 
 def check_npm_version():
@@ -244,34 +326,47 @@ def check_npm_version():
     return False
 
 
-def run_npm_command():
+def run_npm_command(target=ROOT_TARGET):
     """Runs `npm install` and all post-processing steps. Returns True on error."""
     if check_npm_version():
         return True
 
-    for (name, version) in load_dev_dependencies().items():
-        if (version.find('^') == 0):
-            print(
-                'Versions must be locked to a specific version; remove ^ from the start of the version.'
-            )
-            return True
+    with open(target.package_json_path(), 'r', encoding='utf-8') as pkg_file:
+        pkg_data = load_json_file(pkg_file)
 
-    # Modern npm versions do not cause extra updates so it is not necessary to run clean install.
-    if exec_command([
-            'npm',
-            'install',
-    ]):
+    unpinned = find_unpinned_dependencies(pkg_data)
+    if unpinned:
+        for section, name, version in unpinned:
+            print(f'{target.package_json_relpath()} ({section}.{name}): '
+                  f'version {version!r} must be pinned to an exact version.')
         return True
 
-    if remove_package_json_entries():
+    # Modern npm versions do not cause extra updates so it is not necessary to
+    # run clean install. Explicitly pass the repo root .npmrc via --userconfig
+    # and strip npm_config_* environment variables so sub-targets (e.g.
+    # for_agents/) inherit all supply-chain settings (ignore-scripts, registry,
+    # min-release-age) without being overridden by ~/.npmrc or env vars.
+    npmrc_path = path.join(devtools_paths.devtools_root_path(), '.npmrc')
+    npm_env = {
+        key: value
+        for key, value in os.environ.items()
+        if not key.lower().startswith('npm_config_')
+    }
+    if exec_command(['npm', 'install', f'--userconfig={npmrc_path}'],
+                    cwd=target.root_dir(),
+                    env=npm_env):
         return True
 
-    fixChaiExports()
-
-    if apply_patches():
+    if target.remove_dependencies and remove_package_json_entries(target):
         return True
 
-    return ensure_licenses()
+    if target.fix_chai:
+        fixChaiExports(target)
+
+    if apply_patches(target.patches):
+        return True
+
+    return ensure_licenses(target)
 
 
 # --- Archive production -----------------------------------------------------
@@ -362,25 +457,41 @@ def filter_node_modules(exclude_file=None, node_modules=None, staging=None):
     return False
 
 
-# A node_modules/ path, optionally preceded by one path segment so that
-# references to *other* node_modules directories (for example
-# extensions/cxx_debugging/e2e/node_modules) can be told apart from `..`
-# relative references to ours.
+# A node_modules/ path, optionally preceded by a GN root-relative prefix
+# (`//.../`) or relative path segments (`../../`, `extensions/e2e/`, ...) so
+# that references to *other* node_modules directories can be distinguished from
+# references to our node_modules/.
 REFERENCE_PATTERN = re.compile(
-    r'(?P<prefix>[\w.\-]+/)?node_modules/(?P<reference>[A-Za-z0-9@._\-/]+)')
+    r'(?P<prefix>(?://(?:[\w.\-]+/)*|(?:[\w.\-]+/)+))?'
+    r'node_modules/(?P<reference>[A-Za-z0-9@._\-/]+)')
 REFERENCE_FILE_SUFFIXES = ('.gn', '.gni', '.py')
 REFERENCE_SKIP_FILE_SUFFIXES = ('_unittest.py', '_test.py')
-REFERENCE_SKIP_DIRS = frozenset(
-    ['.git', 'node_modules', 'out', 'third_party', '__pycache__'])
 
 
-def referenced_node_module_paths(root=None):
+def _reference_matches_target(prefix, dirpath, root_abs, target):
+    """Returns True if the prefix before `node_modules/` points at target."""
+    if not prefix:
+        return not target.rel_dir or dirpath == root_abs
+    if prefix.startswith('//'):
+        return prefix[2:].rstrip('/') == target.rel_dir
+    stripped = prefix.rstrip('/')
+    if target.rel_dir and stripped == target.rel_dir:
+        return True
+    if all(part in ('.', '..') for part in stripped.split('/')):
+        return path.normpath(path.join(dirpath, stripped)) == root_abs
+    return False
+
+
+def referenced_node_module_paths(root=None, target=ROOT_TARGET):
     """Collects node_modules/ paths mentioned in GN and Python build files."""
-    root = root or devtools_paths.devtools_root_path()
+    root = root or target.root_dir()
     references = set()
-    for dirpath, dirnames, filenames in os.walk(root):
+    if not path.isdir(root):
+        return references
+    root_abs = path.abspath(root)
+    for dirpath, dirnames, filenames in os.walk(root_abs):
         dirnames[:] = sorted(d for d in dirnames
-                             if d not in REFERENCE_SKIP_DIRS)
+                             if d not in target.reference_skip_dirs)
         for filename in filenames:
             if (not filename.endswith(REFERENCE_FILE_SUFFIXES)
                     or filename.endswith(REFERENCE_SKIP_FILE_SUFFIXES)):
@@ -393,8 +504,9 @@ def referenced_node_module_paths(root=None):
             except OSError:
                 continue
             for match in REFERENCE_PATTERN.finditer(content):
-                prefix = (match.group('prefix') or '').rstrip('/')
-                if prefix not in ('', '.', '..'):
+                prefix = match.group('prefix') or ''
+                if not _reference_matches_target(prefix, dirpath, root_abs,
+                                                 target):
                     continue  # Some other node_modules directory.
                 reference = match.group('reference').rstrip('/')
                 # Skip globs and fragments like `node_modules/${name}`.
@@ -403,13 +515,13 @@ def referenced_node_module_paths(root=None):
     return references
 
 
-def verify_references(node_modules=None, root=None):
+def verify_references(node_modules=None, root=None, target=ROOT_TARGET):
     """Fails if a node_modules path referenced by the build is missing.
 
     Returns True on error.
     """
-    node_modules = node_modules or devtools_paths.node_modules_path()
-    references = referenced_node_module_paths(root)
+    node_modules = node_modules or target.node_modules_path()
+    references = referenced_node_module_paths(root, target)
     missing = sorted(reference for reference in references
                      if not path.lexists(path.join(node_modules, reference)))
     print('Checked %d node_modules paths referenced from GN/Python files.' %
@@ -551,7 +663,9 @@ def tar_stream_sha256(stream):
     return sha.hexdigest()
 
 
-def archive_node_modules(archive_path, node_modules=None):
+def archive_node_modules(archive_path,
+                         node_modules=None,
+                         gcs_prefix=GCS_PREFIX):
     """Builds the archive and prints its identity.
 
     Returns (sha256 of the archive, sha256 of the tar stream).
@@ -562,7 +676,7 @@ def archive_node_modules(archive_path, node_modules=None):
     print('Created %s' % archive_path)
     print('  sha256: %s' % digest)
     print('  size:   %d bytes (%.1f MB)' % (size, size / 1e6))
-    print('  object: gs://%s/%s/%s' % (GCS_BUCKET, GCS_PREFIX, digest))
+    print('  object: gs://%s/%s/%s' % (GCS_BUCKET, gcs_prefix, digest))
     return digest, tar_digest
 
 
@@ -602,13 +716,18 @@ def parse_deps_entry(deps_text, entry_name=DEPS_ENTRY_NAME):
     return fields
 
 
-def format_deps_entry(object_name, digest, size, generation):
+def format_deps_entry(object_name,
+                      digest,
+                      size,
+                      generation,
+                      entry_name=DEPS_ENTRY_NAME,
+                      condition='non_git_source'):
     """Renders the DEPS entry in the style used by the rest of DEPS."""
     return '\n'.join([
-        "  '%s': {" % DEPS_ENTRY_NAME,
+        "  '%s': {" % entry_name,
         "    'dep_type': 'gcs',",
         "    'bucket': '%s'," % GCS_BUCKET,
-        "    'condition': 'non_git_source',",
+        "    'condition': '%s'," % condition,
         "    'objects': [",
         "      {",
         "        'object_name': '%s'," % object_name,
@@ -649,12 +768,12 @@ def extract_json_blob(output):
     return json.loads(output[start:])
 
 
-def upload_archive(archive_path, deps_file=None):
+def upload_archive(archive_path, deps_file=None, target=ROOT_TARGET):
     """Uploads the archive (if needed) and updates DEPS. Returns True on error."""
     deps_file = deps_file or deps_file_path()
     digest = sha256sum(archive_path)
     size = path.getsize(archive_path)
-    object_name = '%s/%s' % (GCS_PREFIX, digest)
+    object_name = '%s/%s' % (target.gcs_prefix, digest)
 
     info = gcs_object_info(object_name)
     if info:
@@ -670,7 +789,7 @@ def upload_archive(archive_path, deps_file=None):
                              'upload_to_google_storage_first_class.py')
         cmd = [
             shutil.which('vpython3') or sys.executable, uploader, '--bucket',
-            GCS_BUCKET, '--prefix', GCS_PREFIX, archive_path
+            GCS_BUCKET, '--prefix', target.gcs_prefix, archive_path
         ]
         try:
             output = subprocess.check_output(cmd, text=True)
@@ -689,21 +808,35 @@ def upload_archive(archive_path, deps_file=None):
             return True
         generation = int(uploaded['generation'])
 
-    return update_deps(deps_file, object_name, digest, size, generation)
+    return update_deps(deps_file,
+                       object_name,
+                       digest,
+                       size,
+                       generation,
+                       entry_name=target.deps_entry,
+                       condition=target.deps_condition)
 
 
-def update_deps(deps_file, object_name, digest, size, generation):
+def update_deps(deps_file,
+                object_name,
+                digest,
+                size,
+                generation,
+                entry_name=DEPS_ENTRY_NAME,
+                condition='non_git_source'):
     """Points the node_modules gcs entry in DEPS at the object.
 
     Returns True on error.
     """
     with open(deps_file, encoding='utf-8') as f:
         deps_text = f.read()
-    current = parse_deps_entry(deps_text)
+    current = parse_deps_entry(deps_text, entry_name)
     if current is None:
         print('DEPS has no gcs entry named %r yet. Add this to `deps`:' %
-              DEPS_ENTRY_NAME)
-        print(format_deps_entry(object_name, digest, size, generation))
+              entry_name)
+        print(
+            format_deps_entry(object_name, digest, size, generation,
+                              entry_name, condition))
         return False
     if current['object_name'] == object_name:
         print('DEPS already points at %s.' % object_name)
@@ -713,8 +846,7 @@ def update_deps(deps_file, object_name, digest, size, generation):
         path.join(depot_tools_path(), 'gclient.py'),
         'setdep',
         '-r',
-        '%s@%s,%s,%d,%d' %
-        (DEPS_ENTRY_NAME, object_name, digest, size, generation),
+        '%s@%s,%s,%d,%d' % (entry_name, object_name, digest, size, generation),
         '--deps-file=%s' % deps_file,
     ]
     try:
@@ -726,7 +858,10 @@ def update_deps(deps_file, object_name, digest, size, generation):
     return False
 
 
-def check_archive(archive_path, deps_file=None, node_modules=None):
+def check_archive(archive_path,
+                  deps_file=None,
+                  node_modules=None,
+                  target=ROOT_TARGET):
     """Rebuilds the archive and compares it with DEPS. Returns True on error.
 
     The .tar.gz hash is compared first. Gzip output can differ between zlib
@@ -735,14 +870,16 @@ def check_archive(archive_path, deps_file=None, node_modules=None):
     """
     deps_file = deps_file or deps_file_path()
     with open(deps_file, encoding='utf-8') as f:
-        pinned = parse_deps_entry(f.read())
+        pinned = parse_deps_entry(f.read(), target.deps_entry)
     if pinned is None:
-        print('DEPS has no gcs entry named %r.' % DEPS_ENTRY_NAME)
+        print('DEPS has no gcs entry named %r.' % target.deps_entry)
         return True
-    digest, tar_digest = archive_node_modules(archive_path, node_modules)
+    node_modules = node_modules or target.node_modules_path()
+    digest, tar_digest = archive_node_modules(archive_path, node_modules,
+                                              target.gcs_prefix)
     size = path.getsize(archive_path)
     if digest == pinned['sha256sum'] and size == pinned['size_bytes']:
-        print('node_modules matches the archive pinned in DEPS.')
+        print('%s matches the archive pinned in DEPS.' % target.deps_entry)
         return False
 
     print('Archive differs from DEPS (%s, %d bytes); comparing contents with '
@@ -755,12 +892,12 @@ def check_archive(archive_path, deps_file=None, node_modules=None):
         print(f'Could not download the pinned object: {error}')
         return True
     if pinned_tar_digest != tar_digest:
-        print('node_modules does not match DEPS:')
+        print('%s does not match DEPS:' % target.deps_entry)
         print('  DEPS tar stream:  %s' % pinned_tar_digest)
         print('  local tar stream: %s' % tar_digest)
         return True
-    print('node_modules matches the archive pinned in DEPS '
-          '(same contents, different gzip encoding).')
+    print('%s matches the archive pinned in DEPS '
+          '(same contents, different gzip encoding).' % target.deps_entry)
     return False
 
 
@@ -770,9 +907,6 @@ def check_archive(archive_path, deps_file=None, node_modules=None):
 # requires the DEPS entry to change together with them.
 ARCHIVE_INPUT_FILES = ('package-lock.json', 'scripts/deps/npm_exclude.txt')
 ARCHIVE_INPUT_DIRS = ('scripts/deps/node_module_patches/', )
-# The parts of package.json that affect node_modules (not `scripts` etc.).
-PACKAGE_JSON_DEPENDENCY_KEYS = ('dependencies', 'devDependencies',
-                                'optionalDependencies', 'overrides')
 
 
 def package_json_dependencies(text):

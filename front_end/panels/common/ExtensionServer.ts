@@ -19,6 +19,7 @@ import * as Bindings from '../../models/bindings/bindings.js';
 import * as Extensions from '../../models/extensions/extensions.js';
 import * as HAR from '../../models/har/har.js';
 import * as Logs from '../../models/logs/logs.js';
+import * as Persistence from '../../models/persistence/persistence.js';
 import * as Workspace from '../../models/workspace/workspace.js';
 import * as Components from '../../ui/legacy/components/utils/utils.js';
 import * as UI from '../../ui/legacy/legacy.js';
@@ -369,6 +370,11 @@ export class ExtensionServer extends Common.ObjectWrapper.ObjectWrapper<EventTyp
     return extensionServerInstance;
   }
 
+  static removeInstance(): void {
+    extensionServerInstance?.dispose();
+    extensionServerInstance = null;
+  }
+
   initializeExtensions(): void {
     // Defer initialization until DevTools is fully loaded.
     if (this.inspectedTabId !== null) {
@@ -420,19 +426,24 @@ export class ExtensionServer extends Common.ObjectWrapper.ObjectWrapper<EventTyp
       throw new Error('Received a message from an unregistered extension');
     }
     const endpoint = new Extensions.LanguageExtensionEndpoint.LanguageExtensionEndpoint(
-        registration.allowFileAccess, extensionOrigin, pluginName, {language, symbol_types: symbol_types_array}, port,
-        pluginManager);
+        extensionOrigin, pluginName, {language, symbol_types: symbol_types_array}, port, pluginManager, {
+          allowFileAccess: registration.allowFileAccess,
+          canInspectScript: script =>
+              this.extensionEnabled(_shared_port) && this.extensionAllowedOnScript(script, registration),
+        });
     pluginManager.addPlugin(endpoint);
     return this.status.OK();
   }
 
-  private async loadWasmValue<T>(
-      expectValue: boolean, convert: (result: Protocol.Runtime.RemoteObject) => Record | T, expression: string,
-      stopId: unknown): Promise<Record|T> {
+  private async loadWasmValue<T>(expectValue: boolean, convert: (result: Protocol.Runtime.RemoteObject) => Record | T,
+                                 expression: string, stopId: unknown, port: MessagePort): Promise<Record|T> {
     const {pluginManager} = Bindings.DebuggerWorkspaceBinding.DebuggerWorkspaceBinding.instance();
     const callFrame = pluginManager.callFrameForStopId(stopId as Bindings.DebuggerLanguagePlugins.StopId);
     if (!callFrame) {
       return this.status.E_BADARG('stopId', 'Unknown stop id');
+    }
+    if (!this.extensionAllowedOnScript(callFrame.script, port)) {
+      return this.status.E_FAILED('Permission denied');
     }
     const result = await callFrame.debuggerModel.agent.invoke_evaluateOnCallFrame({
       callFrameId: callFrame.id,
@@ -450,8 +461,8 @@ export class ExtensionServer extends Common.ObjectWrapper.ObjectWrapper<EventTyp
     return this.status.E_FAILED('Failed');
   }
 
-  private async onGetWasmLinearMemory(message: Extensions.ExtensionAPI.PrivateAPI.ExtensionServerRequestMessage):
-      Promise<Record|number[]> {
+  private async onGetWasmLinearMemory(message: Extensions.ExtensionAPI.PrivateAPI.ExtensionServerRequestMessage,
+                                      port: MessagePort): Promise<Record|number[]> {
     if (message.command !== Extensions.ExtensionAPI.PrivateAPI.Commands.GetWasmLinearMemory) {
       return this.status.E_BADARG(
           'command', `expected ${Extensions.ExtensionAPI.PrivateAPI.Commands.GetWasmLinearMemory}`);
@@ -459,7 +470,7 @@ export class ExtensionServer extends Common.ObjectWrapper.ObjectWrapper<EventTyp
     return await this.loadWasmValue<number[]>(
         false, result => result.value,
         `[].slice.call(new Uint8Array(memories[0].buffer, ${Number(message.offset)}, ${Number(message.length)}))`,
-        message.stopId);
+        message.stopId, port);
   }
 
   private convertWasmValue(valueClass: 'local'|'global'|'operand', index: number):
@@ -488,36 +499,36 @@ export class ExtensionServer extends Common.ObjectWrapper.ObjectWrapper<EventTyp
     };
   }
 
-  private async onGetWasmGlobal(message: Extensions.ExtensionAPI.PrivateAPI.ExtensionServerRequestMessage):
-      Promise<Record|Chrome.DevTools.WasmValue> {
+  private async onGetWasmGlobal(message: Extensions.ExtensionAPI.PrivateAPI.ExtensionServerRequestMessage,
+                                port: MessagePort): Promise<Record|Chrome.DevTools.WasmValue> {
     if (message.command !== Extensions.ExtensionAPI.PrivateAPI.Commands.GetWasmGlobal) {
       return this.status.E_BADARG('command', `expected ${Extensions.ExtensionAPI.PrivateAPI.Commands.GetWasmGlobal}`);
     }
     const global = Number(message.global);
     const result = await this.loadWasmValue<Chrome.DevTools.WasmValue|undefined>(
-        true, this.convertWasmValue('global', global), `globals[${global}]`, message.stopId);
+        true, this.convertWasmValue('global', global), `globals[${global}]`, message.stopId, port);
     return result ?? this.status.E_BADARG('global', `No global with index ${global}`);
   }
 
-  private async onGetWasmLocal(message: Extensions.ExtensionAPI.PrivateAPI.ExtensionServerRequestMessage):
-      Promise<Record|Chrome.DevTools.WasmValue> {
+  private async onGetWasmLocal(message: Extensions.ExtensionAPI.PrivateAPI.ExtensionServerRequestMessage,
+                               port: MessagePort): Promise<Record|Chrome.DevTools.WasmValue> {
     if (message.command !== Extensions.ExtensionAPI.PrivateAPI.Commands.GetWasmLocal) {
       return this.status.E_BADARG('command', `expected ${Extensions.ExtensionAPI.PrivateAPI.Commands.GetWasmLocal}`);
     }
     const local = Number(message.local);
     const result = await this.loadWasmValue<Chrome.DevTools.WasmValue|undefined>(
-        true, this.convertWasmValue('local', local), `locals[${local}]`, message.stopId);
+        true, this.convertWasmValue('local', local), `locals[${local}]`, message.stopId, port);
     return result ?? this.status.E_BADARG('local', `No local with index ${local}`);
   }
 
-  private async onGetWasmOp(message: Extensions.ExtensionAPI.PrivateAPI.ExtensionServerRequestMessage):
-      Promise<Record|Chrome.DevTools.WasmValue> {
+  private async onGetWasmOp(message: Extensions.ExtensionAPI.PrivateAPI.ExtensionServerRequestMessage,
+                            port: MessagePort): Promise<Record|Chrome.DevTools.WasmValue> {
     if (message.command !== Extensions.ExtensionAPI.PrivateAPI.Commands.GetWasmOp) {
       return this.status.E_BADARG('command', `expected ${Extensions.ExtensionAPI.PrivateAPI.Commands.GetWasmOp}`);
     }
     const op = Number(message.op);
     const result = await this.loadWasmValue<Chrome.DevTools.WasmValue|undefined>(
-        true, this.convertWasmValue('operand', op), `stack[${op}]`, message.stopId);
+        true, this.convertWasmValue('operand', op), `stack[${op}]`, message.stopId, port);
     return result ?? this.status.E_BADARG('op', `No operand with index ${op}`);
   }
 
@@ -1074,21 +1085,55 @@ export class ExtensionServer extends Common.ObjectWrapper.ObjectWrapper<EventTyp
 
   private extensionAllowedOnScript(script: SDK.Script.Script,
                                    portOrExtension: MessagePort|RegisteredExtension): boolean {
+    if (!this.extensionAllowedOnTarget(script.target(), portOrExtension)) {
+      return false;
+    }
+
+    const isSyntheticWasmURL = (url: Platform.DevToolsPath.UrlString): boolean =>
+        script.isWasm() && Common.ParsedURL.schemeIs(url, 'wasm:');
+
     // TODO(542925220): embedderName is a terrible proxy, but currently V8 stores the original URL only in there.
     // We'll add a proper field in the future and will replace it then.
     const embedderName = script.embedderName();
-    if (embedderName && URL.canParse(embedderName) && !this.extensionAllowedOnURL(embedderName, portOrExtension)) {
+    if (embedderName && URL.canParse(embedderName) && !isSyntheticWasmURL(embedderName) &&
+        !this.extensionAllowedOnURL(embedderName, portOrExtension)) {
       return false;
     }
-    // Scripts with a sourceURL comment carry a page-chosen URL, and anonymous scripts (e.g. eval
-    // without sourceURL) carry none. An empty URL must not reach extensionAllowedOnURL, because
-    // isAllowedOnTarget() would silently fall back to the primary page's URL. For both cases we
-    // can only check the embedderName (above) and the target the script runs in.
-    if (script.hasSourceURL || !script.contentURL()) {
-      return this.extensionAllowedOnTarget(script.target(), portOrExtension);
+
+    // Scripts with a sourceURL comment carry a page-chosen URL, anonymous scripts (e.g. eval
+    // without sourceURL) carry none, and buffer-instantiated Wasm modules carry a synthetic
+    // wasm:// URL. An empty URL must not reach extensionAllowedOnURL, because isAllowedOnTarget()
+    // would silently fall back to the primary page's URL. For these cases we can only check the
+    // embedderName (above) and the target the script runs in.
+    const contentURL = script.contentURL();
+    if (script.hasSourceURL || !contentURL || isSyntheticWasmURL(contentURL)) {
+      return true;
     }
-    return this.extensionAllowedOnURL(script.contentURL(), portOrExtension) &&
-        this.extensionAllowedOnTarget(script.target(), portOrExtension);
+    return this.extensionAllowedOnURL(contentURL, portOrExtension);
+  }
+
+  /**
+   * Local Overrides files live in `<overrides>/<host>/...`. Their PersistenceBinding to the network
+   * UISourceCode can be missing (not bound yet, already unbound, or a `.headers` file), so also check
+   * the host from the path. The scheme isn't stored in the path, so both http and https must be allowed.
+   */
+  private extensionAllowedOnOverrideFile(uiSourceCode: Workspace.UISourceCode.UISourceCode,
+                                         portOrExtension: MessagePort|RegisteredExtension): boolean {
+    if (!Root.DevToolsContext.globalInstance().has(Persistence.NetworkPersistenceManager.NetworkPersistenceManager)) {
+      return true;
+    }
+    const host =
+        Persistence.NetworkPersistenceManager.NetworkPersistenceManager.instance().hostForOverrideFile(uiSourceCode);
+    // Overrides of file:// URLs are covered by the file:// check on the override file itself.
+    if (host === null || host === 'file:') {
+      return true;
+    }
+    // An override file whose host can't be determined can't be checked. Fail closed.
+    if (!host) {
+      return false;
+    }
+    return ['http', 'https'].every(scheme => this.extensionAllowedOnURL(
+                                       `${scheme}://${host}/` as Platform.DevToolsPath.UrlString, portOrExtension));
   }
 
   /**
@@ -1097,8 +1142,27 @@ export class ExtensionServer extends Common.ObjectWrapper.ObjectWrapper<EventTyp
    * long as the corresponding target and the embedder name (if it is a URL) are permitted.
    */
   private extensionAllowedOnContentProvider(contentProvider: TextUtils.ContentProvider.ContentProvider,
-                                            portOrExtension: MessagePort|RegisteredExtension): boolean {
+                                            portOrExtension: MessagePort|RegisteredExtension,
+                                            checkPersistence = true): boolean {
     if (contentProvider instanceof Workspace.UISourceCode.UISourceCode) {
+      // Detached UISourceCodes (removed from their project, or replaced by another one with the same URL)
+      // are no longer tracked by the bindings below, so they can't be checked. Fail closed.
+      if (!this.isAttachedUISourceCode(contentProvider)) {
+        return false;
+      }
+
+      if (checkPersistence && Root.DevToolsContext.globalInstance().has(Persistence.Persistence.PersistenceImpl)) {
+        const binding = Persistence.Persistence.PersistenceImpl.instance().binding(contentProvider);
+        if (binding && binding.fileSystem === contentProvider && binding.network !== contentProvider &&
+            !this.extensionAllowedOnContentProvider(binding.network, portOrExtension, false)) {
+          return false;
+        }
+      }
+
+      if (!this.extensionAllowedOnOverrideFile(contentProvider, portOrExtension)) {
+        return false;
+      }
+
       const debuggerSourceMapURLs =
           Bindings.DebuggerWorkspaceBinding.DebuggerWorkspaceBinding.instance().sourceMapURLsForUISourceCode(
               contentProvider);
@@ -1122,9 +1186,12 @@ export class ExtensionServer extends Common.ObjectWrapper.ObjectWrapper<EventTyp
               Bindings.NetworkProject.NetworkProject.targetForUISourceCode(contentProvider) ?? undefined;
           return !uiSourceCodeTarget || this.extensionAllowedOnTarget(uiSourceCodeTarget, portOrExtension);
         }
-      } else if (contentProvider.project().isServiceProject()) {
-        // Service projects (debugger:///VM scripts, source map stubs) use synthetic URLs that can't be
-        // checked against the host policy. Without a backing script to check instead, fail closed.
+      } else if (contentProvider.project().isServiceProject() ||
+                 (contentProvider.contentType() === Common.ResourceType.resourceTypes.Script &&
+                  Bindings.NetworkProject.NetworkProject.isSourceURLSynthesized(contentProvider))) {
+        // Service projects (debugger:///VM scripts, source map stubs) and //# sourceURL=-synthesized
+        // Script UISourceCodes use synthetic/page-chosen URLs that can't be checked against the host
+        // policy. Without a backing script to check instead, fail closed.
         return false;
       }
     }
@@ -1636,6 +1703,10 @@ export class ExtensionServer extends Common.ObjectWrapper.ObjectWrapper<EventTyp
         SDK.NetworkManager.MultitargetNetworkManager.Events.USER_AGENT_CHANGED, this.#onUserAgentChanged, this);
   }
 
+  private isAttachedUISourceCode(uiSourceCode: Workspace.UISourceCode.UISourceCode): boolean {
+    return uiSourceCode.project().uiSourceCodeForURL(uiSourceCode.url()) === uiSourceCode;
+  }
+
   private notifyResourceAdded(event: Common.EventTarget.EventTargetEvent<Workspace.UISourceCode.UISourceCode>): void {
     const uiSourceCode = event.data;
     this.postNotification(Extensions.ExtensionAPI.PrivateAPI.Events.ResourceAdded, [this.makeResource(uiSourceCode)],
@@ -1674,16 +1745,18 @@ export class ExtensionServer extends Common.ObjectWrapper.ObjectWrapper<EventTyp
     this.postNotification(Extensions.ExtensionAPI.PrivateAPI.Events.PanelObjectSelected + 'elements', []);
   }
 
-  sourceSelectionChanged(url: Platform.DevToolsPath.UrlString, range: TextUtils.TextRange.TextRange): void {
+  sourceSelectionChanged(uiSourceCode: Workspace.UISourceCode.UISourceCode, range: TextUtils.TextRange.TextRange,
+                         displayedUISourceCode?: Workspace.UISourceCode.UISourceCode): void {
     this.postNotification(
         Extensions.ExtensionAPI.PrivateAPI.Events.PanelObjectSelected + 'sources', [{
           startLine: range.startLine,
           startColumn: range.startColumn,
           endLine: range.endLine,
           endColumn: range.endColumn,
-          url,
+          url: uiSourceCode.url(),
         }],
-        extension => extension.isAllowedOnTarget(url));
+        extension => this.extensionAllowedOnContentProvider(uiSourceCode, extension) &&
+            (!displayedUISourceCode || this.extensionAllowedOnContentProvider(displayedUISourceCode, extension)));
   }
 
   private setInspectedTabId(event: Common.EventTarget.EventTargetEvent<string>): void {

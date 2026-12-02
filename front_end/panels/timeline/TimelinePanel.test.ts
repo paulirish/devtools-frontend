@@ -7,6 +7,8 @@ import {after, afterEach, before, beforeEach, describe, it} from 'mocha';
 import sinon from 'sinon';
 
 import * as Common from '../../core/common/common.js';
+import * as Platform from '../../core/platform/platform.js';
+import * as Root from '../../core/root/root.js';
 import * as SDK from '../../core/sdk/sdk.js';
 import type * as TextUtils from '../../core/text_utils/text_utils.js';
 import type * as Protocol from '../../generated/protocol.js';
@@ -26,11 +28,15 @@ import {
   deinitializeGlobalVars,
   initializeGlobalVars,
   registerNoopActions,
+  registerTestTeardown,
 } from '../../testing/EnvironmentHelpers.js';
 import {type StubbedFileManager, stubFileManager} from '../../testing/FileManagerHelpers.js';
 import {makeCompleteEvent} from '../../testing/TraceHelpers.js';
 import {TraceLoader} from '../../testing/TraceLoader.js';
+import * as RenderCoordinator from '../../ui/components/render_coordinator/render_coordinator.js';
 import * as UI from '../../ui/legacy/legacy.js';
+import * as SettingsUI from '../../ui/settings/settings.js';
+import * as PanelUtils from '../utils/utils.js';
 
 import * as TimelineComponents from './components/components.js';
 import * as Timeline from './timeline.js';
@@ -64,6 +70,15 @@ describe('TimelinePanel', function() {
   let targetManager: SDK.TargetManager.TargetManager;
   let isolateManager: SDK.IsolateManager.IsolateManager;
   beforeEach(() => {
+    registerTestTeardown(SettingsUI.SettingUIRegistration.resetSettings);
+    for (const descriptor of [SettingsUI.TimelineSettings.timelineCaptureSelectorStatsSettingDescriptor,
+                              SettingsUI.TimelineSettings.timelineCaptureLayersAndPicturesSettingDescriptor,
+                              SettingsUI.TimelineSettings.timelineDisableJsSamplingSettingDescriptor,
+                              SettingsUI.TimelineSettings.timelineScreenshotCaptureModeSettingDescriptor,
+                              SettingsUI.TimelineSettings.timelineShowExtensionDataSettingDescriptor,
+    ]) {
+      SettingsUI.SettingUIRegistration.register(descriptor, {});
+    }
     registerNoopActions(
         ['timeline.toggle-recording', 'timeline.record-reload', 'timeline.show-history', 'components.collect-garbage']);
     targetManager = SDK.TargetManager.TargetManager.instance();
@@ -92,8 +107,10 @@ describe('TimelinePanel', function() {
     renderElementIntoDOM(timeline);
   });
 
-  afterEach(() => {
-    timeline.detach();
+  afterEach(async () => {
+    timeline.detach(/* overrideHideOnDetach= */ true);
+    await RenderCoordinator.done();
+    Timeline.TimelinePanel.TimelinePanel.removeInstance();
     Workspace.IgnoreListManager.IgnoreListManager.removeInstance();
     Bindings.DebuggerWorkspaceBinding.DebuggerWorkspaceBinding.removeInstance();
   });
@@ -329,7 +346,8 @@ describe('TimelinePanel', function() {
 
     it('opens the sidebar once a trace is imported if the user has not seen it before', async function() {
       setupStubs({sidebarHasBeenOpened: false, sidebarIsShowing: false});
-      const timeline = Timeline.TimelinePanel.TimelinePanel.instance({
+      timeline.detach(/* overrideHideOnDetach= */ true);
+      timeline = Timeline.TimelinePanel.TimelinePanel.instance({
         forceNew: true,
         resourceLoader,
         targetManager,
@@ -337,6 +355,7 @@ describe('TimelinePanel', function() {
         commentManager: new CommentManager.CommentManager.CommentManager(),
         traceModel,
       });
+      renderElementIntoDOM(timeline);
       const showBothStub = sinon.stub(timeline.splitWidget(), 'showBoth').callsFake(() => {});
       const events = await TraceLoader.rawEvents(this, 'web-dev.json.gz') as Trace.Types.Events.Event[];
       await timeline.loadingComplete(events, null, null);
@@ -346,7 +365,8 @@ describe('TimelinePanel', function() {
 
     it('does not open the sidebar if the user has seen it already', async function() {
       setupStubs({sidebarHasBeenOpened: true, sidebarIsShowing: false});
-      const timeline = Timeline.TimelinePanel.TimelinePanel.instance({
+      timeline.detach(/* overrideHideOnDetach= */ true);
+      timeline = Timeline.TimelinePanel.TimelinePanel.instance({
         forceNew: true,
         resourceLoader,
         targetManager,
@@ -354,6 +374,7 @@ describe('TimelinePanel', function() {
         commentManager: new CommentManager.CommentManager.CommentManager(),
         traceModel,
       });
+      renderElementIntoDOM(timeline);
       const showBothStub = sinon.stub(timeline.splitWidget(), 'showBoth').callsFake(() => {});
       const events = await TraceLoader.rawEvents(this, 'web-dev.json.gz') as Trace.Types.Events.Event[];
       await timeline.loadingComplete(events, null, null);
@@ -679,7 +700,7 @@ describe('TimelinePanel', function() {
         const chromeExtensionSourceMaps = file.metadata.sourceMaps?.filter(value => {
           return value.url.startsWith('chrome-extension:');
         });
-        assert.isNotNull(chromeExtensionSourceMaps);
+        assert.exists(chromeExtensionSourceMaps);
         assert.strictEqual(chromeExtensionSourceMaps?.length, 0);
       });
     });
@@ -840,8 +861,12 @@ describe('TimelinePanel', function() {
         resolveFirstDialog = resolve;
       });
 
+      const {promise: firstDialogShown, resolve: resolveFirstDialogShown} = Promise.withResolvers<void>();
       const showDialogStub = sinon.stub(UI.UIUtils.ConfirmDialog, 'show');
-      showDialogStub.onFirstCall().returns(firstDialogPromise);
+      showDialogStub.onFirstCall().callsFake(() => {
+        resolveFirstDialogShown();
+        return firstDialogPromise;
+      });
       showDialogStub.onSecondCall().resolves(true);
 
       sinon.stub(timeline, 'loadFromCpuProfile' as keyof Timeline.TimelinePanel.TimelinePanel);
@@ -856,7 +881,7 @@ describe('TimelinePanel', function() {
       const p2 = revealer2.reveal({title: 'Profile 2', cpuProfile: fakeCpuProfile} as
                                   SDK.CPUProfilerModel.ProfileFinishedData);
 
-      await new Promise(resolve => setTimeout(resolve, 0));
+      await firstDialogShown;
 
       sinon.assert.calledOnce(showDialogStub);
 
@@ -939,5 +964,248 @@ describe('TimelinePanel', function() {
     window.dispatchEvent(new MessageEvent('message', {data: {type: 'REHYDRATING_WINDOW_READY'}, source: window}));
     sinon.assert.calledOnce(postMessageStub);
     assert.deepEqual(postMessageStub.firstCall.args[0], {type: 'REHYDRATING_TRACE_FILE', traceJson});
+  });
+
+  it('reveals CPU throttling in the capture settings pane', async function() {
+    const showViewStub = sinon.stub(UI.ViewManager.ViewManager.instance(), 'showView').resolves();
+    const highlightStub = sinon.stub(PanelUtils.PanelUtils, 'highlightElement');
+    const settingsPane = timeline.element.querySelector<HTMLElement>('.timeline-settings-pane');
+    assert.isOk(settingsPane);
+    const cpuThrottlingSelect = settingsPane.querySelector<HTMLSelectElement>('select[jslog*="cpu-throttling"]');
+    assert.isOk(cpuThrottlingSelect);
+    assert.isTrue(settingsPane.hidden);
+
+    try {
+      const revealer = new Timeline.TimelinePanel.CPUThrottlingRevealer();
+      await revealer.reveal();
+
+      sinon.assert.calledOnceWithExactly(showViewStub, 'timeline');
+      assert.isFalse(settingsPane.hidden);
+      assert.strictEqual(document.activeElement, cpuThrottlingSelect);
+      sinon.assert.calledOnceWithExactly(highlightStub, cpuThrottlingSelect);
+    } finally {
+      Common.Settings.Settings.instance().createSetting('timeline-show-settings-toolbar', false).set(false);
+    }
+  });
+
+  it('updates shortcuts dialog when flamechartSelectedNavigation changes externally', async function() {
+    const events = await TraceLoader.rawEvents(this, 'web-dev.json.gz') as Trace.Types.Events.Event[];
+    await timeline.loadingComplete(events, null, null);
+    await timeline.updateComplete;
+
+    const navSetting = Common.Settings.Settings.instance().resolve(
+        SettingsUI.TimelineSettings.flamechartSelectedNavigationSettingDescriptor);
+    navSetting.set('modern');
+    await timeline.updateComplete;
+
+    const dialog = timeline.element.querySelector('devtools-shortcut-dialog');
+    assert.exists(dialog);
+    const radios = dialog.querySelectorAll<HTMLInputElement>('input[type="radio"]');
+    assert.lengthOf(radios, 2);
+    assert.isTrue(radios[0].checked);
+    assert.isFalse(radios[1].checked);
+    assert.notDeepEqual(dialog.data.shortcuts[0]?.rows[0], [{key: 'Scroll ↕'}]);
+
+    navSetting.set('classic');
+    await timeline.updateComplete;
+    assert.isFalse(radios[0].checked);
+    assert.isTrue(radios[1].checked);
+    assert.deepEqual(dialog.data.shortcuts[0]?.rows[0], [{key: 'Scroll ↕'}]);
+  });
+
+  describe('views', () => {
+    it('renders settings pane checkboxes and file input in DEFAULT_SETTINGS_PANE_VIEW', () => {
+      const host = new UI.Widget.Widget();
+      host.markAsRoot();
+      renderElementIntoDOM(host, {allowMultipleChildren: true});
+      const output: Timeline.TimelinePanel.SettingsPaneViewOutput = {};
+      const boolSetting = Common.Settings.Settings.instance().createSetting('test-timeline-bool-setting', true);
+      Timeline.TimelinePanel.DEFAULT_SETTINGS_PANE_VIEW(
+          {
+            isNode: false,
+            canRecord: true,
+            uiControlsEnabled: true,
+            showSettingsPane: true,
+            showScreenshots: true,
+            captureSelectorStatsSetting: boolSetting,
+            captureSelectorStatsTitle: 'Enable CSS selector stats (slow)',
+            captureLayersAndPicturesSetting: boolSetting,
+            captureLayersAndPicturesTitle: 'Enable advanced paint instrumentation (slow)',
+            disableCaptureJSProfileSetting: boolSetting,
+            disableCaptureJSProfileTitle: 'Disable JavaScript samples',
+            screenshotCaptureModeTitle: 'Screenshot resolution',
+            selectedScreenshotCaptureMode: 'auto',
+            thirdPartyTracksSetting: boolSetting,
+            thirdPartyTracksTitle: 'Show custom tracks',
+            onScreenshotPresetChange: () => {},
+            onLoadFromFile: () => {},
+          },
+          output,
+          host.contentElement,
+      );
+      const pane = host.contentElement.querySelector<HTMLElement>('.timeline-settings-pane');
+      assert.isNotNull(pane);
+      assert.isFalse(pane.hidden);
+      assert.lengthOf(pane.querySelectorAll('devtools-checkbox'), 4);
+      assert.isFunction(output.openFileSelector);
+      host.detach();
+    });
+
+    function renderRightToolbar(overrides: Partial<Timeline.TimelinePanel.RightToolbarViewInput> = {}) {
+      const target = document.createElement('div');
+      Timeline.TimelinePanel.DEFAULT_RIGHT_TOOLBAR_VIEW(
+          {
+            isNode: false,
+            canRecord: true,
+            isLoading: false,
+            settingsToggle: {
+              toggled: false,
+              checked: false,
+              title: 'Capture settings',
+              onToggle: () => {},
+            },
+            navigationSettingInitialized: true,
+            isNavClassic: false,
+            shortcutsDialogTitle: 'Shortcuts' as Platform.UIString.LocalizedString,
+            shortcuts: [],
+            shortcutsDialogOpen: false,
+            onNavRadioChange: () => {},
+            ...overrides,
+          },
+          undefined,
+          target,
+      );
+      return target;
+    }
+
+    it('renders the shortcuts dialog and settings toggle in DEFAULT_RIGHT_TOOLBAR_VIEW', () => {
+      const target = renderRightToolbar();
+      assert.isNotNull(target.querySelector('devtools-shortcut-dialog'));
+      const toggle = target.querySelector('devtools-button');
+      assert.exists(toggle);
+      assert.isTrue(toggle.classList.contains('timeline-settings-toggle'));
+      assert.isFalse(toggle.toggled);
+      assert.strictEqual(toggle.accessibleLabel, 'Capture settings');
+    });
+
+    it('reflects settings toggle state in DEFAULT_RIGHT_TOOLBAR_VIEW', () => {
+      const onToggle = sinon.spy();
+      const target = renderRightToolbar({
+        isLoading: true,
+        settingsToggle: {toggled: true, checked: true, title: 'CPU throttling is enabled', onToggle},
+      });
+      const toggle = target.querySelector('devtools-button');
+      assert.exists(toggle);
+      assert.isTrue(toggle.classList.contains('timeline-settings-toggle'));
+      assert.isTrue(toggle.toggled);
+      assert.isTrue(toggle.disabled);
+      assert.strictEqual(toggle.accessibleLabel, 'CPU throttling is enabled');
+    });
+
+    it('calls onToggle when the settings toggle is clicked in DEFAULT_RIGHT_TOOLBAR_VIEW', () => {
+      const onToggle = sinon.spy();
+      const target = renderRightToolbar({
+        settingsToggle: {toggled: false, checked: false, title: 'Capture settings', onToggle},
+      });
+      const toggle = target.querySelector('devtools-button');
+      assert.exists(toggle);
+      assert.isTrue(toggle.classList.contains('timeline-settings-toggle'));
+      toggle.click();
+      sinon.assert.calledOnce(onToggle);
+    });
+
+    it('omits the settings toggle when there is none in DEFAULT_RIGHT_TOOLBAR_VIEW', () => {
+      const target = renderRightToolbar({settingsToggle: null});
+      assert.isNull(target.querySelector('.timeline-settings-toggle'));
+    });
+
+    it('calls onNavRadioChange when a navigation radio changes in DEFAULT_RIGHT_TOOLBAR_VIEW', () => {
+      const onNavRadioChange = sinon.spy();
+      const target = renderRightToolbar({onNavRadioChange});
+      const radios = target.querySelectorAll<HTMLInputElement>('input[type="radio"]');
+      assert.lengthOf(radios, 2);
+      radios[1].dispatchEvent(new Event('change'));
+      sinon.assert.calledOnceWithExactly(onNavRadioChange, 'classic');
+    });
+  });
+
+  it('renders and updates the Node.js isolate selector in the main toolbar', async () => {
+    sinon.stub(Root.Runtime.Runtime, 'isNode').returns(true);
+    let observer: SDK.IsolateManager.Observer|undefined;
+    let fakeIsolate: SDK.IsolateManager.Isolate|null = null;
+    const fakeIsolateManager = sinon.createStubInstance(SDK.IsolateManager.IsolateManager);
+    fakeIsolateManager.observeIsolates.callsFake((obs: SDK.IsolateManager.Observer) => {
+      observer = obs;
+    });
+    fakeIsolateManager.isolateByModel.callsFake(() => fakeIsolate);
+
+    timeline.detach(/* overrideHideOnDetach= */ true);
+    timeline = Timeline.TimelinePanel.TimelinePanel.instance({
+      forceNew: true,
+      resourceLoader,
+      targetManager,
+      isolateManager: fakeIsolateManager,
+      commentManager: new CommentManager.CommentManager.CommentManager(),
+      traceModel,
+    });
+    renderElementIntoDOM(timeline);
+    await timeline.updateComplete;
+    assert.exists(observer);
+
+    const target = createTarget({id: 'node-target' as Protocol.Target.TargetID});
+    const secondTarget = createTarget({id: 'node-target-2' as Protocol.Target.TargetID, name: 'worker2'});
+    try {
+      target.setInspectedURL(Platform.DevToolsPath.urlString`https://worker.example.com/app.js`);
+      secondTarget.setInspectedURL(Platform.DevToolsPath.urlString`https://other.example.com/app.js`);
+      const runtimeModel = target.model(SDK.RuntimeModel.RuntimeModel);
+      const secondRuntimeModel = secondTarget.model(SDK.RuntimeModel.RuntimeModel);
+      assert.exists(runtimeModel);
+      assert.exists(secondRuntimeModel);
+      const cpuProfilerModel = target.model(SDK.CPUProfilerModel.CPUProfilerModel);
+      const isolateStub = sinon.createStubInstance(SDK.IsolateManager.Isolate);
+      isolateStub.id.returns('iso-1');
+      isolateStub.models.returns(new Set([runtimeModel]));
+      isolateStub.runtimeModel.returns(runtimeModel);
+      const secondIsolateStub = sinon.createStubInstance(SDK.IsolateManager.Isolate);
+      secondIsolateStub.id.returns('iso-2');
+      secondIsolateStub.models.returns(new Set([secondRuntimeModel]));
+      secondIsolateStub.runtimeModel.returns(secondRuntimeModel);
+      fakeIsolate = isolateStub;
+
+      observer.isolateAdded(fakeIsolate);
+      observer.isolateAdded(secondIsolateStub);
+      await timeline.updateComplete;
+
+      const toolbar = timeline.element.querySelector('.timeline-main-toolbar');
+      assert.exists(toolbar);
+      const historyButton = toolbar.querySelector<HTMLButtonElement>('.history-dropdown-button');
+      assert.exists(historyButton);
+      assert.strictEqual(historyButton.parentElement, toolbar);
+
+      const select = toolbar.querySelector<HTMLSelectElement>('select');
+      assert.exists(select);
+      assert.strictEqual(select.parentElement, toolbar);
+      assert.isFalse(select.classList.contains('toolbar-item'));
+      assert.deepEqual([...select.options].map(o => o.text),
+                       ['Select JavaScript VM instance', 'worker.example.com', 'other.example.com: worker2']);
+
+      select.value = 'iso-1';
+      select.dispatchEvent(new Event('change'));
+      assert.strictEqual(UI.Context.Context.instance().flavor(SDK.CPUProfilerModel.CPUProfilerModel), cpuProfilerModel);
+
+      // Removing the selected isolate before the next frame must reset selection to the placeholder.
+      observer.isolateRemoved(fakeIsolate);
+      await timeline.updateComplete;
+      assert.isNull(UI.Context.Context.instance().flavor(SDK.CPUProfilerModel.CPUProfilerModel));
+      const updatedSelect = toolbar.querySelector<HTMLSelectElement>('select');
+      assert.exists(updatedSelect);
+      assert.deepEqual([...updatedSelect.options].map(o => o.text),
+                       ['Select JavaScript VM instance', 'other.example.com: worker2']);
+      assert.strictEqual(updatedSelect.value, '');
+      assert.strictEqual(updatedSelect.selectedIndex, 0);
+    } finally {
+      target.dispose('test');
+      secondTarget.dispose('test');
+    }
   });
 });

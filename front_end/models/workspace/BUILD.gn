@@ -74,6 +74,7 @@ devtools_entrypoint("bundle") {
     "../ai_assistance/*",
     "../bindings/*",
     "../breakpoints/*",
+    "../devtools_state/*",
     "../emulation/*",
     "../extensions/*",
     "../formatter/*",
@@ -107,5 +108,21 @@ devtools_foundation_module("foundation_unittests") {
     "../../generated",
     "../../testing",
     "../bindings:bundle",
+  ]
+}
+
+devtools_api_test_module("api_tests") {
+  sources = [
+    "IgnoreListManager.test.api.ts",
+    "WorkspaceImpl.test.api.ts",
+  ]
+
+  ts_deps = [
+    ":bundle",
+    "../../../test/api",
+    "../../core/common:bundle",
+    "../../core/sdk:bundle",
+    "../../core/text_utils:bundle",
+    "../formatter:bundle",
   ]
 }

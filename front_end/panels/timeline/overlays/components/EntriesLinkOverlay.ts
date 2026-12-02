@@ -3,12 +3,11 @@
 // found in the LICENSE file.
 import '../../../../ui/kit/kit.js';
 
-/* eslint-disable @devtools/no-lit-render-outside-of-view */
-
 import * as i18n from '../../../../core/i18n/i18n.js';
 import * as Trace from '../../../../models/trace/trace.js';
+import * as UI from '../../../../ui/legacy/legacy.js';
 import * as ThemeSupport from '../../../../ui/legacy/theme_support/theme_support.js';
-import {html, render} from '../../../../ui/lit/lit.js';
+import {Directives, html, render} from '../../../../ui/lit/lit.js';
 import * as VisualLogging from '../../../../ui/visual_logging/visual_logging.js';
 
 import entriesLinkOverlayStyles from './entriesLinkOverlay.css.js';
@@ -22,6 +21,14 @@ const UIStrings = {
 const str_ = i18n.i18n.registerUIStrings('panels/timeline/overlays/components/EntriesLinkOverlay.ts', UIStrings);
 const i18nString = i18n.i18n.getLocalizedString.bind(undefined, str_);
 
+const CONNECTOR_CIRCLE_RADIUS = 2;
+const CONNECTOR_CIRCLE_STROKE_WIDTH = 1;
+const MIN_WIDTH_TO_DRAW_CONNECTOR_CIRCLES = 8;
+
+// Defines the gap in the border when we are drawing a dashed outline.
+// https://developer.mozilla.org/en-US/docs/Web/SVG/Attribute/stroke-dasharray
+const DASHED_STROKE_AMOUNT = 4;
+
 export class EntryLinkStartCreating extends Event {
   static readonly eventName = 'entrylinkstartcreating';
 
@@ -30,18 +37,194 @@ export class EntryLinkStartCreating extends Event {
   }
 }
 
-export class EntriesLinkOverlay extends HTMLElement {
-  readonly #shadow = this.attachShadow({mode: 'open'});
-  #coordinateFrom: {x: number, y: number};
-  #fromEntryDimensions: {width: number, height: number};
-  #coordinateTo: {x: number, y: number};
+export interface EntryCutOff {
+  cutOffTop: boolean;
+  cutOffBottom: boolean;
+  cutOffRight: boolean;
+}
+
+export interface EntryDimensionAndCoordinates {
+  x: number;
+  y: number;
+  length: number;
+  height: number;
+  cutOffTop?: boolean;
+  cutOffBottom?: boolean;
+  cutOffRight?: boolean;
+}
+
+export interface ToEntryDimensionAndCoordinates {
+  x: number;
+  y: number;
+  length?: number;
+  height?: number;
+  cutOffTop?: boolean;
+  cutOffBottom?: boolean;
+  cutOffRight?: boolean;
+}
+
+export interface ViewInput {
+  coordinateFrom: {x: number, y: number};
+  fromEntryDimensions: {width: number, height: number};
+  fromEntryCutOff: EntryCutOff;
+  coordinateTo: {x: number, y: number};
+  toEntryDimensions: {width: number, height: number}|null;
+  toEntryCutOff: EntryCutOff;
+  entryFromVisible: boolean;
+  entryToVisible: boolean;
+  fromEntryIsSource: boolean;
+  toEntryIsSource: boolean;
+  arrowHidden: boolean;
+  linkState: Trace.Types.File.EntriesLinkState;
+  partlyVisibleConnectionLinePercentage: number;
+  arrowColor: string;
+  onStartCreating: () => void;
+}
+
+export type View = (input: ViewInput, output: undefined, target: HTMLElement|DocumentFragment) => void;
+
+export const DEFAULT_VIEW: View = (input, _output, target) => {
+  const isCreationNotStarted = input.linkState === Trace.Types.File.EntriesLinkState.CREATION_NOT_STARTED;
+  const fromX = input.coordinateFrom.x + input.fromEntryDimensions.width;
+  const fromY = input.coordinateFrom.y + input.fromEntryDimensions.height / 2;
+  const toX = input.coordinateTo.x;
+  const toY =
+      input.toEntryDimensions ? input.coordinateTo.y + input.toEntryDimensions.height / 2 : input.coordinateTo.y;
+  const drawFromEntryConnectorCircle = !isCreationNotStarted && input.toEntryDimensions !== null &&
+      input.entryFromVisible && !input.arrowHidden && input.fromEntryIsSource &&
+      input.fromEntryDimensions.width >= MIN_WIDTH_TO_DRAW_CONNECTOR_CIRCLES;
+  const drawToEntryConnectorCircle = !isCreationNotStarted && input.toEntryDimensions !== null &&
+      input.entryToVisible && !input.arrowHidden && input.toEntryIsSource &&
+      input.toEntryDimensions.width >= MIN_WIDTH_TO_DRAW_CONNECTOR_CIRCLES;
+  const showConnectorLine =
+      !isCreationNotStarted && !input.arrowHidden && (input.entryFromVisible || input.entryToVisible);
+  let connectorStroke = input.arrowColor;
+  if (input.toEntryDimensions && !(input.entryFromVisible && input.entryToVisible)) {
+    if (input.entryFromVisible && !input.entryToVisible) {
+      connectorStroke = 'url(#fromVisibleLineGradient)';
+    } else if (input.entryToVisible && !input.entryFromVisible) {
+      connectorStroke = 'url(#toVisibleLineGradient)';
+    }
+  }
+  // Only draw the entry wrapper if that entry is visible.
+  const fromHighlightClasses = Directives.classMap({
+    'entry-wrapper': true,
+    'from-highlight-wrapper': true,
+    'entry-is-not-source': !input.fromEntryIsSource,
+    'cut-off-top': input.fromEntryCutOff.cutOffTop,
+    'cut-off-bottom': input.fromEntryCutOff.cutOffBottom,
+    'cut-off-right': input.fromEntryCutOff.cutOffRight,
+  });
+  const fromHighlightStyles = Directives.styleMap({
+    visibility: input.entryFromVisible ? 'visible' : 'hidden',
+    left: `${input.coordinateFrom.x}px`,
+    top: `${input.coordinateFrom.y}px`,
+    width: `${input.fromEntryDimensions.width}px`,
+    height: `${input.fromEntryDimensions.height}px`,
+  });
+
+  const toHighlightClasses = Directives.classMap({
+    'entry-wrapper': true,
+    'to-highlight-wrapper': true,
+    'entry-is-not-source': !input.toEntryIsSource,
+    'cut-off-top': input.toEntryCutOff.cutOffTop,
+    'cut-off-bottom': input.toEntryCutOff.cutOffBottom,
+    'cut-off-right': input.toEntryCutOff.cutOffRight,
+  });
+  const toHighlightStyles = Directives.styleMap({
+    visibility: input.entryToVisible && input.toEntryDimensions !== null ? 'visible' : 'hidden',
+    left: input.toEntryDimensions ? `${input.coordinateTo.x}px` : undefined,
+    top: input.toEntryDimensions ? `${input.coordinateTo.y}px` : undefined,
+    width: input.toEntryDimensions ? `${input.toEntryDimensions.width}px` : undefined,
+    height: input.toEntryDimensions ? `${input.toEntryDimensions.height}px` : undefined,
+  });
+
+  const createLinkIconStyles = Directives.styleMap({
+    display: isCreationNotStarted ? undefined : 'none',
+    left: isCreationNotStarted ? `${fromX}px` : undefined,
+    top: isCreationNotStarted ? `${input.coordinateFrom.y}px` : undefined,
+  });
+  // clang-format off
+  render(
+      html`
+        <style>${entriesLinkOverlayStyles}</style>
+        <svg class="connectorContainer" width="100%" height="100%" role="region" aria-label=${i18nString(UIStrings.diagram)}>
+          <defs>
+            <linearGradient
+              id="fromVisibleLineGradient"
+              x1="0%" y1="0%" x2="100%" y2="0%">
+              <stop
+                offset="0%"
+                stop-color=${input.arrowColor}
+                stop-opacity="1" />
+              <stop
+                offset="${input.partlyVisibleConnectionLinePercentage}%"
+                stop-color=${input.arrowColor}
+                stop-opacity="0" />
+            </linearGradient>
+
+            <linearGradient
+              id="toVisibleLineGradient"
+              x1="0%" y1="0%" x2="100%" y2="0%">
+              <stop
+                offset="${100 - input.partlyVisibleConnectionLinePercentage}%"
+                stop-color=${input.arrowColor}
+                stop-opacity="0" />
+              <stop
+                offset="100%"
+                stop-color=${input.arrowColor}
+                stop-opacity="1" />
+            </linearGradient>
+            <marker
+              id="arrow"
+              orient="auto"
+              markerWidth="3"
+              markerHeight="4"
+              fill-opacity="1"
+              refX="4"
+              refY="2"
+              visibility=${input.entryToVisible || !input.toEntryDimensions ? 'visible' : 'hidden'}>
+              <path d="M0,0 V4 L4,2 Z" fill=${input.arrowColor} />
+            </marker>
+          </defs>
+          <line
+            marker-end="url(#arrow)"
+            stroke=${connectorStroke}
+            stroke-width="2"
+            stroke-dasharray=${!input.fromEntryIsSource || !input.toEntryIsSource ? DASHED_STROKE_AMOUNT : 'none'}
+            visibility=${!input.entryFromVisible && !input.entryToVisible ? 'hidden' : 'visible'}
+            style=${Directives.styleMap({display: showConnectorLine ? 'block' : 'none'})}
+            x1=${fromX}
+            y1=${fromY}
+            x2=${toX}
+            y2=${toY}
+            />
+          <circle class="entryFromConnector" fill="none" stroke=${input.arrowColor} stroke-width=${CONNECTOR_CIRCLE_STROKE_WIDTH} r=${CONNECTOR_CIRCLE_RADIUS} cx=${fromX} cy=${fromY} visibility=${drawFromEntryConnectorCircle ? 'visible' : 'hidden'} />
+          <circle class="entryToConnector" fill="none" stroke=${input.arrowColor} stroke-width=${CONNECTOR_CIRCLE_STROKE_WIDTH} r=${CONNECTOR_CIRCLE_RADIUS} cx=${toX} cy=${toY} visibility=${drawToEntryConnectorCircle ? 'visible' : 'hidden'} />
+        </svg>
+        <div class=${fromHighlightClasses} style=${fromHighlightStyles}></div>
+        <div class=${toHighlightClasses} style=${toHighlightStyles}></div>
+        <div class="create-link-box" ?hidden=${!isCreationNotStarted}>
+          <devtools-icon
+            class="create-link-icon"
+            style=${createLinkIconStyles}
+            jslog=${VisualLogging.action('timeline.annotations.create-entry-link').track({click: true})}
+            @click=${input.onStartCreating}
+            name="arrow-right-circle">
+          </devtools-icon>
+        </div>
+      `,
+      target);
+  // clang-format on
+};
+
+export class EntriesLinkOverlay extends UI.Widget.Widget {
+  #coordinateFrom: {x: number, y: number} = {x: 0, y: 0};
+  #fromEntryDimensions: {width: number, height: number} = {width: 0, height: 0};
+  #fromEntryCutOff: EntryCutOff = {cutOffTop: false, cutOffBottom: false, cutOffRight: false};
+  #coordinateTo: {x: number, y: number} = {x: 0, y: 0};
   #toEntryDimensions: {width: number, height: number}|null = null;
-  #connectorLineContainer: SVGAElement|null = null;
-  #connector: SVGLineElement|null = null;
-  #entryFromWrapper: HTMLElement|null = null;
-  #entryToWrapper: HTMLElement|null = null;
-  #entryFromCirleConnector: SVGCircleElement|null = null;
-  #entryToCircleConnector: SVGCircleElement|null = null;
+  #toEntryCutOff: EntryCutOff = {cutOffTop: false, cutOffBottom: false, cutOffRight: false};
   #entryFromVisible = true;
   #entryToVisible = true;
   #canvasRect: DOMRect|null = null;
@@ -53,27 +236,28 @@ export class EntriesLinkOverlay extends HTMLElement {
   #fromEntryIsSource = true;
   #toEntryIsSource = true;
   #arrowHidden = false;
-  #linkState: Trace.Types.File.EntriesLinkState;
+  #linkState: Trace.Types.File.EntriesLinkState = Trace.Types.File.EntriesLinkState.CREATION_NOT_STARTED;
 
-  constructor(
-      initialFromEntryCoordinateAndDimensions: {x: number, y: number, width: number, height: number},
-      linkCreationNotStartedState: Trace.Types.File.EntriesLinkState) {
-    super();
-    this.#render();
-    this.#coordinateFrom = {x: initialFromEntryCoordinateAndDimensions.x, y: initialFromEntryCoordinateAndDimensions.y};
-    this.#fromEntryDimensions = {
-      width: initialFromEntryCoordinateAndDimensions.width,
-      height: initialFromEntryCoordinateAndDimensions.height,
-    };
-    this.#coordinateTo = {x: initialFromEntryCoordinateAndDimensions.x, y: initialFromEntryCoordinateAndDimensions.y};
-    this.#connectorLineContainer = this.#shadow.querySelector<SVGAElement>('.connectorContainer') ?? null;
-    this.#connector = this.#connectorLineContainer?.querySelector('line') ?? null;
-    this.#entryFromWrapper = this.#shadow.querySelector('.from-highlight-wrapper') ?? null;
-    this.#entryToWrapper = this.#shadow.querySelector('.to-highlight-wrapper') ?? null;
-    this.#entryFromCirleConnector = this.#connectorLineContainer?.querySelector('.entryFromConnector') ?? null;
-    this.#entryToCircleConnector = this.#connectorLineContainer?.querySelector('.entryToConnector') ?? null;
-    this.#linkState = linkCreationNotStartedState;
-    this.#render();
+  onStartCreating: () => void = () => {};
+
+  readonly #view: View;
+
+  constructor(element?: HTMLElement, view: View = DEFAULT_VIEW) {
+    super(element);
+    this.#view = view;
+  }
+
+  override wasShown(): void {
+    super.wasShown();
+    this.requestUpdate();
+  }
+
+  set linkState(state: Trace.Types.File.EntriesLinkState) {
+    if (this.#linkState === state) {
+      return;
+    }
+    this.#linkState = state;
+    this.requestUpdate();
   }
 
   set canvasRect(rect: DOMRect|null) {
@@ -84,15 +268,7 @@ export class EntriesLinkOverlay extends HTMLElement {
       return;
     }
     this.#canvasRect = rect;
-    this.#render();
-  }
-
-  entryFromWrapper(): HTMLElement|null {
-    return this.#entryFromWrapper;
-  }
-
-  entryToWrapper(): HTMLElement|null {
-    return this.#entryToWrapper;
+    this.requestUpdate();
   }
 
   /**
@@ -100,37 +276,58 @@ export class EntriesLinkOverlay extends HTMLElement {
    * but hide only the arrow.
    */
   set hideArrow(shouldHide: boolean) {
-    this.#arrowHidden = shouldHide;
-    if (this.#connector) {
-      this.#connector.style.display = shouldHide ? 'none' : 'block';
+    if (this.#arrowHidden === shouldHide) {
+      return;
     }
+    this.#arrowHidden = shouldHide;
+    this.requestUpdate();
   }
 
-  set fromEntryCoordinateAndDimensions(fromEntryParams: {x: number, y: number, length: number, height: number}) {
+  set fromEntryCoordinateAndDimensions(fromEntryParams: EntryDimensionAndCoordinates) {
+    const cutOffTop = Boolean(fromEntryParams.cutOffTop);
+    const cutOffBottom = Boolean(fromEntryParams.cutOffBottom);
+    const cutOffRight = Boolean(fromEntryParams.cutOffRight);
+    if (this.#coordinateFrom.x === fromEntryParams.x && this.#coordinateFrom.y === fromEntryParams.y &&
+        this.#fromEntryDimensions.width === fromEntryParams.length &&
+        this.#fromEntryDimensions.height === fromEntryParams.height && this.#fromEntryCutOff.cutOffTop === cutOffTop &&
+        this.#fromEntryCutOff.cutOffBottom === cutOffBottom && this.#fromEntryCutOff.cutOffRight === cutOffRight) {
+      return;
+    }
     this.#coordinateFrom = {x: fromEntryParams.x, y: fromEntryParams.y};
     this.#fromEntryDimensions = {width: fromEntryParams.length, height: fromEntryParams.height};
-    this.#updateCreateLinkBox();
-    this.#redrawAllEntriesLinkParts();
+    this.#fromEntryCutOff = {cutOffTop, cutOffBottom, cutOffRight};
+    this.requestUpdate();
   }
 
   set entriesVisibility(entriesVisibility: {fromEntryVisibility: boolean, toEntryVisibility: boolean}) {
+    if (this.#entryFromVisible === entriesVisibility.fromEntryVisibility &&
+        this.#entryToVisible === entriesVisibility.toEntryVisibility) {
+      return;
+    }
     this.#entryFromVisible = entriesVisibility.fromEntryVisibility;
     this.#entryToVisible = entriesVisibility.toEntryVisibility;
-    this.#redrawAllEntriesLinkParts();
+    this.requestUpdate();
   }
 
   // The arrow might be pointing either to an entry or an empty space.
   // If the dimensions are not passed, it is pointing at an empty space.
-  set toEntryCoordinateAndDimensions(toEntryParams: {x: number, y: number, length?: number, height?: number}) {
-    this.#coordinateTo = {x: toEntryParams.x, y: toEntryParams.y};
-    if (toEntryParams.length && toEntryParams.height) {
-      this.#toEntryDimensions = {width: toEntryParams.length, height: toEntryParams.height};
-    } else {
-      this.#toEntryDimensions = null;
+  set toEntryCoordinateAndDimensions(toEntryParams: ToEntryDimensionAndCoordinates) {
+    const newDimensions = (toEntryParams.length && toEntryParams.height) ?
+        {width: toEntryParams.length, height: toEntryParams.height} :
+        null;
+    const cutOffTop = Boolean(toEntryParams.cutOffTop);
+    const cutOffBottom = Boolean(toEntryParams.cutOffBottom);
+    const cutOffRight = Boolean(toEntryParams.cutOffRight);
+    if (this.#coordinateTo.x === toEntryParams.x && this.#coordinateTo.y === toEntryParams.y &&
+        this.#toEntryDimensions?.width === newDimensions?.width &&
+        this.#toEntryDimensions?.height === newDimensions?.height && this.#toEntryCutOff.cutOffTop === cutOffTop &&
+        this.#toEntryCutOff.cutOffBottom === cutOffBottom && this.#toEntryCutOff.cutOffRight === cutOffRight) {
+      return;
     }
-
-    this.#updateCreateLinkBox();
-    this.#redrawAllEntriesLinkParts();
+    this.#coordinateTo = {x: toEntryParams.x, y: toEntryParams.y};
+    this.#toEntryDimensions = newDimensions;
+    this.#toEntryCutOff = {cutOffTop, cutOffBottom, cutOffRight};
+    this.requestUpdate();
   }
 
   set fromEntryIsSource(x: boolean) {
@@ -138,7 +335,7 @@ export class EntriesLinkOverlay extends HTMLElement {
       return;
     }
     this.#fromEntryIsSource = x;
-    this.#render();
+    this.requestUpdate();
   }
 
   set toEntryIsSource(x: boolean) {
@@ -146,124 +343,7 @@ export class EntriesLinkOverlay extends HTMLElement {
       return;
     }
     this.#toEntryIsSource = x;
-    this.#render();
-  }
-
-  /*
-    Redraw all parts of the EntriesLink overlay
-     _________
-    |__entry__|o\      <-- 'from 'entry wrapper and the circle connector next to it
-                 \
-                  \    <-- Arrow Connector
-                   \   ________________
-                    ➘ o|_____entry______|  <-- 'to' entry wrapper and the circle connector next to it
-  */
-  #redrawAllEntriesLinkParts(): void {
-    if (!this.#connector || !this.#entryFromWrapper || !this.#entryToWrapper || !this.#entryFromCirleConnector ||
-        !this.#entryToCircleConnector) {
-      console.error('one of the required Entries Link elements is missing.');
-      return;
-    }
-
-    if (this.#linkState === Trace.Types.File.EntriesLinkState.CREATION_NOT_STARTED) {
-      this.#entryFromCirleConnector.setAttribute('visibility', 'hidden');
-      this.#entryToCircleConnector.setAttribute('visibility', 'hidden');
-      this.#connector.style.display = 'none';
-      return;
-    }
-
-    this.#setEntriesWrappersVisibility();
-    this.#setConnectorCirclesVisibility();
-    this.#setArrowConnectorStyle();
-    this.#positionConnectorLineAndCircles();
-
-    this.#render();
-  }
-
-  // Only draw the entry wrapper if that entry is visible
-  #setEntriesWrappersVisibility(): void {
-    if (!this.#entryFromWrapper || !this.#entryToWrapper) {
-      return;
-    }
-    this.#entryFromWrapper.style.visibility = this.#entryFromVisible ? 'visible' : 'hidden';
-    this.#entryToWrapper.style.visibility = this.#entryToVisible ? 'visible' : 'hidden';
-  }
-
-  // Draw the entry connector circles:
-  //  - The entry the arrow is connecting to is the connection source
-  //  - That entry currently is visible
-  //  - There is enough space for the connector circle
-  #setConnectorCirclesVisibility(): void {
-    if (!this.#toEntryDimensions || !this.#entryFromCirleConnector || !this.#entryToCircleConnector) {
-      return;
-    }
-    // If the user is zoomed out, the connector circles can be as large as the
-    // event itself. So if the rectangle for this entry is too small, we
-    // don't draw the circles.
-    const minWidthToDrawConnectorCircles = 8;
-    const drawFromEntryConnectorCircle = this.#entryFromVisible && !this.#arrowHidden && this.#fromEntryIsSource &&
-        this.#fromEntryDimensions.width >= minWidthToDrawConnectorCircles;
-    const drawToEntryConnectorCircle = !this.#arrowHidden && this.#entryToVisible && this.#toEntryIsSource &&
-        this.#toEntryDimensions?.width >= minWidthToDrawConnectorCircles && !this.#arrowHidden;
-
-    this.#entryFromCirleConnector.setAttribute('visibility', drawFromEntryConnectorCircle ? 'visible' : 'hidden');
-    this.#entryToCircleConnector.setAttribute('visibility', drawToEntryConnectorCircle ? 'visible' : 'hidden');
-  }
-
-  #setArrowConnectorStyle(): void {
-    if (!this.#connector) {
-      return;
-    }
-
-    // If neither entry is visible, do not display the connector
-    this.#connector.style.display = (this.#entryFromVisible || this.#entryToVisible) ? 'block' : 'none';
-    this.#connector.setAttribute('stroke-width', '2');
-
-    const arrowColor = ThemeSupport.ThemeSupport.instance().getComputedValue('--color-text-primary');
-
-    // Use a solid stroke if the 'to' entry's dimensions are unknown (during link creation) or if both entries are visible.
-    if (!this.#toEntryDimensions || (this.#entryFromVisible && this.#entryToVisible)) {
-      this.#connector.setAttribute('stroke', arrowColor);
-      return;
-    }
-
-    // If one entry is not visible and one is, fade the arrow.
-    if (this.#entryFromVisible && !this.#entryToVisible) {
-      this.#connector.setAttribute('stroke', 'url(#fromVisibleLineGradient)');
-    } else if (this.#entryToVisible && !this.#entryFromVisible) {
-      this.#connector.setAttribute('stroke', 'url(#toVisibleLineGradient)');
-    }
-  }
-
-  #positionConnectorLineAndCircles(): void {
-    if (!this.#connector || !this.#entryFromCirleConnector || !this.#entryToCircleConnector) {
-      return;
-    }
-
-    // If the entry is visible, the entry arrow starts from the middle of the right edge of the entry (end on the X axis and middle of the Y axis).
-    // If not, draw it to the y coordinate of the entry and the edge of the timeline so it is pointing in the direction of the entry.
-    const halfFromEntryHeight = this.#fromEntryDimensions.height / 2;
-    const fromX = this.#coordinateFrom.x + this.#fromEntryDimensions.width;
-    const fromY = this.#coordinateFrom.y + halfFromEntryHeight;
-
-    this.#connector.setAttribute('x1', fromX.toString());
-    this.#connector.setAttribute('y1', fromY.toString());
-
-    this.#entryFromCirleConnector.setAttribute('cx', fromX.toString());
-    this.#entryFromCirleConnector.setAttribute('cy', fromY.toString());
-
-    // If the arrow is pointing to the entry and that entry is visible, point it to the middle of the entry.
-    // If the entry is not visible, point the arrow to the edge of the screen towards the entry.
-    // Otherwise, the arrow is following the mouse so we assign it to the provided coordinates.
-    const toX = this.#coordinateTo.x;
-    const toY = this.#toEntryDimensions ? this.#coordinateTo.y + (this.#toEntryDimensions?.height ?? 0) / 2 :
-                                          this.#coordinateTo.y;
-
-    this.#connector.setAttribute('x2', toX.toString());
-    this.#connector.setAttribute('y2', toY.toString());
-
-    this.#entryToCircleConnector.setAttribute('cx', toX.toString());
-    this.#entryToCircleConnector.setAttribute('cy', toY.toString());
+    this.requestUpdate();
   }
 
   /*
@@ -274,7 +354,7 @@ export class EntriesLinkOverlay extends HTMLElement {
    * is going to. Therefore, to not needlessly take space, the faded line is very short.
    *
    * To achieve this, we need to calculate what percentage of the
-   * shole connection the short line is currently occupying and apply
+   * whole connection the short line is currently occupying and apply
    * that gradient to the visible connection part.
    */
   #partlyVisibleConnectionLinePercentage(): number {
@@ -289,119 +369,42 @@ export class EntriesLinkOverlay extends HTMLElement {
     return (visibleLineFromTotalPercentage < 100) ? visibleLineFromTotalPercentage : 100;
   }
 
-  #updateCreateLinkBox(): void {
-    const createLinkBox = this.#shadow.querySelector<HTMLElement>('.create-link-box');
-    const createLinkIcon = createLinkBox?.querySelector<HTMLElement>('.create-link-icon') ?? null;
-
-    if (!createLinkBox || !createLinkIcon) {
-      console.error('creating element is missing.');
-      return;
-    }
-
-    if (this.#linkState !== Trace.Types.File.EntriesLinkState.CREATION_NOT_STARTED) {
-      createLinkIcon.style.display = 'none';
-      return;
-    }
-
-    createLinkIcon.style.left = `${this.#coordinateFrom.x + this.#fromEntryDimensions.width}px`;
-    createLinkIcon.style.top = `${this.#coordinateFrom.y}px`;
-  }
-
   #startCreatingConnection(): void {
     this.#linkState = Trace.Types.File.EntriesLinkState.PENDING_TO_EVENT;
-    this.dispatchEvent(new EntryLinkStartCreating());
+    this.onStartCreating();
+    this.requestUpdate();
   }
 
   /*
-  The entries link overlay is an arrow connecting 2 entries.
-  The Entries are drawn by Flamechart and this Overlay is only drawing the arrow between them.
-   _________
-  |__entry__|\
-              \
-               \          <-- arrow connecting the sides of entries drawn by this overlay
-                \   ________________
-                 ➘ |_____entry______|
+    The entries link overlay is an arrow connecting 2 entries.
+    The Entries are drawn by Flamechart and this Overlay is only drawing the arrow between them.
+
+    |__entry__|o\      <-- 'from' entry wrapper and the circle connector next to it
+                  \    <-- Arrow Connector
+                    ➘ o|_____entry______|  <-- 'to' entry wrapper and the circle connector next to it
   */
-  #render(): void {
+  override performUpdate(): void {
     const arrowColor = ThemeSupport.ThemeSupport.instance().getComputedValue('--color-text-primary');
-    // clang-format off
-    render(
-        html`
-          <style>${entriesLinkOverlayStyles}</style>
-          <svg class="connectorContainer" width="100%" height="100%" role="region" aria-label=${i18nString(UIStrings.diagram)}>
-            <defs>
-              <linearGradient
-                id="fromVisibleLineGradient"
-                x1="0%" y1="0%" x2="100%" y2="0%">
-                <stop
-                  offset="0%"
-                  stop-color=${arrowColor}
-                  stop-opacity="1" />
-                <stop
-                  offset="${this.#partlyVisibleConnectionLinePercentage()}%"
-                  stop-color=${arrowColor}
-                  stop-opacity="0" />
-              </linearGradient>
-
-              <linearGradient
-                id="toVisibleLineGradient"
-                x1="0%" y1="0%" x2="100%" y2="0%">
-                <stop
-                  offset="${100 - this.#partlyVisibleConnectionLinePercentage()}%"
-                  stop-color=${arrowColor}
-                  stop-opacity="0" />
-                <stop
-                  offset="100%"
-                  stop-color=${arrowColor}
-                  stop-opacity="1" />
-              </linearGradient>
-              <marker
-                id="arrow"
-                orient="auto"
-                markerWidth="3"
-                markerHeight="4"
-                fill-opacity="1"
-                refX="4"
-                refY="2"
-                visibility=${this.#entryToVisible || !this.#toEntryDimensions ? 'visible' : 'hidden'}>
-                <path d="M0,0 V4 L4,2 Z" fill=${arrowColor} />
-              </marker>
-            </defs>
-            <line
-              marker-end="url(#arrow)"
-              stroke-dasharray=${!this.#fromEntryIsSource || !this.#toEntryIsSource ? DASHED_STROKE_AMOUNT : 'none'}
-              visibility=${!this.#entryFromVisible && !this.#entryToVisible ? 'hidden' : 'visible'}
-              />
-            <circle class="entryFromConnector" fill="none" stroke=${arrowColor} stroke-width=${CONNECTOR_CIRCLE_STROKE_WIDTH} r=${CONNECTOR_CIRCLE_RADIUS} />
-            <circle class="entryToConnector" fill="none" stroke=${arrowColor} stroke-width=${CONNECTOR_CIRCLE_STROKE_WIDTH} r=${CONNECTOR_CIRCLE_RADIUS} />
-          </svg>
-          <div class="entry-wrapper from-highlight-wrapper ${this.#fromEntryIsSource ? '' : 'entry-is-not-source'}"></div>
-          <div class="entry-wrapper to-highlight-wrapper ${this.#toEntryIsSource ? '' : 'entry-is-not-source'}"></div>
-          <div class="create-link-box ${this.#linkState ? 'visible' : 'hidden'}">
-            <devtools-icon
-              class='create-link-icon'
-              jslog=${VisualLogging.action('timeline.annotations.create-entry-link').track({click: true})}
-              @click=${this.#startCreatingConnection}
-              name='arrow-right-circle'>
-            </devtools-icon>
-          </div>
-        `,
-        this.#shadow, {host: this});
-    // clang-format on
-  }
-}
-
-const CONNECTOR_CIRCLE_RADIUS = 2;
-const CONNECTOR_CIRCLE_STROKE_WIDTH = 1;
-
-// Defines the gap in the border when we are drawing a dashed outline.
-// https://developer.mozilla.org/en-US/docs/Web/SVG/Attribute/stroke-dasharray
-const DASHED_STROKE_AMOUNT = 4;
-
-customElements.define('devtools-entries-link-overlay', EntriesLinkOverlay);
-
-declare global {
-  interface HTMLElementTagNameMap {
-    'devtools-entries-link-overlay': EntriesLinkOverlay;
+    this.#view(
+        {
+          coordinateFrom: this.#coordinateFrom,
+          fromEntryDimensions: this.#fromEntryDimensions,
+          fromEntryCutOff: this.#fromEntryCutOff,
+          coordinateTo: this.#coordinateTo,
+          toEntryDimensions: this.#toEntryDimensions,
+          toEntryCutOff: this.#toEntryCutOff,
+          entryFromVisible: this.#entryFromVisible,
+          entryToVisible: this.#entryToVisible,
+          fromEntryIsSource: this.#fromEntryIsSource,
+          toEntryIsSource: this.#toEntryIsSource,
+          arrowHidden: this.#arrowHidden,
+          linkState: this.#linkState,
+          partlyVisibleConnectionLinePercentage: this.#partlyVisibleConnectionLinePercentage(),
+          arrowColor,
+          onStartCreating: this.#startCreatingConnection.bind(this),
+        },
+        undefined,
+        this.contentElement,
+    );
   }
 }

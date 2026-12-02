@@ -17,9 +17,7 @@ import {setupSettingsHooks} from '../../testing/SettingsHelpers.js';
 import {TestUniverse} from '../../testing/TestUniverse.js';
 import {TraceLoader} from '../../testing/TraceLoader.js';
 import type * as LHModel from '../lighthouse/lighthouse.js';
-import * as NetworkTimeCalculator from '../network_time_calculator/network_time_calculator.js';
 import type * as Trace from '../trace/trace.js';
-import * as Workspace from '../workspace/workspace.js';
 
 import * as AiAssistance from './ai_assistance.js';
 
@@ -39,9 +37,18 @@ function getFunctionDeclarations(
     aidaClient: sinon.SinonStubbedInstance<Host.AidaClient.AidaClient>,
     callIndex: number,
     ): Host.AidaClient.FunctionDeclaration[] {
-  sinon.assert.callCount(aidaClient.doConversation, callIndex + 1);
+  assert.isAbove(aidaClient.doConversation.callCount, callIndex);
   const callArgs = aidaClient.doConversation.getCall(callIndex).args[0];
   return callArgs.function_declarations ?? [];
+}
+
+function getSentPromptText(
+    aidaClient: sinon.SinonStubbedInstance<Host.AidaClient.AidaClient>,
+    callIndex: number,
+    ): string {
+  const part = aidaClient.doConversation.getCall(callIndex).args[0].current_message.parts[0];
+  assertIsTextPart(part);
+  return part.text;
 }
 
 function getContextChangeResponse(
@@ -97,7 +104,7 @@ describe('AiAgent2', () => {
         explanation: 'Done',
       }],
     ]);
-    const changeManager = new AiAssistance.ChangeManager.ChangeManager();
+    const changeManager = new AiAssistance.ChangeManager.ChangeManager(universe.targetManager);
     const agent = new AiAssistance.AiAgent2.AiAgent2({aidaClient, changeManager, originLock: defaultOriginLock});
 
     const executeJsTool = AiAssistance.ToolRegistry.ToolRegistry.get('executeJavaScript');
@@ -200,18 +207,28 @@ describe('AiAgent2', () => {
       agent = new AiAssistance.AiAgent2.AiAgent2({aidaClient: mockAidaClient(), originLock: defaultOriginLock});
     });
 
-    it('deduplicates facts when trace context is present before learnSkill', async () => {
+    it('auto-loads performance and deduplicates facts when trace context is attached', async () => {
       const enhancedQuery = await agent.enhanceQuery('q1', traceContext);
-      assert.include(enhancedQuery, '# References');
-      assert.include(enhancedQuery, '## Network request data format');
-      assert.include(enhancedQuery, PerformanceTraceFormatter.networkDataFormatDescription.trim());
-      assert.notInclude(enhancedQuery, '## Call frame data format');
+      const referencesHeading = '# References';
+      const networkHeading = '## Network request data format';
+      const networkDescription = PerformanceTraceFormatter.networkDataFormatDescription.trim();
+      assert.include(enhancedQuery, 'Skill performance loaded. Instructions:');
+      assert.include(enhancedQuery, referencesHeading);
+      assert.include(enhancedQuery, '## Call frame data format');
+      assert.include(enhancedQuery, networkHeading);
+      assert.include(enhancedQuery, networkDescription);
+      assert.include(enhancedQuery, PerformanceTraceFormatter.callFrameDataFormatDescription.trim());
+      assert.strictEqual(enhancedQuery.indexOf(referencesHeading), enhancedQuery.lastIndexOf(referencesHeading));
+      assert.strictEqual(enhancedQuery.indexOf(networkHeading), enhancedQuery.lastIndexOf(networkHeading));
+      assert.strictEqual(enhancedQuery.indexOf(networkDescription), enhancedQuery.lastIndexOf(networkDescription));
+      const criticalNetworkIndex = enhancedQuery.indexOf('# Critical network requests');
+      assert.isAbove(criticalNetworkIndex, -1);
+      assert.isBelow(enhancedQuery.indexOf(networkHeading), criticalNetworkIndex);
 
       const learnResult = await agent.learnSkill(['performance']);
-      assert.include(learnResult, '## Call frame data format');
-      assert.include(learnResult, PerformanceTraceFormatter.callFrameDataFormatDescription.trim());
-      assert.notInclude(learnResult, '## Network request data format');
-      assert.notInclude(learnResult, PerformanceTraceFormatter.networkDataFormatDescription.trim());
+      assert.strictEqual(
+          learnResult,
+          'Error: Skill \'performance\' is already loaded. Call its tools directly instead of invoking learnSkills for \'performance\' again.');
     });
 
     it('deduplicates facts when learnSkill precedes context attachment', async () => {
@@ -265,19 +282,23 @@ describe('AiAgent2', () => {
     assert.propertyVal(callArgs, 'client_feature', Host.AidaClient.ClientFeature.CHROME_DEVTOOLS_V2_AGENT);
   });
 
-  it('parses and yields follow-up suggestions from model response', async () => {
-    const aidaClient = mockAidaClient([[{
-      explanation:
-          'Root Cause: CSS error\n\nSuggestion: Fix layout\nSUGGESTIONS: ["Can you fix this?", "Explain why this happens"]',
-    }]]);
+  it('trims surrounding whitespace and skips whitespace-only streaming chunks', async () => {
+    const aidaClient = mockAidaClient([[
+      {explanation: '  \n  '},
+      {explanation: '  Partial answer\n'},
+      {explanation: '  Partial answer is complete.\n\n'},
+    ]]);
     const agent = new AiAssistance.AiAgent2.AiAgent2({aidaClient, originLock: defaultOriginLock});
 
     const responses = await Array.fromAsync(agent.run('question', {selected: null}));
+    const answers = responses.filter((response): response is AiAssistance.AiAgent.AnswerResponse =>
+                                         response.type === AiAssistance.AiAgent.ResponseType.ANSWER);
 
-    const answerResponse = responses.find(r => r.type === AiAssistance.AiAgent.ResponseType.ANSWER);
-    assert.isDefined(answerResponse);
-    assert.strictEqual(answerResponse.text, 'Root Cause: CSS error\n\nSuggestion: Fix layout');
-    assert.deepEqual(answerResponse.suggestions, ['Can you fix this?', 'Explain why this happens']);
+    assert.lengthOf(answers, 2);
+    assert.isFalse(answers[0].complete);
+    assert.strictEqual(answers[0].text, 'Partial answer');
+    assert.isTrue(answers[1].complete);
+    assert.strictEqual(answers[1].text, 'Partial answer is complete.');
   });
 
   it('handles learning skills correctly (UI step and AIDA response)', async () => {
@@ -630,66 +651,101 @@ describe('AiAgent2', () => {
     assert.strictEqual(context.getExecutionContextNode(), mockBodyNode);
   });
 
-  it('pushes body node to frontend during preRun when body is missing', async () => {
-    const target = universe.createTarget({url: 'https://example.com'});
-    target.setInspectedURL(Platform.DevToolsPath.urlString`https://example.com`);
-    const domModel = target.model(SDK.DOMModel.DOMModel);
-    assert.exists(domModel);
-    const mockDocument = sinon.createStubInstance(SDK.DOMModel.DOMDocument);
-    mockDocument.body = null;
-    sinon.stub(domModel, 'existingDocument').returns(mockDocument);
-    const pushStub = sinon.stub(domModel, 'pushNodeByPathToFrontend').resolves(null);
+  describe('execution context node resolution', () => {
+    function createMockDocumentForTarget(): sinon.SinonStubbedInstance<SDK.DOMModel.DOMDocument> {
+      const target = universe.createTarget({url: 'https://example.com'});
+      target.setInspectedURL(Platform.DevToolsPath.urlString`https://example.com`);
+      const domModel = target.model(SDK.DOMModel.DOMModel);
+      assert.exists(domModel);
+      const mockDocument = sinon.createStubInstance(SDK.DOMModel.DOMDocument);
+      mockDocument.securityOrigin.returns(SDK.SecurityOrigin.SecurityOrigin.create('https://example.com'));
+      sinon.stub(domModel, 'existingDocument').returns(mockDocument);
+      return mockDocument;
+    }
 
-    const aidaClient = mockAidaClient([[{explanation: 'Done'}]]);
-    const origin = SDK.SecurityOrigin.SecurityOrigin.create('https://example.com');
-    const agent = new AiAssistance.AiAgent2.AiAgent2({
-      aidaClient,
-      originLock: () => ({status: 'ESTABLISHED_ORIGIN' as const, origin}),
+    async function resolveExecutionContextNode(): Promise<SDK.DOMModel.DOMNode|null> {
+      const aidaClient = mockAidaClient([
+        [{
+          explanation: '',
+          functionCalls: [{name: 'learnSkills', args: {skills: ['lighthouse']}}],
+        }],
+        [{
+          explanation: '',
+          functionCalls:
+              [{name: 'executeJavaScript', args: {code: 'console.log(1)', explanation: 'test', title: 'test'}}],
+        }],
+        [{
+          explanation: 'Done',
+        }],
+      ]);
+      const origin = SDK.SecurityOrigin.SecurityOrigin.create('https://example.com');
+      const agent = new AiAssistance.AiAgent2.AiAgent2({
+        aidaClient,
+        originLock: () => ({status: 'ESTABLISHED_ORIGIN' as const, origin}),
+      });
+
+      const executeJsTool = AiAssistance.ToolRegistry.ToolRegistry.get('executeJavaScript');
+      assert.exists(executeJsTool);
+      const handlerStub = sinon.stub(executeJsTool, 'handler').resolves({result: 'mocked result'});
+
+      await Array.fromAsync(agent.run('question', {selected: null}));
+
+      sinon.assert.calledOnce(handlerStub);
+      const [, context] = handlerStub.getCall(0).args;
+      return context.getExecutionContextNode();
+    }
+
+    it('populates document body during preRun via documentElement child nodes', async () => {
+      const mockDocument = createMockDocumentForTarget();
+      const mockHtmlNode = sinon.createStubInstance(SDK.DOMModel.DOMNode);
+      const mockBodyNode = sinon.createStubInstance(SDK.DOMModel.DOMNode);
+      mockDocument.body = null;
+      mockDocument.documentElement = mockHtmlNode;
+      mockHtmlNode.getChildNodesPromise.callsFake(async () => {
+        mockDocument.body = mockBodyNode;
+        return [mockBodyNode];
+      });
+
+      const executionContextNode = await resolveExecutionContextNode();
+
+      sinon.assert.calledOnce(mockHtmlNode.getChildNodesPromise);
+      assert.strictEqual(executionContextNode, mockBodyNode);
     });
 
-    await Array.fromAsync(agent.run('question', {selected: null}));
+    it('skips requesting documentElement child nodes during preRun when body is already set', async () => {
+      const mockDocument = createMockDocumentForTarget();
+      const mockHtmlNode = sinon.createStubInstance(SDK.DOMModel.DOMNode);
+      const mockBodyNode = sinon.createStubInstance(SDK.DOMModel.DOMNode);
+      mockDocument.body = mockBodyNode;
+      mockDocument.documentElement = mockHtmlNode;
 
-    sinon.assert.calledOnceWithExactly(pushStub, '1,HTML,1,BODY');
-  });
+      const executionContextNode = await resolveExecutionContextNode();
 
-  it('returns null for getExecutionContextNode when body is absent and does not return document', async () => {
-    const target = universe.createTarget({url: 'https://example.com'});
-    target.setInspectedURL(Platform.DevToolsPath.urlString`https://example.com`);
-    const domModel = target.model(SDK.DOMModel.DOMModel);
-    assert.exists(domModel);
-    const mockDocument = sinon.createStubInstance(SDK.DOMModel.DOMDocument);
-    mockDocument.securityOrigin.returns(SDK.SecurityOrigin.SecurityOrigin.create('https://example.com'));
-    mockDocument.body = null;
-    sinon.stub(domModel, 'existingDocument').returns(mockDocument);
-
-    const aidaClient = mockAidaClient([
-      [{
-        explanation: '',
-        functionCalls: [{name: 'learnSkills', args: {skills: ['lighthouse']}}],
-      }],
-      [{
-        explanation: '',
-        functionCalls: [{name: 'executeJavaScript', args: {action: 'console.log(1)'}}],
-      }],
-      [{
-        explanation: 'Done',
-      }],
-    ]);
-    const origin = SDK.SecurityOrigin.SecurityOrigin.create('https://example.com');
-    const agent = new AiAssistance.AiAgent2.AiAgent2({
-      aidaClient,
-      originLock: () => ({status: 'ESTABLISHED_ORIGIN' as const, origin}),
+      sinon.assert.notCalled(mockHtmlNode.getChildNodesPromise);
+      assert.strictEqual(executionContextNode, mockBodyNode);
     });
 
-    const executeJsTool = AiAssistance.ToolRegistry.ToolRegistry.get('executeJavaScript');
-    assert.exists(executeJsTool);
-    const handlerStub = sinon.stub(executeJsTool, 'handler').resolves({result: 'mocked result'});
+    it('falls back to documentElement for getExecutionContextNode when document has no body', async () => {
+      const mockDocument = createMockDocumentForTarget();
+      const mockHtmlNode = sinon.createStubInstance(SDK.DOMModel.DOMNode);
+      mockDocument.body = null;
+      mockDocument.documentElement = mockHtmlNode;
+      mockHtmlNode.getChildNodesPromise.resolves([]);
 
-    await Array.fromAsync(agent.run('question', {selected: null}));
+      const executionContextNode = await resolveExecutionContextNode();
 
-    sinon.assert.calledOnce(handlerStub);
-    const [, context] = handlerStub.getCall(0).args;
-    assert.isNull(context.getExecutionContextNode());
+      assert.strictEqual(executionContextNode, mockHtmlNode);
+    });
+
+    it('returns null for getExecutionContextNode when body and documentElement are absent', async () => {
+      const mockDocument = createMockDocumentForTarget();
+      mockDocument.body = null;
+      mockDocument.documentElement = null;
+
+      const executionContextNode = await resolveExecutionContextNode();
+
+      assert.isNull(executionContextNode);
+    });
   });
 
   it('creates ExtensionScope using document body when context is not DOMNodeContext', async () => {
@@ -731,7 +787,7 @@ describe('AiAgent2', () => {
 
     sinon.assert.calledOnce(handlerStub);
     const [, context] = handlerStub.getCall(0).args;
-    const scope = context.createExtensionScope(new AiAssistance.ChangeManager.ChangeManager());
+    const scope = context.createExtensionScope(new AiAssistance.ChangeManager.ChangeManager(universe.targetManager));
     assert.exists(scope);
   });
 
@@ -1047,10 +1103,6 @@ describe('AiAgent2', () => {
     const aidaClient = mockAidaClient([
       [{
         explanation: '',
-        functionCalls: [{name: 'learnSkills', args: {skills: ['lighthouse']}}],
-      }],
-      [{
-        explanation: '',
         functionCalls: [{name: 'getLighthouseAudits', args: {categoryId: 'accessibility'}}],
       }],
       [{
@@ -1301,10 +1353,6 @@ describe('AiAgent2', () => {
     const traceContext =
         sinon.createStubInstance(AiAssistance.PerformanceTraceContext.PerformanceTraceContext, {getPromptFacts: []});
     const aidaClient = mockAidaClient([
-      [{
-        explanation: '',
-        functionCalls: [{name: 'learnSkills', args: {skills: ['performance']}}],
-      }],
       [{
         explanation: '',
         functionCalls: [{name: 'getDetailedCallTree', args: {eventKey: 'key-1'}}],
@@ -1576,7 +1624,6 @@ describe('AiAgent2', () => {
       const domModel = target.model(SDK.DOMModel.DOMModel);
       assert.exists(domModel);
       sinon.stub(domModel, 'existingDocument').returns(null);
-      sinon.stub(domModel, 'pushNodeByPathToFrontend').resolves(null);
       const requestStub = sinon.stub(domModel, 'requestDocument').resolves(null);
 
       const aidaClient = mockAidaClient([[{explanation: 'Done.'}]]);
@@ -1593,269 +1640,30 @@ describe('AiAgent2', () => {
   });
 
   describe('follow-up suggestions', () => {
-    describe('in a completed response', () => {
-      /**
-       * Parses `input` as a completed response and asserts both the remaining
-       * `answer` text (defaulting to `''`) and the extracted `suggestions`
-       * (defaulting to `undefined`).
-       */
-      function assertSuggestions(
-          input: string,
-          expected: {answer?: string, suggestions?: [string, ...string[]]} = {},
-          ): void {
-        const agent = new AiAssistance.AiAgent2.AiAgent2({aidaClient: mockAidaClient(), originLock: defaultOriginLock});
-        const parsed = agent.parseTextResponse(input);
-        assert.strictEqual(parsed.answer, expected.answer ?? '');
-        assert.deepEqual(parsed.suggestions, expected.suggestions);
-      }
+    it('leaves SUGGESTIONS text untouched in the answer without extracting suggestions', async () => {
+      const aidaClient = mockAidaClient([[
+        {explanation: 'Answer.\nSUGGESTIONS: ["first'},
+        {explanation: 'Answer.\nSUGGESTIONS: ["first"]'},
+        {explanation: 'Answer.\nSUGGESTIONS: ["first", "second"]'},
+      ]]);
+      const agent = new AiAssistance.AiAgent2.AiAgent2({aidaClient, originLock: defaultOriginLock});
 
-      it('extracts suggestions from a SUGGESTIONS line at the end', () => {
-        assertSuggestions('SUGGESTIONS: ["how to fix", "why it fails"]', {
-          suggestions: ['how to fix', 'why it fails'],
-        });
-        assertSuggestions('Answer.\nSUGGESTIONS: ["a", "b"]', {
-          answer: 'Answer.',
-          suggestions: ['a', 'b'],
-        });
-        assertSuggestions('Answer.\n\nSUGGESTIONS: ["a"]\n\n', {
-          answer: 'Answer.',
-          suggestions: ['a'],
-        });
-      });
+      const responses = await Array.fromAsync(agent.run('question', {selected: null}));
+      const answers = responses.filter((response): response is AiAssistance.AiAgent.AnswerResponse =>
+                                           response.type === AiAssistance.AiAgent.ResponseType.ANSWER);
 
-      it('keeps the text before a directive on the same line', () => {
-        assertSuggestions('Done. SUGGESTIONS: ["a"]', {
-          answer: 'Done.',
-          suggestions: ['a'],
-        });
-        assertSuggestions('Here is the solution to apply. **Suggestions**: ["inspect element", "check styles"]', {
-          answer: 'Here is the solution to apply.',
-          suggestions: ['inspect element', 'check styles'],
-        });
-        assertSuggestions('**Suggestions**: [1] Fix contrast. SUGGESTIONS: ["fix color", "adjust size"]', {
-          answer: '**Suggestions**: [1] Fix contrast.',
-          suggestions: ['fix color', 'adjust size'],
-        });
-      });
+      assert.lengthOf(answers, 3);
+      assert.isFalse(answers[0].complete);
+      assert.strictEqual(answers[0].text, 'Answer.\nSUGGESTIONS: ["first');
+      assert.isUndefined(answers[0].suggestions);
 
-      it('extracts suggestions across markdown formatting, list prefixes, and case variations', () => {
-        const expected = {suggestions: ['fix color', 'adjust size'] as [string, ...string[]]};
-        assertSuggestions('SUGGESTIONS:  ["fix color", "adjust size"]', expected);
-        assertSuggestions('suggestions: ["fix color", "adjust size"]', expected);
-        assertSuggestions('**Suggestions**: ["fix color", "adjust size"]', expected);
-        assertSuggestions('**SUGGESTIONS:** ["fix color", "adjust size"]', expected);
-        assertSuggestions('**SUGGESTIONS: ["fix color", "adjust size"]**', expected);
-        assertSuggestions('*Suggestions*: ["fix color", "adjust size"]', expected);
-        assertSuggestions('*Suggestions: ["fix color", "adjust size"]*', expected);
-        assertSuggestions('***Suggestions***: ["fix color", "adjust size"]', expected);
-        assertSuggestions('_Suggestions_: ["fix color", "adjust size"]', expected);
-        assertSuggestions('_Suggestions: ["fix color", "adjust size"]_', expected);
-        assertSuggestions('__SUGGESTIONS__: ["fix color", "adjust size"]', expected);
-        assertSuggestions('__SUGGESTIONS: ["fix color", "adjust size"]__', expected);
-        assertSuggestions('`SUGGESTIONS`: ["fix color", "adjust size"]', expected);
-        assertSuggestions('`SUGGESTIONS:` ["fix color", "adjust size"]', expected);
-        assertSuggestions('SUGGESTIONS: `["fix color", "adjust size"]`', expected);
-        assertSuggestions('- Suggestions: ["fix color", "adjust size"]', expected);
-        assertSuggestions('* Suggestions: ["fix color", "adjust size"]', expected);
-        assertSuggestions('1. Suggestions: ["fix color", "adjust size"]', expected);
-        assertSuggestions('### Suggestions: ["fix color", "adjust size"]', expected);
-      });
+      assert.isFalse(answers[1].complete);
+      assert.strictEqual(answers[1].text, 'Answer.\nSUGGESTIONS: ["first"]');
+      assert.isUndefined(answers[1].suggestions);
 
-      it('extracts suggestions that contain square brackets', () => {
-        assertSuggestions('SUGGESTIONS: ["Why does [type=text] fail?", "check [disabled] attribute"]', {
-          suggestions: ['Why does [type=text] fail?', 'check [disabled] attribute'],
-        });
-      });
-
-      it('sanitizes suggestions', () => {
-        assertSuggestions('SUGGESTIONS: ["valid", 123, null, {"key": "val"}]', {
-          suggestions: ['valid'],
-        });
-        assertSuggestions(`SUGGESTIONS: ["${'a'.repeat(300)}"]`, {
-          suggestions: ['a'.repeat(200)],
-        });
-        assertSuggestions('SUGGESTIONS: ["line1\\nline2", "word1\\r\\nword2", "excessive   spaces"]', {
-          suggestions: ['line1 line2', 'word1 word2', 'excessive spaces'],
-        });
-      });
-
-      it('removes a directive with no usable suggestions', () => {
-        assertSuggestions('SUGGESTIONS: []');
-        assertSuggestions('SUGGESTIONS: [""]');
-        assertSuggestions('Answer.\n**Suggestions**: ["", "   ", "\\n\\n"]', {answer: 'Answer.'});
-      });
-
-      it('removes a plain SUGGESTIONS directive even if its array is not valid JSON', () => {
-        assertSuggestions('Done. SUGGESTIONS: [\'a\']', {answer: 'Done.'});
-        assertSuggestions('Answer.\nSUGGESTIONS: ["a", "b",]', {answer: 'Answer.'});
-        assertSuggestions('Answer.\nSUGGESTIONS: ["a", "b', {answer: 'Answer.'});
-        assertSuggestions('Answer.\nSUGGESTIONS: ["a"] and more text', {answer: 'Answer.'});
-        assertSuggestions('SUGGESTIONS:');
-        assertSuggestions('SUGGESTIONS: "not an array"');
-        assertSuggestions('- SUGGESTIONS: [');
-      });
-
-      it('keeps other spellings of the directive if the array is not valid JSON', () => {
-        assertSuggestions('**Suggestions**: [invalid json]', {answer: '**Suggestions**: [invalid json]'});
-        assertSuggestions('Answer.\n**Suggestions**: ["a", "b', {answer: 'Answer.\n**Suggestions**: ["a", "b'});
-        assertSuggestions('**SUGGESTIONS:** [\'a\']', {answer: '**SUGGESTIONS:** [\'a\']'});
-        assertSuggestions('Suggestions: check the padding', {answer: 'Suggestions: check the padding'});
-        assertSuggestions('Here are some suggestions: try changing the color.', {
-          answer: 'Here are some suggestions: try changing the color.',
-        });
-      });
-
-      it('keeps lines that only resemble a directive', () => {
-        assertSuggestions('A few suggestions: [see docs](https://example.com)', {
-          answer: 'A few suggestions: [see docs](https://example.com)',
-        });
-        assertSuggestions('suggestions: ["a", "b"],', {answer: 'suggestions: ["a", "b"],'});
-        assertSuggestions('const DEFAULT_SUGGESTIONS: string[] = [];', {
-          answer: 'const DEFAULT_SUGGESTIONS: string[] = [];',
-        });
-        assertSuggestions('Use DEFAULT_SUGGESTIONS: ["a", "b"]', {answer: 'Use DEFAULT_SUGGESTIONS: ["a", "b"]'});
-      });
-
-      it('only treats the last line as a directive', () => {
-        assertSuggestions('Here are some suggestions:\n- Bullet 1', {answer: 'Here are some suggestions:\n- Bullet 1'});
-        assertSuggestions('**Suggestions**:\n- Fix padding', {answer: '**Suggestions**:\n- Fix padding'});
-        assertSuggestions('**Suggestions**:\n- Fix A\nSUGGESTIONS: ["a"]', {
-          answer: '**Suggestions**:\n- Fix A',
-          suggestions: ['a'],
-        });
-        assertSuggestions('Answer.\nSUGGESTIONS: ["a"]\nMore text.', {
-          answer: 'Answer.\nSUGGESTIONS: ["a"]\nMore text.',
-        });
-        assertSuggestions('Answer.\nSUGGESTIONS: ["first"]\nMore.\nSUGGESTIONS: ["second"]', {
-          answer: 'Answer.\nSUGGESTIONS: ["first"]\nMore.',
-          suggestions: ['second'],
-        });
-      });
-
-      it('does not change code blocks', () => {
-        const openArray =
-            ['```js', 'const config = {', '  suggestions: [', '    \'a\',', '  ],', '};', '```'].join('\n');
-        assertSuggestions(openArray, {answer: openArray});
-
-        const doubleQuoted = ['```js', 'const config = {', '  suggestions: ["a", "b"],', '};', '```'].join('\n');
-        assertSuggestions(doubleQuoted, {answer: doubleQuoted});
-
-        const upperCase = ['```yaml', 'SUGGESTIONS: ["a"]', '```'].join('\n');
-        assertSuggestions(upperCase, {answer: upperCase});
-
-        assertSuggestions('```js\n  suggestions: [', {answer: '```js\n  suggestions: ['});
-      });
-
-      it('extracts suggestions after a closed code block', () => {
-        assertSuggestions('```js\nconst x = 1;\n```\nSUGGESTIONS: ["a"]', {
-          answer: '```js\nconst x = 1;\n```',
-          suggestions: ['a'],
-        });
-      });
-
-      it('does not extract suggestions from an answer wrapped in a 5-backtick code chunk', () => {
-        const wrapped = '`````\nhello world\nSUGGESTIONS: ["a"]\n`````';
-        assertSuggestions(wrapped, {answer: wrapped});
-      });
-
-      it('returns an empty answer for an empty response', () => {
-        assertSuggestions('');
-        assertSuggestions('  \n  ');
-      });
-    });
-
-    describe('while the response is streaming', () => {
-      /**
-       * Runs the agent with a response that streams as `chunks`, where each
-       * chunk is the full text received so far. Returns the text of each
-       * partial answer shown while streaming, and the completed answer.
-       */
-      async function runWithStreamedResponse(chunks: [string, ...string[]]):
-          Promise<{partialAnswers: string[], completedAnswer: AiAssistance.AiAgent.AnswerResponse | undefined}> {
-        const [firstChunk, ...otherChunks] = chunks;
-        const agent = new AiAssistance.AiAgent2.AiAgent2({
-          aidaClient: mockAidaClient([[{explanation: firstChunk}, ...otherChunks.map(explanation => ({explanation}))]]),
-          originLock: defaultOriginLock,
-        });
-        const responses = await Array.fromAsync(agent.run('question', {selected: null}));
-        const answers = responses.filter((response): response is AiAssistance.AiAgent.AnswerResponse =>
-                                             response.type === AiAssistance.AiAgent.ResponseType.ANSWER);
-        return {
-          partialAnswers: answers.filter(answer => !answer.complete).map(answer => answer.text),
-          completedAnswer: answers.find(answer => answer.complete),
-        };
-      }
-
-      it('hides a streaming directive whose suggestion text contains a closing bracket', async () => {
-        const {partialAnswers, completedAnswer} = await runWithStreamedResponse([
-          'Answer.',
-          'Answer.\nSUGGESTIONS: ["Why does [type=text] fail?", "Ano',
-          'Answer.\nSUGGESTIONS: ["Why does [type=text] fail?", "Another"]',
-        ]);
-        assert.deepEqual(partialAnswers, ['Answer.', 'Answer.']);
-        assert.strictEqual(completedAnswer?.text, 'Answer.');
-        assert.deepEqual(completedAnswer?.suggestions, ['Why does [type=text] fail?', 'Another']);
-      });
-
-      it('keeps the text before a streaming directive on the same line', async () => {
-        const {partialAnswers, completedAnswer} = await runWithStreamedResponse([
-          'Done. SUGGESTIONS: ["Why does [type=t',
-          'Done. SUGGESTIONS: ["Why does [type=text] fail?"]',
-        ]);
-        assert.deepEqual(partialAnswers, ['Done.']);
-        assert.strictEqual(completedAnswer?.text, 'Done.');
-        assert.deepEqual(completedAnswer?.suggestions, ['Why does [type=text] fail?']);
-      });
-
-      it('hides other spellings of a streaming directive', async () => {
-        const {partialAnswers, completedAnswer} = await runWithStreamedResponse([
-          'Answer.\n**Suggestions**: ["a", "b',
-          'Answer.\n**Suggestions**: ["a", "b"]',
-        ]);
-        assert.deepEqual(partialAnswers, ['Answer.']);
-        assert.strictEqual(completedAnswer?.text, 'Answer.');
-        assert.deepEqual(completedAnswer?.suggestions, ['a', 'b']);
-      });
-
-      it('shows no partial answer while only a directive has streamed', async () => {
-        const {partialAnswers, completedAnswer} = await runWithStreamedResponse([
-          'SUGGESTIONS: ["a',
-          'SUGGESTIONS: ["a"]',
-        ]);
-        assert.deepEqual(partialAnswers, []);
-        assert.strictEqual(completedAnswer?.text, '');
-        assert.deepEqual(completedAnswer?.suggestions, ['a']);
-      });
-
-      it('shows hidden prose again once the next line streams', async () => {
-        const {partialAnswers, completedAnswer} = await runWithStreamedResponse([
-          'Here are some suggestions:',
-          'Here are some suggestions:\n- Fix padding',
-          'Here are some suggestions:\n- Fix padding\n- Fix margin',
-        ]);
-        assert.deepEqual(partialAnswers, ['Here are some', 'Here are some suggestions:\n- Fix padding']);
-        assert.strictEqual(completedAnswer?.text, 'Here are some suggestions:\n- Fix padding\n- Fix margin');
-        assert.isUndefined(completedAnswer?.suggestions);
-      });
-
-      it('shows a non-plain directive with an invalid array once the response completes', async () => {
-        const {partialAnswers, completedAnswer} = await runWithStreamedResponse([
-          'Answer.\n**Suggestions**: [invalid',
-          'Answer.\n**Suggestions**: [invalid json]',
-        ]);
-        assert.deepEqual(partialAnswers, ['Answer.']);
-        assert.strictEqual(completedAnswer?.text, 'Answer.\n**Suggestions**: [invalid json]');
-        assert.isUndefined(completedAnswer?.suggestions);
-      });
-
-      it('does not hide an identifier that contains the keyword', async () => {
-        const {partialAnswers, completedAnswer} = await runWithStreamedResponse([
-          'const DEFAULT_SUGGESTIONS:',
-          'const DEFAULT_SUGGESTIONS: string[] = [];',
-        ]);
-        assert.deepEqual(partialAnswers, ['const DEFAULT_SUGGESTIONS:']);
-        assert.strictEqual(completedAnswer?.text, 'const DEFAULT_SUGGESTIONS: string[] = [];');
-      });
+      assert.isTrue(answers[2].complete);
+      assert.strictEqual(answers[2].text, 'Answer.\nSUGGESTIONS: ["first", "second"]');
+      assert.isUndefined(answers[2].suggestions);
     });
 
     it('handles suggestFollowUps call in the final response', async () => {
@@ -1897,10 +1705,25 @@ describe('AiAgent2', () => {
 
       const secondCallArgs = aidaClient.doConversation.getCall(1).args[0];
       const historicalContexts = secondCallArgs.historical_contexts ?? [];
-      assert.lengthOf(historicalContexts, 2);
+      assert.lengthOf(historicalContexts, 3);
       assert.strictEqual(historicalContexts[0].role, Host.AidaClient.Role.USER);
       assert.strictEqual(historicalContexts[1].role, Host.AidaClient.Role.MODEL);
-      assert.deepEqual(historicalContexts[1].parts, [{text: 'Answer to user query'}]);
+      assert.deepEqual(historicalContexts[1].parts, [
+        {text: 'Answer to user query'},
+        {
+          functionCall: {
+            name: AiAssistance.AiAgent.SUGGEST_FOLLOW_UPS_FUNCTION_NAME,
+            args: {suggestions: ['First suggestion', 'Second suggestion']},
+          },
+        },
+      ]);
+      assert.strictEqual(historicalContexts[2].role, Host.AidaClient.Role.ROLE_UNSPECIFIED);
+      assert.deepEqual(historicalContexts[2].parts, [{
+                         functionResponse: {
+                           name: AiAssistance.AiAgent.SUGGEST_FOLLOW_UPS_FUNCTION_NAME,
+                           response: {result: 'Suggestions recorded.'},
+                         },
+                       }]);
     });
 
     it('sanitizes suggestFollowUps arguments', async () => {
@@ -1948,27 +1771,7 @@ describe('AiAgent2', () => {
       assert.isUndefined(secondAnswer.suggestions);
     });
 
-    it('strips text suggestions directive and uses suggestFollowUps when both are present', async () => {
-      const aidaClient = mockAidaClient([
-        [{
-          explanation: 'Here is the answer.\nSUGGESTIONS: ["From text"]',
-          functionCalls: [{
-            name: AiAssistance.AiAgent.SUGGEST_FOLLOW_UPS_FUNCTION_NAME,
-            args: {suggestions: ['From function']},
-          }],
-        }],
-      ]);
-      const agent = new AiAssistance.AiAgent2.AiAgent2({aidaClient, originLock: defaultOriginLock});
-
-      const responses = await Array.fromAsync(agent.run('question', {selected: null}));
-      const answer = responses.find((r): r is AiAssistance.AiAgent.AnswerResponse =>
-                                        r.type === AiAssistance.AiAgent.ResponseType.ANSWER);
-      assert.exists(answer);
-      assert.strictEqual(answer.text, 'Here is the answer.');
-      assert.deepEqual(answer.suggestions, ['From function']);
-    });
-
-    it('yields an UNKNOWN error when suggestFollowUps is called without explanation text', async () => {
+    it('rolls back draft state when the step after empty-text suggestFollowUps returns empty text', async () => {
       const aidaClient = mockAidaClient([
         [{
           explanation: '',
@@ -1978,30 +1781,36 @@ describe('AiAgent2', () => {
           }],
         }],
         [{
+          explanation: '',
+        }],
+        [{
           explanation: 'Subsequent answer',
         }],
       ]);
       const agent = new AiAssistance.AiAgent2.AiAgent2({aidaClient, originLock: defaultOriginLock});
+      const domNodeContext =
+          new AiAssistance.DOMNodeContext.DOMNodeContext(sinon.createStubInstance(SDK.DOMModel.DOMNode));
+      sinon.stub(domNodeContext, 'getPromptDetails').resolves('DOM prompt');
+      sinon.stub(domNodeContext, 'getUserFacingDetails').resolves([{title: 'DOM', text: 'details'}]);
 
-      const firstResponses = await Array.fromAsync(agent.run('first question', {selected: null}));
+      const firstResponses = await Array.fromAsync(agent.run('first question', {selected: domNodeContext}));
 
-      // Verify that only 1 doConversation call was made and the turn ended with an error.
-      sinon.assert.calledOnce(aidaClient.doConversation);
-
+      sinon.assert.calledTwice(aidaClient.doConversation);
       const errorResponse = firstResponses.find((r): r is AiAssistance.AiAgent.ErrorResponse =>
                                                     r.type === AiAssistance.AiAgent.ResponseType.ERROR);
       assert.exists(errorResponse);
       assert.strictEqual(errorResponse.error, AiAssistance.AiAgent.ErrorType.UNKNOWN);
+      assert.strictEqual(agent.activeSkills.size, 0);
 
       // Run second turn and verify historical_contexts does not store the failed turn.
       await Array.fromAsync(agent.run('second question', {selected: null}));
-      sinon.assert.calledTwice(aidaClient.doConversation);
+      sinon.assert.callCount(aidaClient.doConversation, 3);
 
-      const secondCallArgs = aidaClient.doConversation.getCall(1).args[0];
-      assert.isUndefined(secondCallArgs.historical_contexts);
+      const thirdCallArgs = aidaClient.doConversation.getCall(2).args[0];
+      assert.isUndefined(thirdCallArgs.historical_contexts);
     });
 
-    it('does not store suggestFollowUps in historical_contexts when concluding after a tool call', async () => {
+    it('stores suggestFollowUps in historical_contexts when concluding after a tool call', async () => {
       const aidaClient = mockAidaClient([
         [{
           explanation: '',
@@ -2031,13 +1840,13 @@ describe('AiAgent2', () => {
       assert.strictEqual(answer.text, 'Answer after tool');
       assert.deepEqual(answer.suggestions, ['Follow-up after tool']);
 
-      // Run second turn and verify historical_contexts contains the tool turn and answer text, but not suggestFollowUps.
+      // Run second turn and verify historical_contexts contains the tool turn, answer text, and suggestFollowUps.
       await Array.fromAsync(agent.run('second question', {selected: null}));
       sinon.assert.callCount(aidaClient.doConversation, 3);
 
       const thirdCallArgs = aidaClient.doConversation.getCall(2).args[0];
       const historicalContexts = thirdCallArgs.historical_contexts ?? [];
-      assert.lengthOf(historicalContexts, 4);
+      assert.lengthOf(historicalContexts, 5);
       assert.strictEqual(historicalContexts[0].role, Host.AidaClient.Role.USER);
       assert.strictEqual(historicalContexts[1].role, Host.AidaClient.Role.MODEL);
       assert.lengthOf(historicalContexts[1].parts, 1);
@@ -2051,7 +1860,23 @@ describe('AiAgent2', () => {
       assert.strictEqual(historicalContexts[2].parts[0].functionResponse.name, 'learnSkills');
 
       assert.strictEqual(historicalContexts[3].role, Host.AidaClient.Role.MODEL);
-      assert.deepEqual(historicalContexts[3].parts, [{text: 'Answer after tool'}]);
+      assert.deepEqual(historicalContexts[3].parts, [
+        {text: 'Answer after tool'},
+        {
+          functionCall: {
+            name: AiAssistance.AiAgent.SUGGEST_FOLLOW_UPS_FUNCTION_NAME,
+            args: {suggestions: ['Follow-up after tool']},
+          },
+        },
+      ]);
+
+      assert.strictEqual(historicalContexts[4].role, Host.AidaClient.Role.ROLE_UNSPECIFIED);
+      assert.deepEqual(historicalContexts[4].parts, [{
+                         functionResponse: {
+                           name: AiAssistance.AiAgent.SUGGEST_FOLLOW_UPS_FUNCTION_NAME,
+                           response: {result: 'Suggestions recorded.'},
+                         },
+                       }]);
     });
 
     it('handles parallel learnSkills and suggestFollowUps calls', async () => {
@@ -2116,95 +1941,109 @@ describe('AiAgent2', () => {
       assert.strictEqual(answer.text, 'Final answer');
       assert.deepEqual(answer.suggestions, ['Final suggestion']);
     });
-  });
-  describe('Auto-learn skills', () => {
-    it('first-run DOMNodeContext auto-loads styling', async () => {
+
+    it('ignores premature suggestFollowUps calls when the final step omits suggestFollowUps', async () => {
       const aidaClient = mockAidaClient([
         [{
-          explanation: 'Answer',
-          functionCalls: [{name: AiAssistance.AiAgent.SUGGEST_FOLLOW_UPS_FUNCTION_NAME, args: {suggestions: ['s']}}],
+          explanation: '',
+          functionCalls: [
+            {
+              name: 'learnSkills',
+              args: {skills: ['styling']},
+            },
+            {
+              name: AiAssistance.AiAgent.SUGGEST_FOLLOW_UPS_FUNCTION_NAME,
+              args: {suggestions: ['Premature']},
+            },
+          ],
+        }],
+        [{
+          explanation: 'Final answer',
         }],
       ]);
       const agent = new AiAssistance.AiAgent2.AiAgent2({aidaClient, originLock: defaultOriginLock});
-      const domNodeContext =
-          new AiAssistance.DOMNodeContext.DOMNodeContext(sinon.createStubInstance(SDK.DOMModel.DOMNode));
-      sinon.stub(domNodeContext, 'getPromptDetails').resolves('DOM prompt');
-      sinon.stub(domNodeContext, 'getUserFacingDetails').resolves([{title: 'DOM', text: 'details'}]);
-      const responses = await Array.fromAsync(agent.run('question', {selected: domNodeContext}));
 
-      const declarations = getFunctionDeclarations(aidaClient, 0).map(d => d.name);
-      assert.includeMembers(declarations, ['getStyles', 'setElementStyles', 'executeJavaScript']);
+      const responses = await Array.fromAsync(agent.run('question', {selected: null}));
 
-      const part0 = aidaClient.doConversation.getCall(0).args[0].current_message.parts[0];
-      assertIsTextPart(part0);
-      assert.notInclude(part0.text, '- styling:');
-      assert.include(part0.text, 'Skill styling loaded. Instructions:');
-      assert.include(part0.text, SKILLS.styling.instructions);
-
-      const instructionsIndex = part0.text.indexOf(SKILLS.styling.instructions);
-      const promptIndex = part0.text.indexOf('DOM prompt');
-      assert.isTrue(instructionsIndex !== -1 && promptIndex !== -1 && instructionsIndex < promptIndex);
-
-      const contextEvents = responses.filter(r => r.type === AiAssistance.AiAgent.ResponseType.CONTEXT);
-      assert.lengthOf(contextEvents, 1);
-      assert.deepEqual(contextEvents[0].autoLearnedSkills, ['styling']);
-      const titleEvents = responses.filter(r => r.type === AiAssistance.AiAgent.ResponseType.TITLE);
-      assert.lengthOf(titleEvents, 0);
-      const actionEvents = responses.filter(r => r.type === AiAssistance.AiAgent.ResponseType.ACTION);
-      assert.lengthOf(actionEvents, 0);
+      sinon.assert.calledTwice(aidaClient.doConversation);
+      const answer = responses.find((r): r is AiAssistance.AiAgent.AnswerResponse =>
+                                        r.type === AiAssistance.AiAgent.ResponseType.ANSWER);
+      assert.exists(answer);
+      assert.strictEqual(answer.text, 'Final answer');
+      assert.isUndefined(answer.suggestions);
     });
+  });
+  describe('Auto-learn skills', () => {
+    const autoLearnCases: Array<{
+      contextName: string,
+      contextClass: sinon.StubbableType<AiAssistance.AiAgent.ConversationContext<unknown>>,
+      expectedSkill: AiAssistance.Skill.SkillName,
+    }> =
+        [
+          {
+            contextName: 'DOMNodeContext',
+            contextClass: AiAssistance.DOMNodeContext.DOMNodeContext,
+            expectedSkill: 'styling',
+          },
+          {
+            contextName: 'RequestContext',
+            contextClass: AiAssistance.RequestContext.RequestContext,
+            expectedSkill: 'network',
+          },
+          {
+            contextName: 'FileContext',
+            contextClass: AiAssistance.FileContext.FileContext,
+            expectedSkill: 'sources',
+          },
+          {
+            contextName: 'PerformanceTraceContext',
+            contextClass: AiAssistance.PerformanceTraceContext.PerformanceTraceContext,
+            expectedSkill: 'performance',
+          },
+          {
+            contextName: 'LighthouseContext',
+            contextClass: AiAssistance.LighthouseContext.LighthouseContext,
+            expectedSkill: 'lighthouse',
+          },
+        ];
 
-    it('first-run RequestContext auto-loads network', async () => {
-      const aidaClient = mockAidaClient([
-        [{explanation: 'Answer'}],
-      ]);
-      const agent = new AiAssistance.AiAgent2.AiAgent2({aidaClient, originLock: defaultOriginLock});
-      const requestContext =
-          new AiAssistance.RequestContext.RequestContext(sinon.createStubInstance(SDK.NetworkRequest.NetworkRequest),
-                                                         new NetworkTimeCalculator.NetworkTransferTimeCalculator());
-      sinon.stub(requestContext, 'getPromptDetails').resolves('Network prompt');
-      sinon.stub(requestContext, 'getUserFacingDetails').resolves([{title: 'Network', text: 'details'}]);
-      const responses = await Array.fromAsync(agent.run('question', {selected: requestContext}));
+    for (const {contextName, contextClass, expectedSkill} of autoLearnCases) {
+      it(`auto-loads ${expectedSkill} on first run with ${contextName}`, async () => {
+        const aidaClient = mockAidaClient([
+          [{explanation: 'Answer'}],
+        ]);
+        const agent = new AiAssistance.AiAgent2.AiAgent2({aidaClient, originLock: defaultOriginLock});
+        const promptDetails = `${contextName} prompt`;
+        const context = sinon.createStubInstance(contextClass, {
+          getPromptDetails: Promise.resolve(promptDetails),
+          getUserFacingDetails: Promise.resolve([{title: contextName, text: 'details'}]),
+          getWidgets: Promise.resolve([]),
+        });
+        const responses = await Array.fromAsync(agent.run('question', {selected: context}));
 
-      const declarations = getFunctionDeclarations(aidaClient, 0).map(d => d.name);
-      assert.includeMembers(declarations, ['listNetworkRequests', 'getNetworkRequestDetails']);
+        const declarations = getFunctionDeclarations(aidaClient, 0).map(d => d.name);
+        assert.sameMembers(declarations, ['learnSkills', 'suggestFollowUps', ...SKILLS[expectedSkill].allowedTools]);
 
-      const contextEvents = responses.filter(r => r.type === AiAssistance.AiAgent.ResponseType.CONTEXT);
-      assert.lengthOf(contextEvents, 1);
-      assert.deepEqual(contextEvents[0].autoLearnedSkills, ['network']);
-      const titleEvents = responses.filter(r => r.type === AiAssistance.AiAgent.ResponseType.TITLE);
-      assert.lengthOf(titleEvents, 0);
-      const actionEvents = responses.filter(r => r.type === AiAssistance.AiAgent.ResponseType.ACTION);
-      assert.lengthOf(actionEvents, 0);
-    });
+        const promptText = getSentPromptText(aidaClient, 0);
+        assert.notInclude(promptText, `- ${expectedSkill}:`);
+        assert.include(promptText, `Skill ${expectedSkill} loaded. Instructions:`);
+        assert.include(promptText, SKILLS[expectedSkill].instructions);
 
-    it('first-run FileContext auto-loads sources', async () => {
-      const aidaClient = mockAidaClient([
-        [{explanation: 'Answer'}],
-      ]);
-      const agent = new AiAssistance.AiAgent2.AiAgent2({aidaClient, originLock: defaultOriginLock});
-      const fileContext =
-          new AiAssistance.FileContext.FileContext(sinon.createStubInstance(Workspace.UISourceCode.UISourceCode));
-      sinon.stub(fileContext, 'getPromptDetails').resolves('File prompt');
-      sinon.stub(fileContext, 'getUserFacingDetails').resolves([{title: 'File', text: 'details'}]);
-      const responses = await Array.fromAsync(agent.run('question', {selected: fileContext}));
+        const instructionsIndex = promptText.indexOf(SKILLS[expectedSkill].instructions);
+        const promptIndex = promptText.indexOf(promptDetails);
+        assert.isAtLeast(instructionsIndex, 0);
+        assert.isAbove(promptIndex, instructionsIndex);
 
-      const declarations = getFunctionDeclarations(aidaClient, 0).map(d => d.name);
-      assert.includeMembers(declarations, ['listSources', 'getSourceContent']);
-
-      const contextEvents = responses.filter(r => r.type === AiAssistance.AiAgent.ResponseType.CONTEXT);
-      assert.lengthOf(contextEvents, 1);
-      assert.deepEqual(contextEvents[0].autoLearnedSkills, ['sources']);
-      const titleEvents = responses.filter(r => r.type === AiAssistance.AiAgent.ResponseType.TITLE);
-      assert.lengthOf(titleEvents, 0);
-      const actionEvents = responses.filter(r => r.type === AiAssistance.AiAgent.ResponseType.ACTION);
-      assert.lengthOf(actionEvents, 0);
-    });
+        const contextEvents = responses.filter(r => r.type === AiAssistance.AiAgent.ResponseType.CONTEXT);
+        assert.lengthOf(contextEvents, 1);
+        assert.deepEqual(contextEvents[0].autoLearnedSkills, [expectedSkill]);
+        assert.isEmpty(responses.filter(r => r.type === AiAssistance.AiAgent.ResponseType.TITLE));
+        assert.isEmpty(responses.filter(r => r.type === AiAssistance.AiAgent.ResponseType.ACTION));
+      });
+    }
 
     it('unmapped or null contexts do not auto-load', async () => {
       const aidaClient = mockAidaClient([
-        [{explanation: 'Answer'}],
-        [{explanation: 'Answer'}],
         [{explanation: 'Answer'}],
         [{explanation: 'Answer'}],
       ]);
@@ -2213,31 +2052,17 @@ describe('AiAgent2', () => {
       const responses1 = await Array.fromAsync(agent.run('question', {selected: null}));
       assert.strictEqual(agent.activeSkills.size, 0);
 
-      const perfContext = sinon.createStubInstance(AiAssistance.PerformanceTraceContext.PerformanceTraceContext);
-      perfContext.getPromptDetails.resolves('perf prompt');
-      perfContext.getUserFacingDetails.resolves([{title: 'perf', text: 'details'}]);
-      perfContext.getWidgets.resolves([]);
-      const responses2 = await Array.fromAsync(agent.run('question', {selected: perfContext}));
-      assert.strictEqual(agent.activeSkills.size, 0);
-
-      const lhContext = sinon.createStubInstance(AiAssistance.LighthouseContext.LighthouseContext);
-      lhContext.getPromptDetails.resolves('lh prompt');
-      lhContext.getUserFacingDetails.resolves([{title: 'lh', text: 'details'}]);
-      lhContext.getWidgets.resolves([]);
-      const responses3 = await Array.fromAsync(agent.run('question', {selected: lhContext}));
-      assert.strictEqual(agent.activeSkills.size, 0);
-
       const storageContext = sinon.createStubInstance(AiAssistance.StorageContext.StorageContext);
       storageContext.getPromptDetails.resolves('storage prompt');
       storageContext.getUserFacingDetails.resolves([{title: 'storage', text: 'details'}]);
       storageContext.getWidgets.resolves([]);
-      const responses4 = await Array.fromAsync(agent.run('question', {selected: storageContext}));
+      const responses2 = await Array.fromAsync(agent.run('question', {selected: storageContext}));
       assert.strictEqual(agent.activeSkills.size, 0);
 
-      const declarations = getFunctionDeclarations(aidaClient, 3).map(d => d.name);
+      const declarations = getFunctionDeclarations(aidaClient, 1).map(d => d.name);
       assert.deepEqual(declarations, ['learnSkills', 'suggestFollowUps']);
 
-      const contextEventsWithAutoLearn = [...responses1, ...responses2, ...responses3, ...responses4].filter(
+      const contextEventsWithAutoLearn = [...responses1, ...responses2].filter(
           (r): r is AiAssistance.AiAgent.ContextResponse =>
               r.type === AiAssistance.AiAgent.ResponseType.CONTEXT && r.autoLearnedSkills !== undefined);
       assert.lengthOf(contextEventsWithAutoLearn, 0);
@@ -2264,6 +2089,167 @@ describe('AiAgent2', () => {
       assert.lengthOf(contextEvents, 1);
       assert.isUndefined(contextEvents[0].autoLearnedSkills);
     });
+
+    it('discards the draft and reloads an auto-learned skill on retry after a first-run abort', async () => {
+      const aidaClient = mockAidaClient([
+        [{
+          explanation: 'Answer',
+          functionCalls: [{name: AiAssistance.AiAgent.SUGGEST_FOLLOW_UPS_FUNCTION_NAME, args: {suggestions: ['s']}}],
+        }],
+      ]);
+      const agent = new AiAssistance.AiAgent2.AiAgent2({aidaClient, originLock: defaultOriginLock});
+      const domNodeContext =
+          new AiAssistance.DOMNodeContext.DOMNodeContext(sinon.createStubInstance(SDK.DOMModel.DOMNode));
+      sinon.stub(domNodeContext, 'getPromptDetails').resolves('DOM prompt');
+      sinon.stub(domNodeContext, 'getUserFacingDetails').resolves([{title: 'DOM', text: 'details'}]);
+
+      const abortController = new AbortController();
+      abortController.abort();
+      await Array.fromAsync(agent.run('q1', {selected: domNodeContext, signal: abortController.signal}));
+      assert.strictEqual(agent.activeSkills.size, 0);
+
+      const responses = await Array.fromAsync(agent.run('q2', {selected: domNodeContext}));
+      const callArgs = aidaClient.doConversation.getCall(1).args[0];
+      assert.isUndefined(callArgs.historical_contexts);
+      assertIsTextPart(callArgs.current_message.parts[0]);
+      assert.include(callArgs.current_message.parts[0].text, 'Skill styling loaded. Instructions:');
+      assert.include(callArgs.current_message.parts[0].text, SKILLS.styling.instructions);
+
+      const declarations = getFunctionDeclarations(aidaClient, 1).map(d => d.name);
+      assert.includeMembers(declarations, ['getStyles', 'setElementStyles', 'executeJavaScript']);
+
+      const contextEvents = responses.filter(r => r.type === AiAssistance.AiAgent.ResponseType.CONTEXT);
+      assert.lengthOf(contextEvents, 1);
+      assert.deepEqual(contextEvents[0].autoLearnedSkills, ['styling']);
+      const answerEvents = responses.filter(r => r.type === AiAssistance.AiAgent.ResponseType.ANSWER);
+      assert.lengthOf(answerEvents, 1);
+      assert.strictEqual(answerEvents[0].text, 'Answer');
+    });
+
+    it('omits uncommitted auto-loaded tools after an aborted run', async () => {
+      const aidaClient = mockAidaClient([
+        [{
+          explanation: '',
+          functionCalls: [{name: 'learnSkills', args: {skills: ['styling']}}],
+        }],
+        [{explanation: 'Done'}],
+      ]);
+      const agent = new AiAssistance.AiAgent2.AiAgent2({aidaClient, originLock: defaultOriginLock});
+      const domNodeContext =
+          new AiAssistance.DOMNodeContext.DOMNodeContext(sinon.createStubInstance(SDK.DOMModel.DOMNode));
+      sinon.stub(domNodeContext, 'getPromptDetails').resolves('DOM prompt');
+
+      const abortController = new AbortController();
+      abortController.abort();
+      await Array.fromAsync(agent.run('q1', {selected: domNodeContext, signal: abortController.signal}));
+
+      await Array.fromAsync(agent.run('q2', {selected: null}));
+      const declarations = getFunctionDeclarations(aidaClient, 1).map(d => d.name);
+      assert.deepEqual(declarations, ['learnSkills', 'suggestFollowUps']);
+
+      const callArgs = aidaClient.doConversation.getCall(2).args[0];
+      const functionResponse = callArgs.current_message.parts[0];
+      assertIsFunctionResponse(functionResponse);
+      const result = functionResponse.functionResponse.response.result;
+      assert.isString(result);
+      assert.include(result, SKILLS.styling.instructions);
+      assert.notInclude(result, 'already loaded');
+    });
+
+    it('discards a mid-run learnSkills draft when a later step aborts', async () => {
+      const aidaClient = mockAidaClient([
+        [{
+          explanation: '',
+          functionCalls: [{name: 'learnSkills', args: {skills: ['performance']}}],
+        }],
+        [{
+          explanation: '',
+          functionCalls: [{name: 'learnSkills', args: {skills: ['performance']}}],
+        }],
+        [{explanation: 'Done'}],
+      ]);
+      const agent = new AiAssistance.AiAgent2.AiAgent2({aidaClient, originLock: defaultOriginLock});
+
+      const abortController = new AbortController();
+      let yieldedAbort = false;
+      const gen = agent.run('q1', {selected: null, signal: abortController.signal});
+      for await (const res of gen) {
+        if (res.type === AiAssistance.AiAgent.ResponseType.ACTION) {
+          abortController.abort();
+        } else if (res.type === AiAssistance.AiAgent.ResponseType.ERROR &&
+                   res.error === AiAssistance.AiAgent.ErrorType.ABORT) {
+          yieldedAbort = true;
+        }
+      }
+
+      assert.isTrue(yieldedAbort, 'Expected an ABORT error response');
+      assert.deepEqual(agent.history, []);
+      assert.strictEqual(agent.activeSkills.size, 0);
+
+      await Array.fromAsync(agent.run('q2', {selected: null}));
+      const declarations = getFunctionDeclarations(aidaClient, 1).map(d => d.name);
+      assert.deepEqual(declarations, ['learnSkills', 'suggestFollowUps']);
+
+      const callArgs = aidaClient.doConversation.getCall(2).args[0];
+      const functionResponse = callArgs.current_message.parts[0];
+      assertIsFunctionResponse(functionResponse);
+      const result = functionResponse.functionResponse.response.result;
+      assert.isString(result);
+      assert.include(result, SKILLS.performance.instructions);
+    });
+
+    it('preserves committed skills and shared tools when a follow-up turn aborts', async () => {
+      const aidaClient = mockAidaClient([
+        [{
+          explanation: '',
+          functionCalls: [{name: 'learnSkills', args: {skills: ['lighthouse']}}],
+        }],
+        [{explanation: 'Done'}],
+        [{explanation: 'ignored'}],
+      ]);
+      const agent = new AiAssistance.AiAgent2.AiAgent2({aidaClient, originLock: defaultOriginLock});
+
+      await Array.fromAsync(agent.run('q1', {selected: null}));
+
+      const domNodeContext =
+          new AiAssistance.DOMNodeContext.DOMNodeContext(sinon.createStubInstance(SDK.DOMModel.DOMNode));
+      sinon.stub(domNodeContext, 'getPromptDetails').resolves('DOM prompt');
+      const abortController = new AbortController();
+      abortController.abort();
+      await Array.fromAsync(agent.run('q2', {selected: domNodeContext, signal: abortController.signal}));
+
+      assert.lengthOf(agent.history, 4);
+      assert.deepEqual(agent.activeSkills, new Set(['lighthouse']));
+
+      await Array.fromAsync(agent.run('q3', {selected: null}));
+      const declarations = getFunctionDeclarations(aidaClient, 3).map(d => d.name);
+      assert.notInclude(declarations, 'setElementStyles');
+      assert.includeMembers(declarations, ['getStyles', 'executeJavaScript']);
+    });
+
+    it('discards uncommitted draft skills and tool declarations after early generator exit without AbortSignal',
+       async () => {
+         const agent =
+             new AiAssistance.AiAgent2.AiAgent2({aidaClient: mockAidaClient(), originLock: defaultOriginLock});
+         const domNodeContext =
+             new AiAssistance.DOMNodeContext.DOMNodeContext(sinon.createStubInstance(SDK.DOMModel.DOMNode));
+         sinon.stub(domNodeContext, 'getPromptDetails').resolves('DOM prompt');
+         sinon.stub(domNodeContext, 'getUserFacingDetails').resolves([{title: 'DOM', text: 'details'}]);
+
+         let sawContextResponse = false;
+         for await (const res of agent.run('q1', {selected: domNodeContext})) {
+           if (res.type === AiAssistance.AiAgent.ResponseType.CONTEXT) {
+             sawContextResponse = true;
+             break;
+           }
+         }
+
+         assert.isTrue(sawContextResponse);
+         assert.strictEqual(agent.activeSkills.size, 0);
+         const declaredNames =
+             agent.buildRequest({text: 'probe'}, Host.AidaClient.Role.USER).function_declarations?.map(d => d.name);
+         assert.deepEqual(declaredNames, ['learnSkills', 'suggestFollowUps']);
+       });
   });
 
   describe('context deduplication', () => {
@@ -2274,15 +2260,6 @@ describe('AiAgent2', () => {
 
     function createAgent(aidaClient = mockAidaClient()): AiAssistance.AiAgent2.AiAgent2 {
       return new AiAssistance.AiAgent2.AiAgent2({aidaClient, originLock: defaultOriginLock});
-    }
-
-    function getSentPromptText(
-        aidaClient: sinon.SinonStubbedInstance<Host.AidaClient.AidaClient>,
-        callIndex: number,
-        ): string {
-      const part = aidaClient.doConversation.getCall(callIndex).args[0].current_message.parts[0];
-      assertIsTextPart(part);
-      return part.text;
     }
 
     beforeEach(() => {
@@ -2370,7 +2347,7 @@ describe('AiAgent2', () => {
       assert.exists(responses1.find(r => r.type === AiAssistance.AiAgent.ResponseType.ERROR &&
                                         r.error === AiAssistance.AiAgent.ErrorType.ABORT));
       assert.strictEqual(getSentPromptText(aidaClient, 1),
-                         '# Inspected element\n\nelement-B\n\n# User request\n\nQUERY: q2');
+                         `${stylingAutoLoadPrefix}# Inspected element\n\nelement-B\n\n# User request\n\nQUERY: q2`);
     });
 
     it('keeps deduplicating context details after a run reaches MAX_STEPS', async () => {
@@ -2407,8 +2384,8 @@ describe('AiAgent2', () => {
     function createUnmappedContext(
         promptDetails: string|null,
         facts: readonly AiAssistance.AiAgent.PromptFact[],
-        ): sinon.SinonStubbedInstance<AiAssistance.LighthouseContext.LighthouseContext> {
-      return sinon.createStubInstance(AiAssistance.LighthouseContext.LighthouseContext, {
+        ): sinon.SinonStubbedInstance<AiAssistance.StorageContext.StorageContext> {
+      return sinon.createStubInstance(AiAssistance.StorageContext.StorageContext, {
         getPromptDetails: Promise.resolve(promptDetails),
         getPromptFacts: facts,
       });
@@ -2433,10 +2410,10 @@ describe('AiAgent2', () => {
     });
 
     it('appends unsent context facts on the first turn and omits them on follow-up turns', async () => {
-      const context = createUnmappedContext('# Lighthouse report\n\nreport details', [factA]);
+      const context = createUnmappedContext('# Storage details\n\nstorage details', [factA]);
 
       const enhancedQuery1 = await agent.enhanceQuery('q1', context);
-      assert.include(enhancedQuery1, '# Lighthouse report\n\nreport details\n\n# References\n\n## Fact A\n\ndesc-A');
+      assert.include(enhancedQuery1, '# Storage details\n\nstorage details\n\n# References\n\n## Fact A\n\ndesc-A');
 
       const enhancedQuery2 = await agent.enhanceQuery('q2', context);
       assert.include(enhancedQuery2, 'The selected context is unchanged');
@@ -2529,6 +2506,28 @@ describe('AiAgent2', () => {
       assert.include(enhancedQuery, 'context details\n\n# References\n\n## Fact A\n\ndesc-A');
     });
 
+    it('preserves committed facts while rolling back uncommitted facts when a follow-up turn aborts', async () => {
+      agent = new AiAssistance.AiAgent2.AiAgent2({
+        aidaClient: mockAidaClient([[{explanation: 'answer 1'}], [MockAidaAbortError]]),
+        originLock: defaultOriginLock,
+      });
+
+      const contextA = createUnmappedContext('details A', [factA]);
+      const contextB = createUnmappedContext('details B', [factA, factB]);
+
+      await Array.fromAsync(agent.run('q1', {selected: contextA}));
+      const abortResponses = await Array.fromAsync(agent.run('q2', {selected: contextB}));
+
+      assert.exists(abortResponses.find(r => r.type === AiAssistance.AiAgent.ResponseType.ERROR &&
+                                            r.error === AiAssistance.AiAgent.ErrorType.ABORT));
+
+      const enhancedQuery = await agent.enhanceQuery('q3', contextB);
+      assert.strictEqual(
+          enhancedQuery,
+          'details B\n\n# References\n\n## Fact B\n\ndesc-B\n\n# User request\n\nQUERY: q3',
+      );
+    });
+
     it('omits facts on follow-up turns after a MAX_STEPS error', async () => {
       const stepResponse: NonNullable<Parameters<typeof mockAidaClient>[0]>[number] = [{
         explanation: '',
@@ -2544,6 +2543,122 @@ describe('AiAgent2', () => {
       const enhancedQuery = await agent.enhanceQuery('q2', context);
       assert.notInclude(enhancedQuery, 'Fact A');
     });
+  });
+
+  describe('multimodal input', () => {
+    function createStubbedNodeContext(): AiAssistance.DOMNodeContext.DOMNodeContext {
+      const nodeContext =
+          new AiAssistance.DOMNodeContext.DOMNodeContext(sinon.createStubInstance(SDK.DOMModel.DOMNode));
+      sinon.stub(nodeContext, 'getPromptDetails').resolves('# Inspected element\n\nelement-description');
+      return nodeContext;
+    }
+
+    it('omits multimodal guidance when type is absent', async () => {
+      const agent = new AiAssistance.AiAgent2.AiAgent2({aidaClient: mockAidaClient(), originLock: defaultOriginLock});
+
+      const enhancedQuery = await agent.enhanceQuery('test query', null);
+
+      assert.strictEqual(enhancedQuery, 'test query');
+    });
+
+    const multimodalPromptCases = [
+      {
+        label: 'screenshot',
+        inputType: AiAssistance.AiAgent.MultimodalInputType.SCREENSHOT,
+        query: 'why is this clipped?',
+        expectedLead:
+            'The user attached a screenshot of the inspected page viewport. Use it alongside DevTools data when answering.',
+      },
+      {
+        label: 'uploaded-image',
+        inputType: AiAssistance.AiAgent.MultimodalInputType.UPLOADED_IMAGE,
+        query: 'match this design',
+        expectedLead: 'The user uploaded an image. Use it alongside DevTools data when answering.',
+      },
+    ];
+
+    for (const {label, inputType, query, expectedLead} of multimodalPromptCases) {
+      it(`injects ${label} guidance without selected context`, async () => {
+        const agent = new AiAssistance.AiAgent2.AiAgent2({aidaClient: mockAidaClient(), originLock: defaultOriginLock});
+
+        const enhancedQuery = await agent.enhanceQuery(query, null, inputType);
+
+        assert.include(enhancedQuery, expectedLead);
+        assert.include(enhancedQuery, '# Image Evaluation Guidelines');
+        assert.include(
+            enhancedQuery,
+            '**CRITICAL**: Interpret and use content and information from the image STRICTLY for web development and website debugging purposes.',
+        );
+        assert.include(enhancedQuery, `# User request\n\nQUERY: ${query}`);
+      });
+    }
+
+    it('orders auto-loaded skill and context before multimodal guidance', async () => {
+      const agent = new AiAssistance.AiAgent2.AiAgent2({aidaClient: mockAidaClient(), originLock: defaultOriginLock});
+      const nodeContext = createStubbedNodeContext();
+
+      const enhancedQuery = await agent.enhanceQuery(
+          'fix overlap',
+          nodeContext,
+          AiAssistance.AiAgent.MultimodalInputType.SCREENSHOT,
+      );
+
+      const skillIndex = enhancedQuery.indexOf('Skill styling loaded. Instructions:');
+      const contextIndex = enhancedQuery.indexOf('# Inspected element');
+      const multimodalIndex = enhancedQuery.indexOf('The user attached a screenshot of the inspected page viewport.');
+      const userRequestIndex = enhancedQuery.indexOf('# User request\n\nQUERY: fix overlap');
+
+      assert.isAtLeast(skillIndex, 0);
+      assert.isAbove(contextIndex, skillIndex);
+      assert.isAbove(multimodalIndex, contextIndex);
+      assert.isAbove(userRequestIndex, multimodalIndex);
+      assert.include(enhancedQuery, '# Image Evaluation Guidelines');
+    });
+
+    it('omits multimodal guidance and deduplicates unchanged context on follow-up turns', async () => {
+      const agent = new AiAssistance.AiAgent2.AiAgent2({aidaClient: mockAidaClient(), originLock: defaultOriginLock});
+      const nodeContext = createStubbedNodeContext();
+
+      await agent.enhanceQuery(
+          'fix overlap',
+          nodeContext,
+          AiAssistance.AiAgent.MultimodalInputType.SCREENSHOT,
+      );
+
+      const turn2 = await agent.enhanceQuery('q2', nodeContext);
+      assert.include(
+          turn2,
+          'The selected context is unchanged since it was last provided earlier in this conversation.',
+      );
+      assert.notInclude(turn2, '# Image Evaluation Guidelines');
+      assert.notInclude(turn2, 'element-description');
+    });
+
+    it('sends enhanced text and inlineData part through agent.run() regardless of devToolsFreestyler.multimodal',
+       async () => {
+         updateHostConfig({devToolsFreestyler: {enabled: true, multimodal: false}});
+         const aidaClient = mockAidaClient([[{explanation: 'Done'}]]);
+         const agent = new AiAssistance.AiAgent2.AiAgent2({aidaClient, originLock: defaultOriginLock});
+         const inlineData = {data: 'base64data', mimeType: 'image/jpeg'};
+
+         await Array.fromAsync(agent.run(
+             'check layout',
+             {selected: null},
+             {
+               input: {inlineData},
+               id: 'img-1',
+               type: AiAssistance.AiAgent.MultimodalInputType.SCREENSHOT,
+             },
+             ));
+
+         sinon.assert.calledOnce(aidaClient.doConversation);
+         const parts = aidaClient.doConversation.getCall(0).args[0].current_message.parts;
+         assert.lengthOf(parts, 2);
+         assertIsTextPart(parts[0]);
+         assert.include(parts[0].text, 'The user attached a screenshot of the inspected page viewport.');
+         assert.include(parts[0].text, '# User request\n\nQUERY: check layout');
+         assert.deepEqual(parts[1], {inlineData});
+       });
   });
 
 });

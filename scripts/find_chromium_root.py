@@ -24,10 +24,6 @@ If there is no `.gclient` file at all (e.g. in a Chromium source tarball), we
 fall back to looking for `chrome/VERSION` in the ancestors of the DevTools
 directory. If that doesn't exist either, we are in a standalone checkout.
 
-Symbolic links are intentionally not resolved. This way a standalone checkout
-that is symlinked into a Chromium checkout is treated as part of Chromium when
-it is accessed via the symlink.
-
 Use `find_chromium_root()` from Python, or run this file as a script. The
 script prints the absolute path of the Chromium root, or nothing for a
 standalone checkout. This is how `devtools_paths.js` reuses this logic.
@@ -46,7 +42,6 @@ class GclientParseError(Exception):
 
 
 def _default_devtools_root():
-    # Don't resolve symlinks here, see module docstring.
     return os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
@@ -120,6 +115,27 @@ def _is_strictly_inside(directory, child):
         return False
 
 
+def _find_matching_ancestor(solution_dir, devtools_root):
+    """If `devtools_root` is strictly inside `solution_dir`, returns the
+    corresponding ancestor path of `devtools_root`, or None.
+
+    If `solution_dir` is a symlink (e.g. `src -> ./chromium` in Cog
+    workspaces), resolves symlinks so a `devtools_root` addressed via the real
+    directory still matches and returns an ancestor of `devtools_root`.
+    """
+    if _is_strictly_inside(solution_dir, devtools_root):
+        return solution_dir
+    real_solution = os.path.normcase(os.path.realpath(solution_dir))
+    current = os.path.dirname(devtools_root)
+    while True:
+        if os.path.normcase(os.path.realpath(current)) == real_solution:
+            return current
+        parent = os.path.dirname(current)
+        if parent == current:
+            return None
+        current = parent
+
+
 def find_chromium_root(devtools_root=None):
     """Returns the absolute path to the root of the Chromium checkout (the
     `chromium/src` directory) that contains DevTools, or None if DevTools is
@@ -127,7 +143,7 @@ def find_chromium_root(devtools_root=None):
 
     Args:
       devtools_root: The root directory of DevTools. Defaults to the DevTools
-          directory that contains this file. Symlinks are not resolved.
+          directory that contains this file.
 
     Raises:
       GclientParseError: The `.gclient` file was found but can't be parsed.
@@ -143,8 +159,9 @@ def find_chromium_root(devtools_root=None):
     gclient_file = os.path.join(gclient_root, GCLIENT_FILE_NAME)
     for name in parse_gclient_solution_names(gclient_file):
         solution_dir = os.path.normpath(os.path.join(gclient_root, name))
-        if _is_strictly_inside(solution_dir, devtools_root):
-            return solution_dir
+        chromium_root = _find_matching_ancestor(solution_dir, devtools_root)
+        if chromium_root is not None:
+            return chromium_root
     return None
 
 
@@ -154,8 +171,8 @@ def main(argv):
         'Prints nothing if DevTools is a standalone checkout.'))
     parser.add_argument(
         '--devtools-root',
-        help=('Root directory of DevTools. Symlinks are not resolved. '
-              'Defaults to the checkout that contains this script.'))
+        help=('Root directory of DevTools. Defaults to the checkout that '
+              'contains this script.'))
     options = parser.parse_args(argv)
 
     try:

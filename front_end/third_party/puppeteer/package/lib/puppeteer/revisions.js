@@ -7,8 +7,8 @@
  * @internal
  */
 export const PUPPETEER_REVISIONS = Object.freeze({
-    chrome: '157.0.8103.50',
-    'chrome-headless-shell': '157.0.8103.50',
-    firefox: 'stable_159.0.1',
+    chrome: '158.0.8127.91',
+    'chrome-headless-shell': '158.0.8127.91',
+    firefox: 'stable_161.0',
 });
 //# sourceMappingURL=revisions.js.map

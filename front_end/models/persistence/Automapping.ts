@@ -4,7 +4,7 @@
 
 import * as Common from '../../core/common/common.js';
 import * as Host from '../../core/host/host.js';
-import type * as Platform from '../../core/platform/platform.js';
+import * as Platform from '../../core/platform/platform.js';
 import * as SDK from '../../core/sdk/sdk.js';
 import * as TextUtils from '../../core/text_utils/text_utils.js';
 import * as Bindings from '../bindings/bindings.js';
@@ -128,7 +128,9 @@ export class Automapping {
       if (!FileSystemWorkspaceBinding.fileSystemSupportsAutomapping(project)) {
         return;
       }
-      this.#filesIndex.addPath(uiSourceCode.url());
+      if (!Common.ParsedURL.schemeIs(uiSourceCode.url(), 'snippet:')) {
+        this.#filesIndex.addPath(uiSourceCode.url());
+      }
       this.#fileSystemUISourceCodes.add(uiSourceCode);
       this.#scheduleSweep();
     } else if (project.type() === Workspace.Workspace.projectTypes.Network) {
@@ -138,7 +140,9 @@ export class Automapping {
 
   #onUISourceCodeRemoved(uiSourceCode: Workspace.UISourceCode.UISourceCode): void {
     if (uiSourceCode.project().type() === Workspace.Workspace.projectTypes.FileSystem) {
-      this.#filesIndex.removePath(uiSourceCode.url());
+      if (!Common.ParsedURL.schemeIs(uiSourceCode.url(), 'snippet:')) {
+        this.#filesIndex.removePath(uiSourceCode.url());
+      }
       this.#fileSystemUISourceCodes.delete(uiSourceCode.url());
       const status = this.#sourceCodeToAutoMappingStatusMap.get(uiSourceCode);
       if (status) {
@@ -156,14 +160,18 @@ export class Automapping {
       return;
     }
 
-    this.#filesIndex.removePath(oldURL);
+    if (!Common.ParsedURL.schemeIs(oldURL, 'snippet:')) {
+      this.#filesIndex.removePath(oldURL);
+    }
     this.#fileSystemUISourceCodes.delete(oldURL);
     const status = this.#sourceCodeToAutoMappingStatusMap.get(uiSourceCode);
     if (status) {
       this.#clearNetworkStatus(status.network);
     }
 
-    this.#filesIndex.addPath(uiSourceCode.url());
+    if (!Common.ParsedURL.schemeIs(uiSourceCode.url(), 'snippet:')) {
+      this.#filesIndex.addPath(uiSourceCode.url());
+    }
     this.#fileSystemUISourceCodes.add(uiSourceCode);
     this.#scheduleSweep();
   }
@@ -196,12 +204,29 @@ export class Automapping {
       }
       const target = Bindings.NetworkProject.NetworkProject.targetForUISourceCode(status.network);
       const isNodeTarget = target?.type() === SDK.Target.Type.NODE;
+      // Non-text files (e.g. images) cannot be compared textually, so only skip
+      // validation when both sides are non-text. A page-originated text resource
+      // (e.g. a stylesheet or script) must never be bound to a binary file
+      // without validation, as edits are mirrored back into the page.
+      const isNonTextBinding =
+          !status.fileSystem.contentType().isTextType() && !status.network.contentType().isTextType();
       // Source-map-derived URLs and contents are controlled by the inspected page.
       // Only trust them without content validation when debugging Node.js.
-      const skipContentValidation = !status.fileSystem.contentType().isTextType() ||
-          (status.network.contentType().isFromSourceMap() && isNodeTarget);
+      const skipContentValidation =
+          isNonTextBinding || (status.network.contentType().isFromSourceMap() && isNodeTarget);
       if (skipContentValidation) {
         return status;
+      }
+
+      // A text network resource (e.g. a stylesheet or script) cannot match a
+      // non-text file unless the file is a text-decodable image such as SVG.
+      // Reject early before requesting content to avoid reading/caching large
+      // binary files or querying the renderer.
+      const isTextDecodableFileSystemImage =
+          status.fileSystem.contentType().isImage() && Platform.MimeType.isTextType(status.fileSystem.mimeType());
+      if (!status.fileSystem.contentType().isTextType() && !isTextDecodableFileSystemImage) {
+        this.prevalidationFailedForTest(status);
+        return null;
       }
 
       // At the time binding comes, there are multiple user scenarios:
@@ -229,7 +254,7 @@ export class Automapping {
                                                     status.fileSystem.requestContentData(),
                                                     status.network.project().requestFileContent(status.network),
                                                   ])).map(TextUtils.ContentData.ContentData.asDeferredContent);
-      if (fileSystemContent.content === null || networkContent === null) {
+      if (fileSystemContent.content === null || networkContent.content === null) {
         return null;
       }
 
@@ -239,15 +264,23 @@ export class Automapping {
 
       let isValid = false;
       const fileContent = fileSystemContent.content;
-      if (isNodeTarget) {
-        if (networkContent.content) {
-          const rewrappedNetworkContent =
-              PersistenceImpl.rewrapNodeJSContent(status.fileSystem, fileContent, networkContent.content);
-          isValid = fileContent === rewrappedNetworkContent;
+      if (!fileSystemContent.isEncoded && !networkContent.isEncoded) {
+        if (isNodeTarget) {
+          if (networkContent.content) {
+            const rewrappedNetworkContent =
+                PersistenceImpl.rewrapNodeJSContent(status.fileSystem, fileContent, networkContent.content);
+            isValid = fileContent === rewrappedNetworkContent;
+          }
+        } else {
+          // Trim trailing whitespaces because V8 adds trailing newline.
+          const trimmedNetworkContent = networkContent.content.trimEnd();
+          if (trimmedNetworkContent) {
+            isValid = fileContent.trimEnd() === trimmedNetworkContent;
+          }
         }
-      } else if (networkContent.content) {
-        // Trim trailing whitespaces because V8 adds trailing newline.
-        isValid = fileContent.trimEnd() === networkContent.content.trimEnd();
+      } else if (fileSystemContent.isEncoded && networkContent.isEncoded &&
+                 !status.network.contentType().isTextType() && networkContent.content) {
+        isValid = fileContent === networkContent.content;
       }
       if (!isValid) {
         this.prevalidationFailedForTest(status);
@@ -316,10 +349,20 @@ export class Automapping {
 
   async #createBinding(networkSourceCode: Workspace.UISourceCode.UISourceCode): Promise<AutomappingStatus|null> {
     const url = networkSourceCode.url();
-    if (Common.ParsedURL.schemeIs(url, 'file:') || Common.ParsedURL.schemeIs(url, 'snippet:')) {
+    if (Common.ParsedURL.schemeIs(url, 'snippet:')) {
+      // Only Script UISourceCodes (excluding stylesheets, source-map scripts, etc.) may bind to a DevTools Snippet.
+      if (networkSourceCode.contentType() !== Common.ResourceType.resourceTypes.Script) {
+        return null;
+      }
       const fileSourceCode = this.#fileSystemUISourceCodes.get(url);
-      const status = fileSourceCode ? new AutomappingStatus(networkSourceCode, fileSourceCode, false) : null;
-      return status;
+      if (!fileSourceCode || fileSourceCode.contentType() !== Common.ResourceType.resourceTypes.Script) {
+        return null;
+      }
+      return new AutomappingStatus(networkSourceCode, fileSourceCode, false);
+    }
+    if (Common.ParsedURL.schemeIs(url, 'file:')) {
+      const fileSourceCode = this.#fileSystemUISourceCodes.get(url);
+      return fileSourceCode ? new AutomappingStatus(networkSourceCode, fileSourceCode, false) : null;
     }
 
     let networkPath = Common.ParsedURL.ParsedURL.extractPath(url);

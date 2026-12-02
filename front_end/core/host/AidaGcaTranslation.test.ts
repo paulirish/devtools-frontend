@@ -92,24 +92,14 @@ function describeCommonRequestFields(
     it('maps common options and metadata', () => {
       const aidaRequest = aidaRequestFactory({
         options: {temperature: 0.5, model_id: 'test-model'},
-        metadata: {string_session_id: 'Session-123!'},
+        metadata: {string_session_id: 'session-123'},
       });
       const result = translateFn(aidaRequest);
       assert.strictEqual(result.model, 'test-model');
-      assert.strictEqual(result.sessionId, 'Session-123!');
-      assert.strictEqual(result.labels?.['session_id'], 'session-123_');
+      assert.strictEqual(result.labels?.['session_id'], 'session-123');
       assert.strictEqual(result.labels?.['client_version'], '1_2_3_4');
       assert.strictEqual(result.labels?.['disable_user_content_logging'], 'false');
       assert.strictEqual(result.generationConfig?.temperature, 0.5);
-    });
-
-    it('omits sessionId when string_session_id is empty', () => {
-      const aidaRequest = aidaRequestFactory({
-        metadata: {string_session_id: ''},
-      });
-      const result = translateFn(aidaRequest);
-      assert.notProperty(result, 'sessionId');
-      assert.isUndefined(result.labels?.['session_id']);
     });
 
     it('maps client and feature labels', () => {
@@ -584,7 +574,6 @@ describe('AidaGcaTranslation', () => {
       const expectedGcaRequest = createGcaRequest('complete_code', {
         contents: [],
 
-        sessionId: 'session-456',
         model: 'code-model',
         generationConfig: {stopSequences: ['\n'], temperature: 0},
         labels: {
@@ -689,7 +678,6 @@ describe('AidaGcaTranslation', () => {
       const expectedGcaRequest = createGcaRequest('generate_code', {
         contents: [{role: 'user', parts: [{text: 'fix the bug'}]}],
         systemInstruction: {role: 'user', parts: [{text: 'Help me with this'}]},
-        sessionId: 'session-789',
         model: 'gen-model',
         generationConfig: {temperature: 0.7},
         labels: {
@@ -1032,6 +1020,19 @@ describe('AidaGcaTranslation', () => {
         const chunks = AidaGcaTranslation.gcaChunkResponseToAidaChunkResponse(
             {...response, promptFeedback: {...response.promptFeedback, blockReason: 'BLOCKED_REASON_UNSPECIFIED'}});
         assert.deepEqual(chunks.map(chunk => chunk.textChunk?.text), ['Hello there!']);
+      });
+
+      for (const finishReason of ['MALFORMED_FUNCTION_CALL', 'UNEXPECTED_TOOL_CALL', 'OTHER'] as const) {
+        it(`returns only an error chunk for finishReason ${finishReason}, even with text`, () => {
+          assert.deepEqual(translateFinishReason(finishReason),
+                           [{error: {status: finishReason, message: `GCA response finished with ${finishReason}`}}]);
+        });
+      }
+
+      it('keeps the text and tags the chunk for finishReason MAX_TOKENS', () => {
+        const [chunk] = translateFinishReason(GcaTypes.FinishReason.MAX_TOKENS);
+        assert.strictEqual(chunk.textChunk?.text, 'Hello there!');
+        assert.strictEqual(chunk.finishReason, 'MAX_TOKENS');
       });
     });
   });

@@ -6,9 +6,8 @@
 import { firstValueFrom, from, merge, raceWith, } from '../../third_party/rxjs/rxjs.js';
 import { DEBUG_PREFIXES } from '../common/Debug.js';
 import { EventEmitter } from '../common/EventEmitter.js';
-import { fromEmitterEvent, filterAsync, timeout } from '../common/util.js';
+import { fromAbortSignal, fromEmitterEvent, filterAsync, timeout, } from '../common/util.js';
 import { asyncDisposeSymbol, disposeSymbol } from '../util/disposable.js';
-import { Mutex } from '../util/Mutex.js';
 /**
  * {@link BrowserContext} represents individual user contexts within a
  * {@link Browser | browser}.
@@ -63,30 +62,16 @@ export class BrowserContext extends EventEmitter {
         return this.#logger;
     }
     /**
-     * If defined, indicates an ongoing screenshot operation.
-     */
-    #pageScreenshotMutex;
-    #screenshotOperationsCount = 0;
-    /**
      * @internal
      */
     startScreenshot() {
-        const mutex = this.#pageScreenshotMutex || new Mutex();
-        this.#pageScreenshotMutex = mutex;
-        this.#screenshotOperationsCount++;
-        return mutex.acquire(() => {
-            this.#screenshotOperationsCount--;
-            if (this.#screenshotOperationsCount === 0) {
-                // Remove the mutex to indicate no ongoing screenshot operation.
-                this.#pageScreenshotMutex = undefined;
-            }
-        });
+        return this.browser()._startScreenshot();
     }
     /**
      * @internal
      */
     waitForScreenshotOperations() {
-        return this.#pageScreenshotMutex?.acquire();
+        return this.browser()._waitForScreenshotOperations();
     }
     /**
      * Waits until a {@link Target | target} matching the given `predicate`
@@ -98,14 +83,25 @@ export class BrowserContext extends EventEmitter {
      *
      * ```ts
      * await page.evaluate(() => window.open('https://www.example.com/'));
-     * const newWindowTarget = await browserContext.waitForTarget(
-     *   target => target.url() === 'https://www.example.com/',
-     * );
+     * const newWindowTarget = await browserContext.waitForTarget(target => {
+     *   return (
+     *     target.type() === 'page' &&
+     *     !target.subtype() &&
+     *     target.url() === 'https://www.example.com/'
+     *   );
+     * });
      * ```
+     *
+     * @remarks
+     *
+     * With CDP, a tab has a `"tab"` target and a `"page"` target with the same
+     * URL, and a prerendered page has a `"page"` target with the `"prerender"`
+     * {@link Target.subtype | subtype}. Check the type and the subtype in the
+     * predicate, as the example shows.
      */
     async waitForTarget(predicate, options = {}) {
-        const { timeout: ms = 30000 } = options;
-        return await firstValueFrom(merge(fromEmitterEvent(this, "targetcreated" /* BrowserContextEvent.TargetCreated */), fromEmitterEvent(this, "targetchanged" /* BrowserContextEvent.TargetChanged */), from(this.targets())).pipe(filterAsync(predicate), raceWith(timeout(ms))));
+        const { timeout: ms = 30000, signal } = options;
+        return await firstValueFrom(merge(fromEmitterEvent(this, "targetcreated" /* BrowserContextEvent.TargetCreated */), fromEmitterEvent(this, "targetchanged" /* BrowserContextEvent.TargetChanged */), from(this.targets())).pipe(filterAsync(predicate), raceWith(fromAbortSignal(signal), timeout(ms))));
     }
     /**
      * Removes cookie in this browser context.

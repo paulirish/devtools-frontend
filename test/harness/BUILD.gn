@@ -9,9 +9,9 @@ node_ts_library("harness") {
   sources = [ "run-mocha.ts" ]
 
   ts_deps = [
-    "../../test/conductor:implementation",
     "../../test/e2e/conductor:implementation",
     "../../test/shared",
+    "../conductor:core",
   ]
 
   deps = [
@@ -27,7 +27,7 @@ node_ts_library("harness") {
 
 node_ts_library("e2e_fixtures") {
   ts_deps = [
-    "../../test/conductor:implementation",
+    "../conductor:core",
     "../e2e/conductor:implementation",
     "../e2e/shared",
   ]
@@ -57,6 +57,7 @@ devtools_ui_module("unit_fixtures") {
     "unit/screenshot_retry.test.ts",
     "unit/sinon_restore.test.ts",
     "unit/snapshot.test.ts",
+    "unit/unexpected_console_error.test.ts",
     "unit/unit.test.ts",
     "unit/unit_2.test.ts",
     "unit/widget_update_after_failure.test.ts",

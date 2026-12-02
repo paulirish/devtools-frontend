@@ -44,7 +44,6 @@ import {CSSValueTraceView} from './CSSValueTraceView.js';
 import {ElementsPanel} from './ElementsPanel.js';
 import {
   BinOpRenderer,
-  type CSSControlMap,
   EditableContent,
   type MatchRenderer,
   Renderer,
@@ -208,6 +207,7 @@ interface StylePropertyTreeElementParams {
   inherited: boolean;
   overloaded: boolean;
   newProperty: boolean;
+  styleTooltipIdFactory?: Tooltips.Tooltip.IdFactory;
 }
 
 export interface StylePropertyData {
@@ -248,7 +248,7 @@ export class EnvFunctionRenderer extends EnvFunctionRendererBase {
         if (match.varNameIsValid) {
           return html`${match.value}`;
         }
-        return Renderer.render(fallbackNodes, substitution.renderingContext(context)).nodes;
+        return Renderer.render(fallbackNodes, substitution.renderingContext(context), context.callbacks);
       }
     }
 
@@ -263,7 +263,7 @@ export class EnvFunctionRenderer extends EnvFunctionRendererBase {
     return html`<span>${
       func}(<span class=${valueClass}>${match.varName}</span>${
       fallbackNodes
-        ? html`, <span class=${fallbackClass}>${Renderer.render(fallbackNodes, context).nodes}</span>`
+        ? html`, <span class=${fallbackClass}>${Renderer.render(fallbackNodes, context)}</span>`
         : nothing
     })</span>`;
     // clang-format on
@@ -283,7 +283,7 @@ export class FlexGridRenderer extends FlexGridRendererBase {
   }
 
   override render(match: SDK.CSSPropertyParserMatchers.FlexGridGridLanesMatch, context: RenderingContext): LitTemplate {
-    const children = Renderer.render(ASTUtils.siblings(ASTUtils.declValue(match.node)), context).nodes;
+    const children = Renderer.render(ASTUtils.siblings(ASTUtils.declValue(match.node)), context);
     if (!this.#propertyData?.editable()) {
       return children;
     }
@@ -415,7 +415,7 @@ export class VariableRenderer extends VariableRendererBase {
 
   override render(match: SDK.CSSPropertyParserMatchers.VariableMatch, context: RenderingContext): LitTemplate {
     if (this.#propertyData?.property.ownerStyle.parentRule instanceof SDK.CSSRule.CSSFunctionRule) {
-      return Renderer.render(ASTUtils.children(match.node), context).nodes;
+      return Renderer.render(ASTUtils.children(match.node), context);
     }
 
     const {declaration, value: variableValue} = match.resolveVariable() ?? {};
@@ -427,21 +427,27 @@ export class VariableRenderer extends VariableRendererBase {
     const substitution = context.tracing?.substitution({match, context});
     if (substitution) {
       if (declaration?.declaration) {
-        const {nodes, cssControls} = Renderer.renderValueNodes(
+        const nodes = Renderer.renderValueNodes(
             {name: declaration.name, value: declaration.value ?? ''},
             substitution.cachedParsedValue(declaration.declaration, this.#matchedStyles, this.#computedStyles),
             getPropertyRenderers(declaration.name, declaration.style, this.#stylesContainer, this.#matchedStyles, null,
                                  this.#computedStyles, this.#computedStyleExtraFields),
-            substitution);
-        cssControls.forEach((value, key) => value.forEach(control => context.addControl(key, control)));
+            substitution, undefined, undefined, context.callbacks);
         return nodes;
       }
       if (!declaration && match.fallback) {
-        return Renderer.render(match.fallback, substitution.renderingContext(context)).nodes;
+        return Renderer.render(match.fallback, substitution.renderingContext(context), context.callbacks);
       }
     }
 
-    const renderedFallback = match.fallback ? Renderer.render(match.fallback, context) : undefined;
+    let colorSwatch: InlineEditor.ColorSwatch.ColorSwatch|null = null;
+    const onColor = fromFallback ? (newColor: Common.Color.Color|string|null) : void => {
+      // A fallback that only has text, i.e. a color-mix(), does not change the color of this swatch.
+      if (colorSwatch && newColor && typeof newColor !== 'string') {
+        colorSwatch.setColor(newColor);
+      }
+    }: undefined;
+    const renderedFallback = match.fallback ? Renderer.render(match.fallback, context, {onColor}) : undefined;
 
     const varCall = this.#propertyData ?
         getTracingTooltip('var', match.node, this.#matchedStyles, this.#computedStyles, this.#computedStyleExtraFields,
@@ -460,7 +466,7 @@ export class VariableRenderer extends VariableRendererBase {
             isDefined: computedValue !== null && !fromFallback,
             onLinkActivate,
           }}></devtools-link-swatch>${
-          renderedFallback ? html`, ${renderedFallback.nodes}` : nothing})</span>${
+          renderedFallback ? html`, ${renderedFallback}` : nothing})</span>${
         tooltipId ? html`<devtools-tooltip
             id=${tooltipId}
             variant=rich
@@ -476,17 +482,8 @@ export class VariableRenderer extends VariableRendererBase {
             return varSwatch;
           }
 
-          const colorSwatch =
+          colorSwatch =
               new ColorRenderer(this.#stylesContainer, this.#propertyData).renderColorSwatch(color, match, context);
-          context.addControl('color', colorSwatch);
-
-          if (fromFallback) {
-            renderedFallback?.cssControls.get('color')?.forEach(
-                innerSwatch =>
-                    innerSwatch.addEventListener(InlineEditor.ColorSwatch.ColorChangedEvent.eventName, ev => {
-                      colorSwatch.setColor(ev.data.color);
-                    }));
-          }
 
           return this.#propertyData?.editable() ?
               html`<devtools-widget ${widget(EditableContent)}>${colorSwatch}${varSwatch}</devtools-widget>` :
@@ -563,7 +560,7 @@ export class AttributeRenderer extends AttributeRendererBase {
 
   override render(match: SDK.CSSPropertyParserMatchers.AttributeMatch, context: RenderingContext): LitTemplate {
     if (this.#propertyData?.property.ownerStyle.parentRule instanceof SDK.CSSRule.CSSFunctionRule) {
-      return Renderer.render(ASTUtils.children(match.node), context).nodes;
+      return Renderer.render(ASTUtils.children(match.node), context);
     }
 
     const rawValue = match.rawAttributeValue();
@@ -586,23 +583,28 @@ export class AttributeRenderer extends AttributeRendererBase {
       // anyway, even when a fallback is specified.
       if (fromFallback) {
         if (match.fallback) {
-          return Renderer.render(match.fallback, substitution.renderingContext(context)).nodes;
+          return Renderer.render(match.fallback, substitution.renderingContext(context), context.callbacks);
         }
       } else if (match.substitutionText !== null) {
         const matching = SDK.CSSPropertyParser.matchDeclaration(
             '--property', match.substitutionText,
             this.#matchedStyles.propertyMatchers(match.style, this.#computedStyles));
-        return Renderer
-            .renderValueNodes(
-                {name: '--property', value: match.substitutionText}, matching,
-                getPropertyRenderers('--property', match.style, this.#stylesContainer, this.#matchedStyles, null,
-                                     this.#computedStyles, this.#computedStyleExtraFields),
-                substitution)
-            .nodes;
+        return Renderer.renderValueNodes(
+            {name: '--property', value: match.substitutionText}, matching,
+            getPropertyRenderers('--property', match.style, this.#stylesContainer, this.#matchedStyles, null,
+                                 this.#computedStyles, this.#computedStyleExtraFields),
+            substitution, undefined, undefined, context.callbacks);
       }
     }
 
-    const renderedFallback = match.fallback ? Renderer.render(match.fallback, context) : undefined;
+    let colorSwatch: InlineEditor.ColorSwatch.ColorSwatch|null = null;
+    const onColor = fromFallback ? (newColor: Common.Color.Color|string|null) : void => {
+      // A fallback that only has text, i.e. a color-mix(), does not change the color of this swatch.
+      if (colorSwatch && newColor && typeof newColor !== 'string') {
+        colorSwatch.setColor(newColor);
+      }
+    }: undefined;
+    const renderedFallback = match.fallback ? Renderer.render(match.fallback, context, {onColor}) : undefined;
 
     const attrCall = this.#propertyData ?
         getTracingTooltip('attr', match.node, this.#matchedStyles, this.#computedStyles, this.#computedStyleExtraFields,
@@ -626,25 +628,16 @@ export class AttributeRenderer extends AttributeRendererBase {
           jslogContext=elements.css-var
         >${JSON.stringify(rawValue)}</devtools-tooltip>` : nothing}${
           match.type ? html` <span class=${typeClass}>${match.type}</span>` : nothing
-        }${renderedFallback ? html`, <span class=${fallbackClass}>${renderedFallback.nodes}</span>` : nothing
+        }${renderedFallback ? html`, <span class=${fallbackClass}>${renderedFallback}</span>` : nothing
         })</span>`;
-    // clang-format on
+        // clang-format on
 
-    const color = computedValue && Common.Color.parse(computedValue);
-    if (!color) {
-      return varSwatch;
-    }
+        const color = computedValue && Common.Color.parse(computedValue);
+        if (!color) {
+          return varSwatch;
+        }
 
-    const colorSwatch =
-        new ColorRenderer(this.#stylesContainer, this.#propertyData).renderColorSwatch(color, match, context);
-    context.addControl('color', colorSwatch);
-
-    if (fromFallback) {
-      renderedFallback?.cssControls.get('color')?.forEach(
-          innerSwatch => innerSwatch.addEventListener(InlineEditor.ColorSwatch.ColorChangedEvent.eventName, ev => {
-            colorSwatch.setColor(ev.data.color);
-          }));
-    }
+    colorSwatch = new ColorRenderer(this.#stylesContainer, this.#propertyData).renderColorSwatch(color, match, context);
 
     return this.#propertyData?.editable() ?
         html`<devtools-widget ${widget(EditableContent)}>${colorSwatch}${varSwatch}</devtools-widget>` :
@@ -658,34 +651,6 @@ export class AttributeRenderer extends AttributeRendererBase {
     Host.userMetrics.actionTaken(Host.UserMetrics.Action.AttributeLinkClicked);
     Host.userMetrics.swatchActivated(Host.UserMetrics.SwatchType.ATTR_LINK);
     ElementsPanel.instance().highlightNodeAttribute(node, attribute);
-  }
-}
-
-const LinearGradientRendererBase: RendererBase<SDK.CSSPropertyParserMatchers.LinearGradientMatch> =
-    rendererBase(SDK.CSSPropertyParserMatchers.LinearGradientMatch);
-// clang-format off
-export class LinearGradientRenderer extends LinearGradientRendererBase {
-  // clang-format on
-  override render(match: SDK.CSSPropertyParserMatchers.LinearGradientMatch, context: RenderingContext): LitTemplate {
-    const children = ASTUtils.children(match.node);
-    const {nodes, cssControls} = Renderer.render(children, context);
-    const angles = cssControls.get('angle');
-    const angle = angles?.length === 1 ? angles[0] : null;
-
-    if (angle instanceof InlineEditor.CSSAngle.CSSAngle) {
-      angle.updateProperty(context.matchedResult.getComputedText(match.node));
-      const args = ASTUtils.callArgs(match.node);
-      const angleNode = args[0]?.find(node => context.matchedResult.getMatch(node) instanceof
-                                          SDK.CSSPropertyParserMatchers.AngleMatch);
-      const angleMatch = angleNode && context.matchedResult.getMatch(angleNode);
-      if (angleMatch) {
-        angle.addEventListener(InlineEditor.InlineEditorUtils.ValueChangedEvent.eventName, ev => {
-          angle.updateProperty(
-              context.matchedResult.getComputedText(match.node, match => match === angleMatch ? ev.data.value : null));
-        });
-      }
-    }
-    return nodes;
   }
 }
 
@@ -728,6 +693,9 @@ export class RelativeColorChannelRenderer extends RelativeColorChannelRendererBa
   }
 }
 
+function colorToText(color: Common.Color.Color|string): string {
+  return typeof color === 'string' ? color : (color.getAuthoredText() ?? color.asString());
+}
 const ColorRendererBase: RendererBase<SDK.CSSPropertyParserMatchers.ColorMatch> =
     rendererBase(SDK.CSSPropertyParserMatchers.ColorMatch);
 // clang-format off
@@ -741,9 +709,9 @@ export class ColorRenderer extends ColorRendererBase {
     this.#stylesContainer = stylesContainer;
   }
 
-  #getValueChild(match: SDK.CSSPropertyParserMatchers.ColorMatch, context: RenderingContext): {
+  #getValueChild(match: SDK.CSSPropertyParserMatchers.ColorMatch, context: RenderingContext,
+                 onAngle?: (angle: InlineEditor.CSSAngleUtils.Angle) => void): {
     valueChild: LitTemplate,
-    cssControls?: CSSControlMap,
     childTracingContexts?: TracingContext[],
   } {
     if (match.node.name !== 'CallExpression') {
@@ -755,7 +723,7 @@ export class ColorRenderer extends ColorRendererBase {
 
     const childTracingContexts = context.tracing?.evaluation([args], {match, context}) ?? undefined;
     const renderingContext = childTracingContexts?.at(0)?.renderingContext(context) ?? context;
-    const {nodes, cssControls} = Renderer.render(args, renderingContext);
+    const nodes = Renderer.render(args, renderingContext, {onAngle});
     const valueChild = html`<span>${
         this.#propertyData ?
             getTracingTooltip(func, match.node, this.#propertyData.matchedStyles(),
@@ -765,11 +733,29 @@ export class ColorRenderer extends ColorRendererBase {
                               this.#propertyData.parentShorthand()?.property.name) :
             func}${nodes}</span>`;
 
-    return {valueChild, cssControls, childTracingContexts};
+    return {valueChild, childTracingContexts};
   }
 
   override render(match: SDK.CSSPropertyParserMatchers.ColorMatch, context: RenderingContext): LitTemplate {
-    const {valueChild, cssControls, childTracingContexts} = this.#getValueChild(match, context);
+    let colorSwatch: InlineEditor.ColorSwatch.ColorSwatch|null = null;
+    // For hsl/hwb colors, hook up the angle swatch for the hue.
+    const onAngle = match.node.name === 'CallExpression' &&
+            context.ast.text(match.node.getChild('Callee')).match(/^(hsla?|hwba?)/) ?
+        (angle: InlineEditor.CSSAngleUtils.Angle) :
+        void => {
+          const hue = Common.Color.parseHueNumeric(`${angle.value}${angle.unit}`);
+          const color = colorSwatch?.color;
+          // A hue of 0 is a hue as well.
+          if (hue === null || !colorSwatch || !color) {
+            return;
+          }
+          if (color.is(Common.Color.Format.HSL) || color.is(Common.Color.Format.HSLA)) {
+            colorSwatch.setColor(new Common.Color.HSL(hue, color.s, color.l, color.alpha));
+          } else if (color.is(Common.Color.Format.HWB) || color.is(Common.Color.Format.HWBA)) {
+            colorSwatch.setColor(new Common.Color.HWB(hue, color.w, color.b, color.alpha));
+          }
+        }: undefined;
+    const {valueChild, childTracingContexts} = this.#getValueChild(match, context, onAngle);
     let colorText = context.matchedResult.getComputedText(match.node);
 
     if (match.relativeColor) {
@@ -783,7 +769,7 @@ export class ColorRenderer extends ColorRendererBase {
     const color = Common.Color.parse(colorText);
     if (!color) {
       if (match.node.name === 'CallExpression') {
-        return Renderer.render(ASTUtils.children(match.node), context).nodes;
+        return Renderer.render(ASTUtils.children(match.node), context);
       }
       return html`${colorText}`;
     }
@@ -795,7 +781,6 @@ export class ColorRenderer extends ColorRendererBase {
             new ColorRenderer(this.#stylesContainer, null)
                 .renderColorSwatch(displayColor.isGamutClipped() ? color : (displayColor.nickname() ?? displayColor),
                                    match, context);
-        context.addControl('color', swatch);
         return {template: html`${swatch}<span>${displayColor.asString()}</span>`};
       });
       if (evaluation) {
@@ -803,33 +788,10 @@ export class ColorRenderer extends ColorRendererBase {
       }
     }
 
-    const swatch = this.renderColorSwatch(color, match, context);
-    context.addControl('color', swatch);
-
-    // For hsl/hwb colors, hook up the angle swatch for the hue.
-    if (cssControls && match.node.name === 'CallExpression' &&
-        context.ast.text(match.node.getChild('Callee')).match(/^(hsla?|hwba?)/)) {
-      const [angle] = cssControls.get('angle') ?? [];
-      if (angle instanceof InlineEditor.CSSAngle.CSSAngle) {
-        angle.updateProperty(swatch.color?.asString() ?? '');
-        angle.addEventListener(InlineEditor.InlineEditorUtils.ValueChangedEvent.eventName, ev => {
-          const hue = Common.Color.parseHueNumeric(ev.data.value);
-          const color = swatch.color;
-          if (!hue || !color) {
-            return;
-          }
-          if (color.is(Common.Color.Format.HSL) || color.is(Common.Color.Format.HSLA)) {
-            swatch.setColor(new Common.Color.HSL(hue, color.s, color.l, color.alpha));
-          } else if (color.is(Common.Color.Format.HWB) || color.is(Common.Color.Format.HWBA)) {
-            swatch.setColor(new Common.Color.HWB(hue, color.w, color.b, color.alpha));
-          }
-          angle.updateProperty(swatch.color?.asString() ?? '');
-        });
-      }
-    }
+    colorSwatch = this.renderColorSwatch(color, match, context);
     return this.#propertyData?.editable() ?
-        html`<devtools-widget ${widget(EditableContent)}>${swatch}${valueChild}</devtools-widget>` :
-        html`${swatch}${valueChild}`;
+        html`<devtools-widget ${widget(EditableContent)}>${colorSwatch}${valueChild}</devtools-widget>` :
+        html`${colorSwatch}${valueChild}`;
   }
 
   // Renders a swatch for `color`. When the user changes the color through the swatch, a `ValueEditEvent` is dispatched
@@ -879,6 +841,12 @@ export class ColorRenderer extends ColorRendererBase {
       }
     }
 
+    const {onColor} = context.callbacks;
+    if (onColor) {
+      onColor(color ?? null, match);
+      swatch.addEventListener(InlineEditor.ColorSwatch.ColorChangedEvent.eventName,
+                              ev => onColor(ev.data.color, match));
+    }
     return swatch;
   }
 
@@ -918,8 +886,16 @@ export class LightDarkColorRenderer extends LightDarkColorRendererBase {
   }
 
   override render(match: SDK.CSSPropertyParserMatchers.LightDarkColorMatch, context: RenderingContext): LitTemplate {
-    const {nodes: light, cssControls: lightControls} = Renderer.render(match.light, context);
-    const {nodes: dark, cssControls: darkControls} = Renderer.render(match.dark, context);
+    let colorSwatch: InlineEditor.ColorSwatch.ColorSwatch|null = null;
+    let activeColor: CodeMirror.SyntaxNode[]|null = null;
+    const onBranchColor = (branch: CodeMirror.SyntaxNode[]) => (newColor: Common.Color.Color|string|null): void => {
+      // A branch that only has text, i.e. a color-mix(), does not change the color of this swatch.
+      if (colorSwatch && activeColor === branch && newColor && typeof newColor !== 'string') {
+        colorSwatch.setColor(newColor);
+      }
+    };
+    const light = Renderer.render(match.light, context, {onColor: onBranchColor(match.light)});
+    const dark = Renderer.render(match.dark, context, {onColor: onBranchColor(match.dark)});
     const content = this.#renderContent(match, light, dark);
 
     if (context.matchedResult.hasUnresolvedSubstitutions(match.node)) {
@@ -934,11 +910,11 @@ export class LightDarkColorRenderer extends LightDarkColorRendererBase {
 
     // Pass an undefined color here to insert a placeholder swatch that will be filled in from the async
     // applyColorScheme below.
-    const colorSwatch =
+    colorSwatch =
         new ColorRenderer(this.#stylesContainer, this.#propertyData).renderColorSwatch(undefined, match, context);
-    context.addControl('color', colorSwatch);
-    const styledContent =
-        until(this.applyColorScheme(match, context, colorSwatch, light, dark, lightControls, darkControls), content);
+    const styledContent = until(this.applyColorScheme(match, context, colorSwatch, light, dark, active => {
+      activeColor = active;
+    }), content);
 
     return this.#propertyData?.editable() ?
         html`<devtools-widget ${widget(EditableContent)}>${colorSwatch}${styledContent}</devtools-widget>` :
@@ -947,15 +923,13 @@ export class LightDarkColorRenderer extends LightDarkColorRendererBase {
 
   async applyColorScheme(match: SDK.CSSPropertyParserMatchers.LightDarkColorMatch, context: RenderingContext,
                          colorSwatch: InlineEditor.ColorSwatch.ColorSwatch, light: LitTemplate, dark: LitTemplate,
-                         lightControls: CSSControlMap, darkControls: CSSControlMap): Promise<LitTemplate> {
+                         onActiveColor: (activeColor: CodeMirror.SyntaxNode[]) => void): Promise<LitTemplate> {
     const activeColor = await this.#activeColor(match);
     if (context.signal?.aborted || !activeColor) {
       return this.#renderContent(match, light, dark);
     }
 
-    const activeColorSwatches = (activeColor === match.light ? lightControls : darkControls).get('color');
-    activeColorSwatches?.forEach(swatch => swatch.addEventListener(InlineEditor.ColorSwatch.ColorChangedEvent.eventName,
-                                                                   ev => colorSwatch.setColor(ev.data.color)));
+    onActiveColor(activeColor);
     const colorText = context.matchedResult.getComputedTextRange(activeColor[0], activeColor[activeColor.length - 1]);
     const color = colorText && Common.Color.parse(colorText);
     if (color) {
@@ -1021,62 +995,47 @@ export class ColorMixRenderer extends ColorMixRendererBase {
   }
 
   override render(match: SDK.CSSPropertyParserMatchers.ColorMixMatch, context: RenderingContext): LitTemplate {
-    const hookUpColorArg = (node: Node, onChange: (newColorText: string) => void): boolean => {
-      if (node instanceof InlineEditor.ColorMixSwatch.ColorMixSwatch ||
-          node instanceof InlineEditor.ColorSwatch.ColorSwatch) {
-        if (node instanceof InlineEditor.ColorSwatch.ColorSwatch) {
-          node.addEventListener(InlineEditor.ColorSwatch.ColorChangedEvent.eventName,
-                                ev => onChange(ev.data.color.getAuthoredText() ?? ev.data.color.asString()));
-        } else {
-          node.addEventListener(InlineEditor.ColorMixSwatch.ColorMixChangedEvent.eventName,
-                                ev => onChange(ev.data.text));
-        }
-        const color = node.getText();
-        if (color) {
-          onChange(color);
-          return true;
-        }
-      }
-      return false;
-    };
+    const childTracingContexts =
+        context.tracing?.evaluation(match.space.length ? [...match.items, match.space] : match.items, {match, context});
+    const spaceRenderingContext = childTracingContexts?.at(match.items.length)?.renderingContext(context) ?? context;
 
-    const childTracingContexts = context.tracing?.evaluation(
-        match.space.length ? [match.color1, match.color2, match.space] : [match.color1, match.color2],
-        {match, context});
-    const color1RenderingContext = childTracingContexts?.at(0)?.renderingContext(context) ?? context;
-    const color2RenderingContext = childTracingContexts?.at(1)?.renderingContext(context) ?? context;
-    const spaceRenderingContext = childTracingContexts?.at(2)?.renderingContext(context) ?? context;
-
-    const color1 = Renderer.render(match.color1, color1RenderingContext);
-    const color2 = Renderer.render(match.color2, color2RenderingContext);
+    const colors = match.items.map(() => '');
+    const origins = match.items.map(() => new Set<SDK.CSSPropertyParser.Match>());
+    let mixSwatch: InlineEditor.ColorMixSwatch.ColorMixSwatch|null = null;
+    const items = match.items.map(
+        (item, i) => Renderer.render(item, childTracingContexts?.at(i)?.renderingContext(context) ?? context, {
+          onColor: (color, origin) => {
+            origins[i].add(origin);
+            colors[i] = color ? colorToText(color) : '';
+            if (colors[i]) {
+              mixSwatch?.setColor(i, colors[i]);
+            }
+          },
+        }));
     const contentChild = html`<span>${
-        this.#propertyData ? getTracingTooltip('color-mix', match.node, this.#matchedStyles, this.#computedStyles,
-                                               this.#computedStyleExtraFields, context, this.#stylesContainer,
-                                               this.#propertyData.tooltipIdFactory, this.#propertyData.property,
-                                               this.#propertyData.parentShorthand()?.property.name) :
-                             'color-mix'}(${
-        match.space.length ? html`${Renderer.render(match.space, spaceRenderingContext).nodes}, ` :
-                             ''}${color1.nodes}, ${color2.nodes})</span>`;
+        this.#propertyData ?
+            getTracingTooltip('color-mix', match.node, this.#matchedStyles, this.#computedStyles,
+                              this.#computedStyleExtraFields, context, this.#stylesContainer,
+                              this.#propertyData.tooltipIdFactory, this.#propertyData.property,
+                              this.#propertyData.parentShorthand()?.property.name) :
+            'color-mix'}(${match.space.length ? html`${Renderer.render(match.space, spaceRenderingContext)}, ` : ''}${
+        items.map((item, i) => html`${i > 0 ? ', ' : ''}${item}`)})</span>`;
 
-    const color1Controls = color1.cssControls.get('color') ?? [];
-    const color2Controls = color2.cssControls.get('color') ?? [];
-
-    if (context.matchedResult.hasUnresolvedSubstitutions(match.node) || color1Controls.length !== 1 ||
-        color2Controls.length !== 1) {
+    // Each argument needs exactly one color, which its renderer reported during the render above.
+    if (context.matchedResult.hasUnresolvedSubstitutions(match.node) ||
+        origins.some(itemOrigins => itemOrigins.size !== 1)) {
       return contentChild;
     }
 
     const space = match.space.map(space => context.matchedResult.getComputedText(space)).join(' ');
-    const color1Text = match.color1.map(color => context.matchedResult.getComputedText(color)).join(' ');
-    const color2Text = match.color2.map(color => context.matchedResult.getComputedText(color)).join(' ');
-    const colorMixText = `color-mix(${space ? `${space}, ` : ''}${color1Text}, ${color2Text})`;
+    const itemTexts = match.items.map(item => item.map(node => context.matchedResult.getComputedText(node)).join(' '));
+    const colorMixText = InlineEditor.ColorMixSwatch.serializeColorMix(space, itemTexts);
 
     const nodeId = this.#stylesContainer.node()?.id;
     if (nodeId !== undefined && childTracingContexts) {
       const evaluation = context.tracing?.applyEvaluation(childTracingContexts, () => {
         const initialColor = Common.Color.parse('#000') as Common.Color.Color;
         const swatch = new ColorRenderer(this.#stylesContainer, null).renderColorSwatch(initialColor, match, context);
-        context.addControl('color', swatch);
         const asyncEvalCallback = async(): Promise<LitTemplate|null> => {
           const results = await this.#stylesContainer.cssModel()?.resolveValues(undefined, nodeId, colorMixText);
           if (context.signal?.aborted) {
@@ -1102,15 +1061,22 @@ export class ColorMixRenderer extends ColorMixRendererBase {
       }
     }
 
-    const swatch = new InlineEditor.ColorMixSwatch.ColorMixSwatch();
-    if (!hookUpColorArg(color1Controls[0], text => swatch.setFirstColor(text)) ||
-        !hookUpColorArg(color2Controls[0], text => swatch.setSecondColor(text))) {
+    if (colors.some(color => !color)) {
+      context.callbacks.onColor?.(null, match);
       return contentChild;
     }
+    const swatch = new InlineEditor.ColorMixSwatch.ColorMixSwatch();
+    mixSwatch = swatch;
+    swatch.setColorMix(space, itemTexts);
+    colors.forEach((color, i) => swatch.setColor(i, color));
     swatch.tabIndex = -1;
-    swatch.setColorMixText(colorMixText);
     UI.ARIAUtils.setLabel(swatch, colorMixText);
-    context.addControl('color', swatch);
+    const {onColor} = context.callbacks;
+    if (onColor) {
+      onColor(swatch.getText(), match);
+      swatch.addEventListener(InlineEditor.ColorMixSwatch.ColorMixChangedEvent.eventName,
+                              ev => onColor(ev.data.text, match));
+    }
 
     if (context.tracing) {
       return html`${swatch}${contentChild}`;
@@ -1152,7 +1118,7 @@ export class ContrastColorRenderer extends ContrastColorRendererBase {
   }
 
   override render(match: SDK.CSSPropertyParserMatchers.ContrastColorMatch, context: RenderingContext): LitTemplate {
-    const content = html`<span>contrast-color(${Renderer.render(match.color, context).nodes})</span>`;
+    const content = html`<span>contrast-color(${Renderer.render(match.color, context)})</span>`;
 
     if (context.matchedResult.hasUnresolvedSubstitutions(match.node)) {
       return content;
@@ -1171,7 +1137,6 @@ export class ContrastColorRenderer extends ContrastColorRendererBase {
 
     const colorSwatch =
         new ColorRenderer(this.#stylesContainer, this.#propertyData).renderColorSwatch(color, match, context);
-    context.addControl('color', colorSwatch);
 
     return this.#propertyData?.editable() ?
         html`<devtools-widget ${widget(EditableContent)}>${colorSwatch}${content}</devtools-widget>` :
@@ -1195,7 +1160,7 @@ export class AngleRenderer extends AngleRendererBase {
     if (!this.#propertyData?.editable()) {
       return html`${angleText}`;
     }
-    // TODO(crbug.com/407750607): Render <devtools-css-angle> as a Lit template once cssControls is replaced.
+    // TODO(crbug.com/407750607): Render <devtools-css-angle> as a Lit template.
     const cssAngle = new InlineEditor.CSSAngle.CSSAngle();
     cssAngle.slot = 'icon';
     cssAngle.setAttribute('jslog', `${VisualLogging.showStyleEditor().track({click: true}).context('css-angle')}`);
@@ -1226,9 +1191,28 @@ export class AngleRenderer extends AngleRendererBase {
         void propertyData.applyStyleText(propertyData.renderedPropertyText(), true);
       }
     });
+
+    // Use the containing color or linear-gradient as the angle editor background. A color is always nearer than a
+    // gradient.
+    const container = context.findParent(match.node, SDK.CSSPropertyParserMatchers.ColorMatch) ??
+        context.findParent(match.node, SDK.CSSPropertyParserMatchers.LinearGradientMatch);
+    const backgroundNode =
+        container && !context.matchedResult.hasUnresolvedSubstitutions(container.node) ? container.node : null;
+    if (backgroundNode) {
+      cssAngle.updateProperty(context.matchedResult.getComputedText(backgroundNode));
+    }
+
     cssAngle.addEventListener('valuechanged', async ({data}) => {
       cssAngle.dispatchEvent(new ValueEditEvent(data.value));
       context.recordEdit(match, data.value);
+      if (backgroundNode) {
+        cssAngle.updateProperty(
+            context.matchedResult.getComputedText(backgroundNode, m => m === match ? data.value : null));
+      }
+      const angle = InlineEditor.CSSAngleUtils.parseText(data.value);
+      if (angle) {
+        context.callbacks.onAngle?.(angle);
+      }
       await propertyData.applyStyleText(propertyData.renderedPropertyText(), false);
     });
     cssAngle.addEventListener('unitchanged', ({data}) => {
@@ -1236,7 +1220,6 @@ export class AngleRenderer extends AngleRendererBase {
       context.recordEdit(match, data.value);
     });
 
-    context.addControl('angle', cssAngle);
     return html`<devtools-widget ${widget(EditableContent)}>${cssAngle}${angleText}</devtools-widget>`;
   }
 }
@@ -1351,8 +1334,8 @@ export class BezierRenderer extends BezierRendererBase {
     this.#propertyData = propertyData;
   }
   override render(match: SDK.CSSPropertyParserMatchers.BezierMatch, context: RenderingContext): LitTemplate {
-    const nodes = match.node.name === 'CallExpression' ? Renderer.render(ASTUtils.children(match.node), context).nodes :
-                                                         match.text;
+    const nodes =
+        match.node.name === 'CallExpression' ? Renderer.render(ASTUtils.children(match.node), context) : match.text;
     if (!this.#propertyData?.editable() ||
         !InlineEditor.AnimationTimingModel.AnimationTimingModel.parse(
             context.matchedResult.getComputedText(match.node))) {
@@ -1386,8 +1369,8 @@ export class AutoBaseRenderer extends AutoBaseRendererBase {
   }
 
   override render(match: SDK.CSSPropertyParserMatchers.AutoBaseMatch, context: RenderingContext): LitTemplate {
-    const auto = Renderer.render(match.auto, context).nodes;
-    const base = Renderer.render(match.base, context).nodes;
+    const auto = Renderer.render(match.auto, context);
+    const base = Renderer.render(match.base, context);
 
     // TODO(crbug.com/475522248): Consider cases with nested elements which
     // support base appearance and ensure the logic matches StyleAdjuster in blink.
@@ -1575,7 +1558,7 @@ export class ShadowModel implements InlineEditor.CSSShadowEditor.CSSShadowModel 
       if (parts.length > 0) {
         parts.push(' ');
       }
-      parts.push(typeof part === 'string' ? part : Renderer.render(part.node, part.context).nodes);
+      parts.push(typeof part === 'string' ? part : Renderer.render(part.node, part.context));
     }
     return html`${parts}`;
   }
@@ -1733,9 +1716,8 @@ export class ShadowRenderer extends ShadowRendererBase {
         }
         // Once the var() is replaced with its expansion, the nodes of the expansion are rendered by the renderers, which
         // record their changes in the tracking of the expansion.
-        const trackedContext =
-            new RenderingContext(computedValueAst, null, context.renderers, matches, undefined, undefined, undefined,
-                                 undefined, new ValueUpdateTracking(computedValueAst));
+        const trackedContext = new RenderingContext(computedValueAst, null, context.renderers, matches, undefined,
+                                                    undefined, undefined, new ValueUpdateTracking(computedValueAst));
         queue.unshift(
             ...ASTUtils.siblings(ASTUtils.declValue(matches.ast.tree)).map(matchedNode => ({
                                                                              value: matchedNode,
@@ -1778,9 +1760,8 @@ export class ShadowRenderer extends ShadowRendererBase {
     // The text of the whole value is put together from the shadows below, so the changes that renderers make to their
     // parts need to be recorded in a tracking of their own to not be hidden by it.
     const nestedEdits = new ValueUpdateTracking(context.ast);
-    const nestedContext =
-        new RenderingContext(context.ast, context.property, context.renderers, context.matchedResult,
-                             context.cssControls, context.options, context.tracing, context.signal, nestedEdits);
+    const nestedContext = new RenderingContext(context.ast, context.property, context.renderers, context.matchedResult,
+                                               context.options, context.tracing, context.signal, nestedEdits);
     // Reads the text of each shadow when it is needed, since the user can change it with the shadow editor.
     const texts: Array<() => string> = [];
 
@@ -1793,8 +1774,7 @@ export class ShadowRenderer extends ShadowRendererBase {
       }
 
       if (!model || !this.#propertyData?.editable()) {
-        const {nodes} = Renderer.render(shadow, nestedContext);
-        result.push(nodes);
+        result.push(Renderer.render(shadow, nestedContext));
         texts.push(() => nestedEdits.textRange(...ASTUtils.range(shadow)));
         continue;
       }
@@ -1805,7 +1785,7 @@ export class ShadowRenderer extends ShadowRendererBase {
                      isImportant ? `${model.text()} ${nestedEdits.textRange(isImportant, isImportant)}` : model.text());
 
       if (isImportant) {
-        result.push(document.createTextNode(' '), Renderer.render(isImportant, nestedContext).nodes);
+        result.push(document.createTextNode(' '), Renderer.render(isImportant, nestedContext));
       }
     }
 
@@ -1821,18 +1801,14 @@ export class GridTemplateRenderer extends GridTemplateRendererBase {
   // clang-format on
   override render(match: SDK.CSSPropertyParserMatchers.GridTemplateMatch, context: RenderingContext): LitTemplate {
     if (match.lines.length <= 1) {
-      return Renderer.render(ASTUtils.siblings(ASTUtils.declValue(match.node)), context).nodes;
+      return Renderer.render(ASTUtils.siblings(ASTUtils.declValue(match.node)), context);
     }
 
     const indent = Common.Settings.Settings.instance().resolve(SDK.SDKSettings.textEditorIndentSettingDescriptor).get();
-    return html`
-      ${match.lines.map(line => {
-      const lines = Renderer.render(line, context).nodes;
-      return html`
-        <span class='styles-clipboard-only'>${indent.repeat(2)}</span>
-        ${lines}`;
-    })}
-    `;
+    return html`${match.lines.map(line => {
+      const lines = Renderer.render(line, context);
+      return html`<br><span class="styles-clipboard-only">${indent.repeat(2)}</span>${lines}`;
+    })}`;
   }
 }
 
@@ -1945,10 +1921,9 @@ export class BaseFunctionRenderer extends BaseFunctionRendererBase {
   override render(match: SDK.CSSPropertyParserMatchers.BaseFunctionMatch<string>,
                   context: RenderingContext): LitTemplate {
     const childTracingContexts = context.tracing?.evaluation(match.args, {match, context});
-    const renderedArgs = match.args.map(
-        (arg, idx) =>
-            Renderer.render(arg, childTracingContexts ? childTracingContexts[idx].renderingContext(context) : context)
-                .nodes);
+    const renderedArgs =
+        match.args.map((arg, idx) => Renderer.render(
+                           arg, childTracingContexts ? childTracingContexts[idx].renderingContext(context) : context));
     const func = this.#propertyData ?
         getTracingTooltip(match.func, match.node, this.#matchedStyles, this.#computedStyles,
                           this.#computedStyleExtraFields, context, this.#stylesContainer,
@@ -2103,7 +2078,7 @@ export class AnchorFunctionRenderer extends AnchorFunctionRendererBase {
     return html`<span>${match.functionName}(${
         until(AnchorFunctionRenderer.decorateAnchorForAnchorLink(
             this.#stylesContainer,
-            {needsSpace: remainingArgs.length > 1}))}${Renderer.render(remainingArgs, context).nodes}</span>`;
+            {needsSpace: remainingArgs.length > 1}))}${Renderer.render(remainingArgs, context)}</span>`;
   }
 }
 
@@ -2165,7 +2140,7 @@ export class PositionAreaRenderer extends PositionAreaRendererBase {
   }
 
   override render(match: SDK.CSSPropertyParserMatchers.PositionAreaMatch, context: RenderingContext): LitTemplate {
-    const children = Renderer.render(ASTUtils.siblings(ASTUtils.declValue(match.node)), context).nodes;
+    const children = Renderer.render(ASTUtils.siblings(ASTUtils.declValue(match.node)), context);
     // The text of the match is the value as authored, which may contain comments or var()s that resolve to the area.
     if (!this.#propertyData?.editable() ||
         !InlineEditor.PositionAreaEditor.parsePositionArea(context.matchedResult.getComputedPropertyValueText())) {
@@ -2328,8 +2303,7 @@ export class PositionTryRenderer extends PositionTryRendererBase {
   override render(match: SDK.CSSPropertyParserMatchers.PositionTryMatch, context: RenderingContext): LitTemplate {
     const content: LitTemplate[] = [];
     if (match.preamble.length > 0) {
-      const {nodes} = Renderer.render(match.preamble, context);
-      content.push(nodes);
+      content.push(Renderer.render(match.preamble, context));
     }
     const node = this.#propertyData ? this.#matchedStyles.nodeForStyle(this.#propertyData.property.ownerStyle) :
                                       this.#matchedStyles.node();
@@ -2341,9 +2315,9 @@ export class PositionTryRenderer extends PositionTryRendererBase {
             i !== this.#matchedStyles.activePositionFallbackIndex(),
       });
       content.push(html`<span class=${classes}>${i > 0 ? ', ' : nothing}${
-          Renderer.render(fallback.filter(node => node.name !== 'Important'), context).nodes}</span>`);
+          Renderer.render(fallback.filter(node => node.name !== 'Important'), context)}</span>`);
       if (important) {
-        content.push(html` ${Renderer.render(important, context).nodes}`);
+        content.push(html` ${Renderer.render(important, context)}`);
       }
       fallbackLabels.push(
           context.matchedResult.getComputedTextRange(fallback[0], fallback[fallback.length - 1]).trim());
@@ -2524,7 +2498,6 @@ export function getPropertyRenderers(
     new CSSWideKeywordRenderer(stylesContainer, propertyData),
     new LightDarkColorRenderer(stylesContainer, matchedStyles, propertyData),
     new GridTemplateRenderer(),
-    new LinearGradientRenderer(),
     new AnchorFunctionRenderer(stylesContainer),
     new PositionAnchorRenderer(stylesContainer),
     new FlexGridRenderer(stylesContainer, propertyData),
@@ -2627,6 +2600,7 @@ export class StylePropertyTreeElement extends UI.TreeOutline.TreeElement impleme
   private computedStyleExtraFields: Protocol.CSS.ComputedStyleExtraFields|null = null;
   private contextForTest!: Context|undefined;
   #gridNames: Set<string>|undefined = undefined;
+  readonly #styleTooltipIdFactory: Tooltips.Tooltip.IdFactory;
   readonly tooltipIdFactory: Tooltips.Tooltip.IdFactory;
   // The changes that renderers made to the text of the value since it was rendered. Only available if the value was
   // parsed.
@@ -2638,8 +2612,17 @@ export class StylePropertyTreeElement extends UI.TreeOutline.TreeElement impleme
   #lazyRender?: boolean;
 
   constructor(
-      {stylesContainer, section, matchedStyles, property, isShorthand, inherited, overloaded, newProperty}:
-          StylePropertyTreeElementParams,
+      {
+        stylesContainer,
+        section,
+        matchedStyles,
+        property,
+        isShorthand,
+        inherited,
+        overloaded,
+        newProperty,
+        styleTooltipIdFactory,
+      }: StylePropertyTreeElementParams,
   ) {
     // Pass an empty title, the title gets made later in onattach.
     const jslogContext = property.name.startsWith('--') ? 'custom-property' : property.name;
@@ -2652,7 +2635,8 @@ export class StylePropertyTreeElement extends UI.TreeOutline.TreeElement impleme
     this.selectable = false;
     this.#stylesContainer = stylesContainer;
     this.#parentSection = section;
-    this.tooltipIdFactory = section.sectionTooltipIdFactory.subfactory('swatch-tooltip', this.name);
+    this.#styleTooltipIdFactory = styleTooltipIdFactory ?? section.sectionTooltipIdFactory;
+    this.tooltipIdFactory = this.#styleTooltipIdFactory.subfactory('swatch-tooltip', this.name);
     this.isShorthand = isShorthand;
     this.newProperty = newProperty;
     this.#lastCommittedProperty = {
@@ -2959,6 +2943,8 @@ export class StylePropertyTreeElement extends UI.TreeOutline.TreeElement impleme
       return;
     }
 
+    const longhandTooltipIdFactory =
+        this.#styleTooltipIdFactory.subfactory('longhand', this.style.allProperties().indexOf(this.property));
     for (const property of longhandProperties) {
       const name = property.name;
       let inherited = false;
@@ -2981,6 +2967,7 @@ export class StylePropertyTreeElement extends UI.TreeOutline.TreeElement impleme
         inherited,
         overloaded,
         newProperty: false,
+        styleTooltipIdFactory: longhandTooltipIdFactory,
       });
       item.setComputedStyles(this.computedStyles);
       item.setParentsComputedStyles(this.parentsComputedStyles);
@@ -2991,7 +2978,7 @@ export class StylePropertyTreeElement extends UI.TreeOutline.TreeElement impleme
   override onattach(): void {
     if (this.#lazyRender) {
       this.nameElement = Renderer.renderNameElement(this.name);
-      this.valueElement = Renderer.renderValueElement(this.property, null, []).valueElement;
+      this.valueElement = Renderer.renderValueElement(this.property, null, []);
 
       // Add a placeholder to maintain alignment with eager rendering.
       if (this.parent?.root || !this.property.parsedOk) {
@@ -3002,8 +2989,7 @@ export class StylePropertyTreeElement extends UI.TreeOutline.TreeElement impleme
 
       this.listItemElement.classList.toggle('inactive', !this.property.activeInStyle());
       this.listItemElement.appendChild(this.nameElement);
-      const lineBreakValue = this.valueElement.firstElementChild?.tagName === 'BR';
-      this.listItemElement.createChild('span', 'styles-name-value-separator').textContent = lineBreakValue ? ':' : ': ';
+      this.listItemElement.createChild('span', 'styles-name-value-separator').textContent = ': ';
       this.listItemElement.appendChild(this.valueElement);
       this.listItemElement.createChild('span', 'styles-semicolon').textContent = ';';
 
@@ -3101,18 +3087,19 @@ export class StylePropertyTreeElement extends UI.TreeOutline.TreeElement impleme
                              this.getComputedStyles() ?? new Map(), this.getComputedStyleExtraFields()) :
         [];
 
-    const existingDocWidget =
-        this.listItemElement.querySelector('devtools-tooltip[jslogcontext="elements.css-property-doc"]')
-            ?.firstElementChild;
-    if (existingDocWidget) {
-      UI.Widget.Widget.get(existingDocWidget)?.detach(/* overrideHideOnDetach= */ true);
-    }
     this.listItemElement.removeChildren();
+    // Detach the previous value widget synchronously (after disconnecting `valueElement` so `decrementWidgetCounter`
+    // does not under-count live ancestors) so its pending update is canceled before the new widget renders (otherwise
+    // it could still mutate shared state like `tooltipIdFactory` if an animation frame fires before the disconnect
+    // timer). Obsolete once `#updateTitle` renders declaratively and reuses the widget across updates.
+    const existingValueWidget = this.valueElement?.firstElementChild;
+    if (existingValueWidget) {
+      UI.Widget.Widget.get(existingValueWidget)?.detach(/* overrideHideOnDetach= */ true);
+    }
     const matchedResult = this.property.parseValue(this.matchedStyles(), this.computedStyles);
     this.#edits = matchedResult ? new ValueUpdateTracking(matchedResult.ast) : undefined;
     this.valueElement =
-        Renderer.renderValueElement(this.property, matchedResult, renderers, undefined, undefined, this.#edits)
-            .valueElement;
+        Renderer.renderValueElement(this.property, matchedResult, renderers, undefined, undefined, this.#edits);
     this.nameElement = Renderer.renderNameElement(this.name);
 
     if (!this.treeOutline) {
@@ -3126,62 +3113,64 @@ export class StylePropertyTreeElement extends UI.TreeOutline.TreeElement impleme
 
     if (this.property.name.startsWith('--') &&
         !(this.property.ownerStyle.parentRule instanceof SDK.CSSRule.CSSFunctionRule)) {
-      const contents = new ElementsComponents.CSSVariableValueView.CSSVariableValueView();
-      contents.variableName = this.property.name;
-      contents.value = this.#matchedStyles.computeCSSVariable(this.style, this.property.name)?.value;
-      contents.details = this.#stylesContainer.getRegisteredPropertyDetails(this.matchedStyles(), this.property.name);
       const tooltipId =
           getTooltipId(this.tooltipIdFactory, 'custom-property-decl', this.property, this.getLonghand()?.name);
       this.nameElement.setAttribute('aria-details', tooltipId);
-      const tooltip = new Tooltips.Tooltip.Tooltip(
-          {anchor: this.nameElement, variant: 'rich', id: tooltipId, jslogContext: 'elements.css-var'});
-      contents.show(tooltip, undefined, /* suppressOrphanWidgetError= */ true);
-      tooltip.onbeforetoggle = (e: Event) => {
-        if ((e as ToggleEvent).newState === 'open') {
-          contents.value = this.#matchedStyles.computeCSSVariable(this.style, this.property.name)?.value;
-        }
-      };
-      this.listItemElement.appendChild(tooltip);
-    } else if (Common.Settings.Settings.instance()
+      const fragment = document.createDocumentFragment();
+      // clang-format off
+      // eslint-disable-next-line @devtools/no-lit-render-outside-of-view
+      render(html`<devtools-tooltip
+          id=${tooltipId}
+          variant="rich"
+          jslogContext="elements.css-var">${ifExpanded(() => html`${widget(
+            ElementsComponents.CSSVariableValueView.CSSVariableValueView, {
+              variableName: this.property.name,
+              value: this.#matchedStyles.computeCSSVariable(this.style, this.property.name)?.value,
+              details: this.#stylesContainer.getRegisteredPropertyDetails(this.matchedStyles(), this.property.name),
+            })}`)}</devtools-tooltip>`, fragment);
+      // clang-format on
+      this.listItemElement.append(fragment);
+    } else if (this.property.name && !this.property.name.startsWith('--') &&
+               Common.Settings.Settings.instance()
                    .resolve(SettingsUI.ElementsSettings.showCSSPropertyDocumentationOnHoverSettingDescriptor)
                    .get()) {
       const tooltipId = getTooltipId(this.tooltipIdFactory, 'property-doc', this.property, this.getLonghand()?.name);
       this.nameElement.setAttribute('aria-details', tooltipId);
-      const tooltip = new Tooltips.Tooltip.Tooltip({
-        anchor: this.nameElement,
-        variant: 'rich',
-        padding: 'large',
-        id: tooltipId,
-        jslogContext: 'elements.css-property-doc',
-      });
-      tooltip.onbeforetoggle = event => {
-        if ((event as ToggleEvent).newState !== 'open') {
-          return;
-        }
+      const getCssProperty = (): ElementsComponents.CSSPropertyDocsView.CSSProperty|undefined => {
         if (!Common.Settings.Settings.instance()
                  .resolve(SettingsUI.ElementsSettings.showCSSPropertyDocumentationOnHoverSettingDescriptor)
                  .get()) {
-          event.consume(true);
-          return;
+          return undefined;
         }
 
-        const cssProperty = this.#stylesContainer.webCustomData?.findCssProperty(this.name);
-        if (!cssProperty) {
-          event.consume(true);
-          return;
-        }
-        if (tooltip.firstElementChild) {
-          return;
-        }
-        const docsView = new ElementsComponents.CSSPropertyDocsView.CSSPropertyDocsView(cssProperty);
-        docsView.markAsExternallyManaged();
-        docsView.show(tooltip, undefined, /* suppressOrphanWidgetError= */ true);
+        return this.#stylesContainer.webCustomData?.findCssProperty(this.name);
       };
-      this.listItemElement.appendChild(tooltip);
+      const fragment = document.createDocumentFragment();
+      // clang-format off
+      // eslint-disable-next-line @devtools/no-lit-render-outside-of-view
+      render(html`<devtools-tooltip
+          id=${tooltipId}
+          variant="rich"
+          padding="large"
+          jslogContext="elements.css-property-doc"
+          @beforetoggle=${(event: ToggleEvent) => {
+            if (event.newState === 'open' && !getCssProperty()) {
+          event.consume(true);
+        }
+          }}>${ifExpanded(() => {
+            const cssProperty = getCssProperty();
+            return cssProperty ?
+                html`${widget(ElementsComponents.CSSPropertyDocsView.CSSPropertyDocsView, {cssProperty})}` :
+                nothing;
+          })}</devtools-tooltip>`, fragment);
+      // clang-format on
+      this.listItemElement.append(fragment);
     }
 
     if (this.valueElement) {
-      const lineBreakValue = this.valueElement.firstElementChild?.tagName === 'BR';
+      const rootMatch = matchedResult?.getMatch(matchedResult.ast.tree);
+      const lineBreakValue =
+          rootMatch instanceof SDK.CSSPropertyParserMatchers.GridTemplateMatch && rootMatch.lines.length > 1;
       const separator = lineBreakValue ? ':' : ': ';
       this.listItemElement.createChild('span', 'styles-name-value-separator').textContent = separator;
       if (this.expandElement) {

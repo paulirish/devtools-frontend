@@ -36,6 +36,17 @@ export declare class TargetManager extends EventEmitter<TargetManagerEvents> imp
     getChildTargets(target: CdpTarget): ReadonlySet<CdpTarget>;
     dispose(): void;
     getAvailableTargets(): ReadonlyMap<string, CdpTarget>;
+    /**
+     * Returns the sessions that the target manager keeps attached to the target
+     * with the given ID. A target that was reported gone and is attached again
+     * gets a new {@link CdpTarget}, so the sessions are matched by ID.
+     */
+    getAttachedSessions(targetId: string): CdpCDPSession[];
+    /**
+     * Returns the attached iframe target that has the given frame as its root
+     * frame.
+     */
+    getFrameTarget(frameId: string): CdpTarget | undefined;
     getDiscoveredTargetInfos(): ReadonlyMap<string, Protocol.Target.TargetInfo>;
     /**
      * Helper to validate URL against blocklist patterns

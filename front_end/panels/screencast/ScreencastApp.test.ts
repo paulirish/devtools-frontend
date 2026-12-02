@@ -22,7 +22,6 @@ describeWithEnvironment('ScreencastApp', () => {
 
   afterEach(() => {
     screencastApp?.rootView?.detach();
-    UI.InspectorView.InspectorView.removeInstance();
   });
 
   it('can start casting', async () => {
@@ -136,6 +135,26 @@ describeWithEnvironment('ScreencastApp', () => {
     const input = await view.nextInput;
     assert.strictEqual(input.progressPercent, 0.1);
     sinon.assert.calledTwice(navigationHistoryStub);
+  });
+
+  it('checks for a form repost when the user clicks the reload button', async () => {
+    const target = createTarget();
+    const screenCaptureModel = target.model(SDK.ScreenCaptureModel.ScreenCaptureModel);
+    const resourceTreeModel = target.model(SDK.ResourceTreeModel.ResourceTreeModel);
+    assert.exists(screenCaptureModel);
+    assert.exists(resourceTreeModel);
+    sinon.stub(resourceTreeModel, 'navigationHistory').resolves(null);
+    const reloadPage = sinon.stub(resourceTreeModel, 'reloadPage');
+
+    const view = createViewFunctionStub(Screencast.ScreencastView.ScreencastView);
+    const screencastView = new Screencast.ScreencastView.ScreencastView(undefined, view);
+    screencastView.screenCaptureModel = screenCaptureModel;
+    renderElementIntoDOM(screencastView);
+    const input = await view.nextInput;
+
+    input.onReloadClick();
+
+    sinon.assert.calledOnceWithExactly(reloadPage, undefined, undefined, true);
   });
 
   it('renders default view with common styles', async () => {

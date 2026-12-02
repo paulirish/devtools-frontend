@@ -952,6 +952,7 @@ export class NetworkLogView extends NetworkLogViewBase implements
         undefined,
         this.contentElement,
     );
+    this.#columns.updateWaterfallScroller();
   }
 
   #updateGroupByFrame(): void {
@@ -1734,7 +1735,6 @@ export class NetworkLogView extends NetworkLogViewBase implements
   }
 
   // Accessed in web_tests / legacy_test_runner.
-  // eslint-disable-next-line @devtools/prefer-private-class-members
   private didRefreshForTest(): void {
   }
 
@@ -1781,7 +1781,6 @@ export class NetworkLogView extends NetworkLogViewBase implements
     this.scheduleRefresh();
   }
 
-  // TODO(crbug.com/1477668)
   setTextFilterValue(filterString: string): void {
     this.#textFilterUI.setValue(filterString);
     this.#networkHideDataURLSetting.set(false);

@@ -21,10 +21,65 @@ export function getErrorStackOnThePage(this: Error): GetErrorStackOutput {
   return {stack: '', message: this.message};
 }
 
+/**
+ * Options controlling element handle collection in `stringifyObjectOnThePage`.
+ */
+export interface StringifyObjectOptions {
+  maxElements: number;
+  uidPlaceholderPrefix: string;
+}
+
+/**
+ * Snapshot of a page object serialized to JSON alongside collected DOM element
+ * references.
+ *
+ * When `options` is passed to `stringifyObjectOnThePage`, each collected
+ * element's tag in `json` is prefixed with `<uidPlaceholderPrefix><index>__`
+ * matching its position in `elements`. For example, for `$0.children`
+ * containing `<div id="a">` and `<span>`:
+ * - `json`: `'{"0":"<prefix>0__<div id=\"a\"></div>","1":"<prefix>1__<span></span>"}'`
+ * - `elements`: `[<div id="a">, <span>]`
+ *
+ * `elements` is typed as `unknown[]` so DOM types do not leak from
+ * `DOMHelpers.d.ts` into the DOM-free `ai_assistance` foundation module.
+ */
+export interface StringifiedPageObject {
+  json: string|undefined;
+  elements: unknown[];
+}
+
+/**
+ * Placeholder emitted instead of serializing `CSSStyleDeclaration` instances
+ * (such as `getComputedStyle()` or `el.style`), whose hundreds of CSS
+ * properties otherwise exceed the observation byte budget.
+ *
+ * Must not contain characters that `JSON.stringify()` escapes (such as `"`,
+ * `\`, or newlines) so substring checks against raw JSON-encoded output
+ * (for example `'{"styles":"CSSStyleDeclaration (...)"}'`) match verbatim.
+ * Keep identical to the inline string literal in `stringifyObjectOnThePage()`.
+ */
+export const CSS_STYLE_DECLARATION_PLACEHOLDER: string =
+    'CSSStyleDeclaration (not serialized; read specific properties such as style.display or style.getPropertyValue(...) instead)';
+
+/**
+ * Serializes `this` to JSON inside the inspected page through
+ * `RemoteObject#callFunction` with `throwOnSideEffect: true`.
+ *
+ * `RemoteObject#callFunction` sends `stringifyObjectOnThePage.toString()` to
+ * the page, so the function body must remain self-contained (no module-scope
+ * imports or helpers) and side-effect-free.
+ *
+ * When `options` is provided, collects up to `options.maxElements` DOM
+ * `Element` handles in `JSON.stringify` traversal order (replacing repeated
+ * object references with `"(cycle)"` and replacing `CSSStyleDeclaration`
+ * instances with `CSS_STYLE_DECLARATION_PLACEHOLDER`) and prefixes each
+ * collected element tag with `${options.uidPlaceholderPrefix}${index}__`.
+ */
 /* istanbul ignore next */
-export function stringifyObjectOnThePage(this: unknown): string {
+export function stringifyObjectOnThePage(this: unknown, options?: StringifyObjectOptions): StringifiedPageObject {
   const seenBefore = new Map();
-  return JSON.stringify(this, function replacer(this: unknown, key: string, value: unknown) {
+  const elements: Element[] = [];
+  const json: string|undefined = JSON.stringify(this, function replacer(this: unknown, _key: string, value: unknown) {
     if (typeof value === 'object' && value !== null) {
       if (seenBefore.has(value)) {
         return '(cycle)';
@@ -33,26 +88,36 @@ export function stringifyObjectOnThePage(this: unknown): string {
       seenBefore.set(value, true);
     }
 
-    if (value instanceof HTMLElement) {
+    if (value instanceof Element) {
+      let uidPrefix = '';
+      if (options && elements.length < options.maxElements) {
+        uidPrefix = `${options.uidPlaceholderPrefix}${elements.length}__`;
+        elements.push(value);
+      }
       const idAttribute = value.id ? ` id="${value.id}"` : '';
-      const classAttribute = value.classList.value ? ` class="${value.classList.value}"` : '';
+      // Read the raw attribute rather than `classList` to avoid allocating a
+      // DOMTokenList under throwOnSideEffect, and to handle `SVGElement`
+      // uniformly (where `className` is an `SVGAnimatedString`).
+      const classAttr = value.getAttribute('class');
+      const classAttribute = classAttr ? ` class="${classAttr}"` : '';
+      const tag = value.nodeName.toLowerCase();
 
-      return `<${value.nodeName.toLowerCase()}${idAttribute}${classAttribute}>${value.hasChildNodes() ? '...' : ''}</${
-          value.nodeName.toLowerCase()}>`;
+      return `${uidPrefix}<${tag}${idAttribute}${classAttribute}>${value.hasChildNodes() ? '...' : ''}</${tag}>`;
     }
 
-    if (this instanceof CSSStyleDeclaration) {
-      // Do not add number keys to the output.
-      if (!isNaN(Number(key))) {
-        return undefined;
-      }
+    if (value instanceof CSSStyleDeclaration) {
+      // Keep inline and identical to `CSS_STYLE_DECLARATION_PLACEHOLDER`:
+      // `stringifyObjectOnThePage.toString()` runs in the inspected page without module scope.
+      return 'CSSStyleDeclaration (not serialized; read specific properties such as style.display or style.getPropertyValue(...) instead)';
     }
 
     return value;
   });
+  return {json, elements};
 }
 
 const DISALLOWED_CSS_URL_FUNCTION_REGEX = /(?:^|[^a-zA-Z0-9_-])(?:-webkit-image-set|image-set|url|src)\s*\(/i;
+const IMPORTANT_SUFFIX_REGEX = /\s*!\s*important\s*$/i;
 
 function isDisallowedCssValue(value: string): boolean {
   // Reject CSS backslash escapes (`\`) and comment openers (`/*`) outright.
@@ -66,28 +131,37 @@ function isDisallowedCssValue(value: string): boolean {
  * Sanitizes a record of CSS property declarations against the browser's CSS
  * parser and rejects URL-referencing values.
  *
- * 1. Converts camelCase property names to kebab-case.
+ * 1. Drops invalid property names and converts camelCase names to kebab-case.
  * 2. Drops empty values and values containing CSS backslash escapes (`\`),
  *    comment openers (`/*`), or external URL functions (`url()`,
- *    `image-set()`, `-webkit-image-set()`, `src()`) so style edits cannot
- *    trigger outbound network requests.
- * 3. Validates the remaining declarations with `CSSStyleSheet` so unknown
- *    property names and invalid property values are omitted, and re-checks
- *    serialized CSSOM values against `DISALLOWED_CSS_URL_FUNCTION_REGEX`.
+ *    `image-set()`, `-webkit-image-set()`, `src()`).
+ * 3. Validates each remaining declaration with `CSSStyleSheet`, retains valid
+ *    shorthands with empty Blink CSSOM serialization when expanded longhands
+ *    exist, re-checks `cssRule.style.cssText` against
+ *    `DISALLOWED_CSS_URL_FUNCTION_REGEX`, and preserves `!important` priority.
  */
 export async function sanitizeStyleChanges(selector: string,
                                            styles: Record<string, string>): Promise<Record<string, string>> {
-  const cssStyleValue: string[] = [];
+  const kebabStyles: Record<string, string> = {};
+  for (const [rawStyle, value] of Object.entries(styles)) {
+    // Reject empty names and any key that `CSS.escape()` modifies (ASCII
+    // syntax delimiters such as `:`, `;`, `}`, whitespace, control characters,
+    // invalid leading digits, and lone `-`). Run this before `toKebabCase()`,
+    // which strips non-word characters and would otherwise rewrite malformed
+    // keys like `'color: }'` into `'color'`.
+    if (!rawStyle || (typeof CSS !== 'undefined' && CSS.escape(rawStyle) !== rawStyle)) {
+      continue;
+    }
+    kebabStyles[Platform.StringUtilities.toKebabCase(rawStyle)] = value;
+  }
+
   const changedStyles: string[] = [];
-  const kebabStyles = Platform.StringUtilities.toKebabCaseKeys(styles);
   for (const [style, value] of Object.entries(kebabStyles)) {
     // Reject values that reference external URLs or use CSS escapes/comments
     // so style changes cannot trigger outbound network requests.
     if (!value.trim() || isDisallowedCssValue(value)) {
       continue;
     }
-    // Build up the CSS style.
-    cssStyleValue.push(`${style}: ${value};`);
     // Keep track of what style changed to query later.
     changedStyles.push(style);
   }
@@ -100,8 +174,7 @@ export async function sanitizeStyleChanges(selector: string,
   }
 
   const styleSheet = new CSSStyleSheet({disabled: true});
-  // Build up the CSS stylesheet value.
-  await styleSheet.replace(`${selector} { ${cssStyleValue.join(' ')} }`);
+  await styleSheet.replace(`${selector} {}`);
 
   const sanitizedStyles: Record<string, string> = {};
   for (const cssRule of styleSheet.cssRules) {
@@ -109,13 +182,37 @@ export async function sanitizeStyleChanges(selector: string,
       continue;
     }
     for (const style of changedStyles) {
-      const value = cssRule.style.getPropertyValue(style);
-      // Re-check Blink's serialized CSSOM value against URL functions only;
-      // Pass 1 already blocked raw `\` and `/*`, while CSSOM legitimately
-      // inserts `\"` when canonicalizing quoted strings (such as `'"AI"'`).
-      if (value && !DISALLOWED_CSS_URL_FUNCTION_REGEX.test(value)) {
-        sanitizedStyles[style] = value;
+      // Strip at most one trailing `;` and `!important` so interior semicolons
+      // and duplicate `!important` tokens remain in `declarationValue` and are
+      // rejected by `setProperty()`. Clearing `cssText` before `setProperty()`
+      // prevents mixed-priority interference and ensures `length` reflects only
+      // this declaration.
+      const rawValue = kebabStyles[style].trim().replace(/;$/, '');
+      const requestedPriority = IMPORTANT_SUFFIX_REGEX.test(rawValue) ? 'important' : '';
+      const declarationValue = rawValue.replace(IMPORTANT_SUFFIX_REGEX, '').trim();
+      if (!declarationValue) {
+        continue;
       }
+      cssRule.style.cssText = '';
+      cssRule.style.setProperty(style, declarationValue, requestedPriority);
+
+      // Valid all-initial shorthands (such as `border: none` and `all`)
+      // serialize to `''` in Blink, so `length > 0` proves validity because
+      // `cssText` was cleared before `setProperty()`.
+      const value = cssRule.style.getPropertyValue(style).trim();
+      const sanitizedValue = value || (cssRule.style.length > 0 ? declarationValue : '');
+
+      // Re-check `cssRule.style.cssText` against URL functions only (covering
+      // both direct values and expanded shorthand longhands). Pass 1 already
+      // blocked raw `\` and `/*`, while CSSOM legitimately inserts `\"` when
+      // canonicalizing quoted strings (such as `'"AI"'`).
+      if (!sanitizedValue || DISALLOWED_CSS_URL_FUNCTION_REGEX.test(cssRule.style.cssText)) {
+        continue;
+      }
+
+      // Preserve `requestedPriority` directly because `getPropertyPriority()`
+      // returns `''` for `all: unset !important` in Blink.
+      sanitizedStyles[style] = requestedPriority === 'important' ? `${sanitizedValue} !important` : sanitizedValue;
     }
   }
 

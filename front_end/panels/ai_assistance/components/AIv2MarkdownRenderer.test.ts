@@ -16,6 +16,8 @@ import type * as Trace from '../../../models/trace/trace.js';
 import * as Workspace from '../../../models/workspace/workspace.js';
 import {renderElementIntoDOM} from '../../../testing/DOMHelpers.js';
 import {describeWithEnvironment} from '../../../testing/EnvironmentHelpers.js';
+import {expectCall} from '../../../testing/ExpectStubCall.js';
+import {someMutations} from '../../../testing/MutationHelpers.js';
 import {createNetworkRequest} from '../../../testing/NetworkRequestHelpers.js';
 import * as Marked from '../../../third_party/marked/marked.js';
 import * as MarkdownView from '../../../ui/components/markdown_view/markdown_view.js';
@@ -26,50 +28,40 @@ import * as AiAssistance from '../ai_assistance.js';
 const {urlString} = Platform.DevToolsPath;
 
 describeWithEnvironment('AIv2MarkdownRenderer', () => {
-  it('should transform code token for multiline code blocks with `css` language written in the first line', () => {
-    const renderer = new AiAssistance.AIv2MarkdownRenderer({
-      getOriginLock: () => ({status: 'UNINITIALIZED'}),
-    });
-    const templateForTokenStub =
-        sinon.stub(MarkdownView.MarkdownView.MarkdownInsightRenderer.prototype, 'templateForToken');
-    const codeBlock = `\`\`\`
-css
-* {
-color: red;
-}
-\`\`\``;
-    const codeToken = Marked.Marked.lexer(codeBlock)[0] as Marked.Marked.Tokens.Code;
-    assert.isEmpty(codeToken.lang);
-    renderer.renderToken(codeToken);
+  const renderToElem = (string: string, options?: Partial<AiAssistance.AIv2MarkdownRendererOptions>): Element => {
+    const component = new MarkdownView.MarkdownView.MarkdownView();
+    renderElementIntoDOM(component, {allowMultipleChildren: true});
+    component.data = {
+      tokens: Marked.Marked.lexer(string),
+      renderer: new AiAssistance.AIv2MarkdownRenderer({
+        getOriginLock: () => ({status: 'UNINITIALIZED'}),
+        ...options,
+      }),
+    };
+    for (const el of component.shadowRoot?.children ?? []) {
+      if (el.nodeType === Node.ELEMENT_NODE && el.tagName !== 'STYLE') {
+        return el;
+      }
+    }
 
-    sinon.assert.calledWith(templateForTokenStub, sinon.match({
-      lang: 'css',
-      text: `* {
-color: red;
-}`,
-    }));
+    assert.fail('No Element node found');
+  };
+
+  it('inherits bare language tag normalization for multiline code blocks', () => {
+    const codeBlockInput = `\`\`\`
+js
+(function() {
+  return 1;
+})();
+\`\`\``;
+    const elem = renderToElem(codeBlockInput);
+    const codeBlock = elem.querySelector('devtools-code-block');
+    assert.exists(codeBlock);
+    assert.strictEqual(codeBlock.code, '(function() {\n  return 1;\n})();');
+    assert.strictEqual(codeBlock.shadowRoot?.querySelector('.heading-text')?.textContent?.trim(), 'js');
   });
 
   describe('links', () => {
-    const renderToElem = (string: string, options?: Partial<AiAssistance.AIv2MarkdownRendererOptions>): Element => {
-      const component = new MarkdownView.MarkdownView.MarkdownView();
-      renderElementIntoDOM(component, {allowMultipleChildren: true});
-      component.data = {
-        tokens: Marked.Marked.lexer(string),
-        renderer: new AiAssistance.AIv2MarkdownRenderer({
-          getOriginLock: () => ({status: 'UNINITIALIZED'}),
-          ...options,
-        }),
-      };
-      for (const el of component.shadowRoot?.children ?? []) {
-        if (el.nodeType === Node.ELEMENT_NODE && el.tagName !== 'STYLE') {
-          return el;
-        }
-      }
-
-      assert.fail('No Element node found');
-    };
-
     describe('DevTools resources', () => {
       beforeEach(() => {
         AiAssistanceModel.ListSources.ListSourcesTool.reset();
@@ -207,8 +199,8 @@ color: red;
 
         const el = renderToElem('[text](#node-23)', {mainDocumentURL: urlString`https://example.com`});
 
-        // Wait for async rendering.
-        await new Promise(resolve => setTimeout(resolve, 0));
+        // Wait for the `until` directive to render the linkified node.
+        await someMutations(el);
 
         sinon.assert.calledOnce(mockDomModel.pushNodesByBackendIdsToFrontend);
         sinon.assert.calledOnce(linkifyStub);
@@ -217,7 +209,9 @@ color: red;
 
       it('does not linkify nodes if the node belongs to a different origin', async () => {
         const mockNode = sinon.createStubInstance(SDK.DOMModel.DOMNode);
-        mockNode.securityOrigin.returns(SDK.SecurityOrigin.SecurityOrigin.create('https://cross-origin.com'));
+        const originChecked =
+            expectCall(mockNode.securityOrigin,
+                       {fakeFn: () => SDK.SecurityOrigin.SecurityOrigin.create('https://cross-origin.com')});
 
         mockDomModel.pushNodesByBackendIdsToFrontend.resolves(new Map([
           [23 as Protocol.DOM.BackendNodeId, mockNode],
@@ -228,7 +222,7 @@ color: red;
 
         const el = renderToElem('[text](#node-23)', {mainDocumentURL: urlString`https://example.com`});
 
-        await new Promise(resolve => setTimeout(resolve, 0));
+        await originChecked;
 
         sinon.assert.calledOnce(mockDomModel.pushNodesByBackendIdsToFrontend);
         sinon.assert.notCalled(linkifyStub);
@@ -239,7 +233,7 @@ color: red;
       it('restricts linkification by frameId if mainFrameId is provided', async () => {
         const mockNode = sinon.createStubInstance(SDK.DOMModel.DOMNode);
         mockNode.securityOrigin.returns(SDK.SecurityOrigin.SecurityOrigin.create('https://example.com'));
-        mockNode.frameId.returns('frame-123' as Protocol.Page.FrameId);
+        const frameChecked = expectCall(mockNode.frameId, {fakeFn: () => 'frame-123' as Protocol.Page.FrameId});
 
         mockDomModel.pushNodesByBackendIdsToFrontend.resolves(new Map([
           [23 as Protocol.DOM.BackendNodeId, mockNode],
@@ -250,7 +244,7 @@ color: red;
 
         const el = renderToElem('[text](#node-23)', {mainFrameId: 'frame-different'});
 
-        await new Promise(resolve => setTimeout(resolve, 0));
+        await frameChecked;
 
         sinon.assert.calledOnce(mockDomModel.pushNodesByBackendIdsToFrontend);
         sinon.assert.notCalled(linkifyStub);
@@ -269,7 +263,7 @@ color: red;
 
         const el = renderToElem('[text](#path-1,HTML,1,BODY)', {mainDocumentURL: urlString`https://example.com`});
 
-        await new Promise(resolve => setTimeout(resolve, 0));
+        await someMutations(el);
 
         sinon.assert.calledOnce(mockDomModel.pushNodeByPathToFrontend);
         sinon.assert.calledOnce(linkifyStub);
@@ -288,7 +282,7 @@ color: red;
 
         const el = renderToElem('[text](#1,HTML,1,BODY)', {mainDocumentURL: urlString`https://example.com`});
 
-        await new Promise(resolve => setTimeout(resolve, 0));
+        await someMutations(el);
 
         sinon.assert.calledOnce(mockDomModel.pushNodeByPathToFrontend);
         sinon.assert.calledWith(mockDomModel.pushNodeByPathToFrontend, '1,HTML,1,BODY');
@@ -309,7 +303,7 @@ color: red;
 
         const el = renderToElem('`[text](#node-23)`', {mainDocumentURL: urlString`https://example.com`});
 
-        await new Promise(resolve => setTimeout(resolve, 0));
+        await someMutations(el);
 
         sinon.assert.calledOnce(mockDomModel.pushNodesByBackendIdsToFrontend);
         sinon.assert.calledOnce(linkifyStub);

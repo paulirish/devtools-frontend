@@ -21,7 +21,7 @@ import * as Console from './console.js';
 
 describeWithEnvironment('ConsolePinPane', () => {
   it('correctly deletes the second pin when three pins exist', async () => {
-    const consolePinPane = new Console.ConsolePinPane.ConsolePinPane(() => {});
+    const consolePinPane = new Console.ConsolePinPane.ConsolePinPane();
     renderElementIntoDOM(consolePinPane);
     consolePinPane.wasShown();
 
@@ -69,12 +69,11 @@ describeWithEnvironment('ConsolePinPane', () => {
       const dataTransfer = new DataTransfer();
       dataTransfer.setData('text/plain', 'foo');
       dispatchPasteEvent(codeMirror, {clipboardData: dataTransfer, bubbles: true});
-      await new Promise(resolve => setTimeout(resolve, 0));
       return {codeMirror, dataTransfer};
     }
 
     it('shows self-XSS warning which the user can disable', async () => {
-      const consolePinPane = new Console.ConsolePinPane.ConsolePinPane(() => {});
+      const consolePinPane = new Console.ConsolePinPane.ConsolePinPane();
       renderElementIntoDOM(consolePinPane);
       consolePinPane.wasShown();
 
@@ -100,13 +99,13 @@ describeWithEnvironment('ConsolePinPane', () => {
       const allowButton = dialogShadowRoot.querySelector('.button')?.children[0];
       assert.deepEqual(allowButton?.textContent, 'Allow');
       assert.instanceOf(allowButton, Buttons.Button.Button);
+      const settingChanged = new Promise(resolve => setting.addChangeListener(resolve));
       allowButton.click();
-      await new Promise(resolve => setTimeout(resolve, 0));
+      await settingChanged;
 
       assert.isTrue(setting.get());
 
       dispatchPasteEvent(codeMirror, {clipboardData: dataTransfer, bubbles: true});
-      await new Promise(resolve => setTimeout(resolve, 0));
       const dialogContainer = document.body.querySelector<HTMLDivElement>('[data-devtools-glass-pane]');
       assert.isNull(dialogContainer);
     });
@@ -115,7 +114,7 @@ describeWithEnvironment('ConsolePinPane', () => {
       const stub = sinon.stub(Root.Runtime.Runtime, 'queryParam');
       stub.withArgs('disableSelfXssWarnings').returns('true');
 
-      const consolePinPane = new Console.ConsolePinPane.ConsolePinPane(() => {});
+      const consolePinPane = new Console.ConsolePinPane.ConsolePinPane();
       renderElementIntoDOM(consolePinPane);
       consolePinPane.wasShown();
 

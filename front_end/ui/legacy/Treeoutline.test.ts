@@ -7,7 +7,7 @@ import {afterEach, beforeEach, describe, it} from 'mocha';
 import sinon from 'sinon';
 
 import * as Host from '../../core/host/host.js';
-import {dispatchKeyDownEvent, renderElementIntoDOM} from '../../testing/DOMHelpers.js';
+import {dispatchKeyDownEvent, raf, renderElementIntoDOM} from '../../testing/DOMHelpers.js';
 import {setupLocaleHooks} from '../../testing/LocaleHelpers.js';
 import * as Lit from '../../ui/lit/lit.js';
 
@@ -192,6 +192,61 @@ describe('TreeOutline', () => {
 
       assert.isTrue(parent.expanded, 'precondition: the tree item should be expanded');
       sinon.assert.notCalled(statusStub);
+    });
+  });
+
+  describe('deferredScrollIntoView', () => {
+    function createScrollableTree(): {scroller: HTMLElement, items: UI.TreeOutline.TreeElement[]} {
+      // This structure matches the Elements panel: the scroll container has a
+      // top padding and a positioned element is between it and the tree.
+      const scroller = document.createElement('div');
+      scroller.style.cssText = 'overflow: auto; height: 100px; padding: 2px 0 0;';
+      const positionedWrapper = document.createElement('div');
+      positionedWrapper.style.position = 'relative';
+      scroller.appendChild(positionedWrapper);
+      const tree = new UI.TreeOutline.TreeOutlineInShadow();
+      positionedWrapper.appendChild(tree.element);
+      renderElementIntoDOM(scroller);
+      const items = [];
+      for (let i = 0; i < 50; i++) {
+        const item = new UI.TreeOutline.TreeElement(`item ${i}`, false);
+        tree.appendChild(item);
+        items.push(item);
+      }
+      return {scroller, items};
+    }
+
+    function isVisible(scroller: HTMLElement, item: UI.TreeOutline.TreeElement): boolean {
+      const itemRect = item.listItemElement.getBoundingClientRect();
+      const viewRect = scroller.getBoundingClientRect();
+      return itemRect.top >= viewRect.top && itemRect.top < viewRect.bottom;
+    }
+
+    it('does not scroll when the item is visible', async () => {
+      const {scroller, items} = createScrollableTree();
+      scroller.scrollTop = 100;
+      const visibleItem = items.find(item => isVisible(scroller, item) && item !== items[0]);
+      assert.exists(visibleItem);
+      // Skip the first visible item: it can be partially above the viewport.
+      const target = items[items.indexOf(visibleItem) + 1];
+      assert.isTrue(isVisible(scroller, target), 'precondition: the item should be visible');
+
+      for (let i = 0; i < 3; i++) {
+        target.reveal();
+        await raf();
+        assert.strictEqual(scroller.scrollTop, 100);
+      }
+    });
+
+    it('scrolls when the item is not visible', async () => {
+      const {scroller, items} = createScrollableTree();
+      const target = items[40];
+      assert.isFalse(isVisible(scroller, target), 'precondition: the item should not be visible');
+
+      target.reveal();
+      await raf();
+
+      assert.isTrue(isVisible(scroller, target));
     });
   });
 });
@@ -453,7 +508,7 @@ describe('TreeViewElement', () => {
         </ul>`}>
       </devtools-tree>`);
     const disclosureElement = component.shadowRoot?.querySelector('.tree-outline-disclosure');
-    assert.isNotNull(disclosureElement);
+    assert.exists(disclosureElement);
     assert.isTrue(disclosureElement?.classList.contains('custom-disclosure-style'));
   });
 
@@ -1073,6 +1128,106 @@ describe('TreeViewElement', () => {
     assert.isFalse(children[0].selectable);
     assert.isFalse(children[0].selected);
     assert.isNull(treeOutline.selectedTreeElement);
+  });
+
+  it('refreshes a tree item when direct child elements are added or replaced', () => {
+    const container = document.createElement('div');
+    renderElementIntoDOM(container);
+
+    const renderTree = (showIcon: boolean, showAlt: boolean) => {
+      render(html`<devtools-tree .template=${
+                 html`
+            <ul role="tree">
+              <li role="treeitem">${showIcon ? html`<span class="icon">!</span>` : Lit.nothing}${
+                     showAlt ? html`<span class="alt">after</span>` : html`<span class="initial">before</span>`}</li>
+            </ul>`}></devtools-tree>`,
+             container);
+    };
+
+    renderTree(false, false);
+    const component = container.querySelector('devtools-tree')!;
+    component.flushPendingUpdatesForTesting();
+    const [item] = component.getInternalTreeOutlineForTest().rootElement().children();
+    assert.notExists(item.listItemElement.querySelector('.icon'));
+    assert.strictEqual(item.listItemElement.textContent, 'before');
+
+    renderTree(true, true);
+    component.flushPendingUpdatesForTesting();
+    assert.exists(item.listItemElement.querySelector('.icon'));
+    assert.notExists(item.listItemElement.querySelector('.initial'));
+    assert.exists(item.listItemElement.querySelector('.alt'));
+    assert.strictEqual(item.listItemElement.textContent, '!after');
+
+    renderTree(false, false);
+    component.flushPendingUpdatesForTesting();
+    assert.notExists(item.listItemElement.querySelector('.icon'));
+    assert.strictEqual(item.listItemElement.textContent, 'before');
+  });
+
+  it('does not re-clone title elements when only a child group list is added or removed', () => {
+    const container = document.createElement('div');
+    renderElementIntoDOM(container);
+
+    const renderTree = (hasGroup: boolean) => {
+      render(html`<devtools-tree .template=${
+                 html`
+            <ul role="tree">
+              <li role="treeitem"><span class="title-span">Title</span>${
+                     hasGroup ? html`<ul role="group"><li role="treeitem">Child</li></ul>` : Lit.nothing}</li>
+            </ul>`}></devtools-tree>`,
+             container);
+    };
+
+    renderTree(true);
+    const component = container.querySelector('devtools-tree')!;
+    component.flushPendingUpdatesForTesting();
+    const [item] = component.getInternalTreeOutlineForTest().rootElement().children();
+    const initialTitleSpan = item.listItemElement.querySelector('.title-span');
+    assert.exists(initialTitleSpan);
+    assert.isTrue(item.isExpandable());
+
+    renderTree(false);
+    component.flushPendingUpdatesForTesting();
+    assert.isFalse(item.isExpandable());
+    assert.strictEqual(item.listItemElement.querySelector('.title-span'), initialTitleSpan);
+
+    renderTree(true);
+    component.flushPendingUpdatesForTesting();
+    assert.isTrue(item.isExpandable());
+    assert.strictEqual(item.listItemElement.querySelector('.title-span'), initialTitleSpan);
+  });
+
+  it('does not re-clone parent title elements when children are added or removed inside a child group list', () => {
+    const container = document.createElement('div');
+    renderElementIntoDOM(container);
+
+    const renderTree = (children: string[]) => {
+      render(html`<devtools-tree .template=${
+                 html`
+            <ul role="tree">
+              <li role="treeitem" open><span class="title-span">Parent</span><ul role="group">${
+                     children.map(child => html`<li role="treeitem">${child}</li>`)}</ul></li>
+            </ul>`}></devtools-tree>`,
+             container);
+    };
+
+    renderTree(['Child 1']);
+    const component = container.querySelector('devtools-tree')!;
+    component.flushPendingUpdatesForTesting();
+    const [item] = component.getInternalTreeOutlineForTest().rootElement().children();
+    const initialTitleSpan = item.listItemElement.querySelector('.title-span');
+    assert.exists(initialTitleSpan);
+    assert.lengthOf(item.children(), 1);
+
+    renderTree(['Child 1', 'Child 2']);
+    component.flushPendingUpdatesForTesting();
+    assert.lengthOf(item.children(), 2);
+    assert.strictEqual(item.listItemElement.querySelector('.title-span'), initialTitleSpan);
+
+    renderTree(['Child 2']);
+    component.flushPendingUpdatesForTesting();
+    assert.lengthOf(item.children(), 1);
+    assert.strictEqual(item.listItemElement.querySelector('.title-span'), initialTitleSpan);
   });
 });
 

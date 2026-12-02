@@ -33,6 +33,7 @@
  */
 
 import '../../ui/legacy/legacy.js';
+import '../../ui/kit/kit.js';
 
 import * as Common from '../../core/common/common.js';
 import * as Host from '../../core/host/host.js';
@@ -48,15 +49,15 @@ import * as Bindings from '../../models/bindings/bindings.js';
 import * as IssuesManager from '../../models/issues_manager/issues_manager.js';
 import * as Logs from '../../models/logs/logs.js';
 import * as Workspace from '../../models/workspace/workspace.js';
+import * as Buttons from '../../ui/components/buttons/buttons.js';
 import * as CodeHighlighter from '../../ui/components/code_highlighter/code_highlighter.js';
 import * as Highlighting from '../../ui/components/highlighting/highlighting.js';
 import * as IssueCounter from '../../ui/components/issue_counter/issue_counter.js';
 import type * as TextEditor from '../../ui/components/text_editor/text_editor.js';
-import {createIcon} from '../../ui/kit/kit.js';
 import objectValueStyles from '../../ui/legacy/components/object_ui/objectValue.css.js';
-import * as SettingsUI from '../../ui/legacy/components/settings_ui/settings_ui.js';
 import * as Components from '../../ui/legacy/components/utils/utils.js';
 import * as UI from '../../ui/legacy/legacy.js';
+import {Directives, html, type LitTemplate, nothing, render} from '../../ui/lit/lit.js';
 import * as Settings from '../../ui/settings/settings.js';
 import * as VisualLogging from '../../ui/visual_logging/visual_logging.js';
 import {AiCodeCompletionSummaryToolbar} from '../common/common.js';
@@ -64,7 +65,7 @@ import {AiCodeCompletionSummaryToolbar} from '../common/common.js';
 import {ConsoleContextSelector} from './ConsoleContextSelector.js';
 import {ConsoleFilter, FilterType, type LevelsMask} from './ConsoleFilter.js';
 import {ConsolePinPane} from './ConsolePinPane.js';
-import {ConsolePrompt, Events as ConsolePromptEvents} from './ConsolePrompt.js';
+import {ConsolePrompt} from './ConsolePrompt.js';
 import {ConsoleSidebar, Events} from './ConsoleSidebar.js';
 import consoleViewStyles from './consoleView.css.js';
 import {
@@ -162,6 +163,11 @@ const UIStrings = {
    */
   eagerlyEvaluateTextInThePrompt: 'Eagerly evaluate text in the prompt',
   /**
+   * @description Label for a checkbox in the Console settings section that enables evaluating expressions as you type
+   * in the prompt.
+   */
+  eagerEvaluation: 'Eager evaluation',
+  /**
    * @description Description of a setting that controls whether text typed in the console should be autocompleted from commands executed in the local console history.
    */
   autocompleteFromHistory: 'Autocomplete from history',
@@ -169,6 +175,11 @@ const UIStrings = {
    * @description Description of a setting that controls whether user activation is triggered by evaluation'.
    */
   treatEvaluationAsUserActivation: 'Treat evaluation as user activation',
+  /**
+   * @description Label for a checkbox in the Console settings section that allows code executed in the Console to
+   * trigger user activation.
+   */
+  evaluateTriggersUserActivation: 'Treat code evaluation as user action',
   /**
    * @description Text in Console view of the Console panel, indicating that a number of console
    * messages have been hidden.
@@ -293,6 +304,299 @@ const DISCLAIMER_TOOLTIP_ID = 'console-ai-code-completion-disclaimer-tooltip';
 const SPINNER_TOOLTIP_ID = 'console-ai-code-completion-spinner-tooltip';
 const CITATIONS_TOOLTIP_ID = 'console-ai-code-completion-citations-tooltip';
 
+const {widget, widgetRef} = UI.Widget;
+const {bindToAction, bindToSetting} = UI.UIUtils;
+const {ref} = Directives;
+
+export interface SettingsPaneInput {
+  showSettingsPane: boolean;
+  networkMessagesSetting: Common.Settings.Setting<boolean>;
+  monitoringXHREnabledSetting: Common.Settings.Setting<boolean>;
+  preserveConsoleLogSetting: Common.Settings.Setting<boolean>;
+  consoleEagerEvalSetting: Common.Settings.Setting<boolean>;
+  filterByExecutionContextSetting: Common.Settings.Setting<boolean>;
+  consoleHistoryAutocompleteSetting: Common.Settings.Setting<boolean>;
+  groupSimilarSetting: Common.Settings.Setting<boolean>;
+  userActivationEvalSetting: Common.Settings.Setting<boolean>;
+  showCorsErrorsSetting: Common.Settings.Setting<boolean>;
+}
+
+function renderSettingsPane(input: SettingsPaneInput): LitTemplate {
+  // clang-format off
+  return html`<div
+      class="console-settings-pane"
+      ?hidden=${!input.showSettingsPane}
+      role="group"
+      aria-label=${i18nString(UIStrings.consoleSettings)}>
+    <devtools-checkbox
+        title=${i18nString(UIStrings.networkMessages)}
+        ${bindToSetting(input.networkMessagesSetting)}>
+      ${i18nString(UIStrings.networkMessages)}
+    </devtools-checkbox>
+    <devtools-checkbox
+        title=${i18nString(UIStrings.logXMLHttpRequests)}
+        ${bindToSetting(input.monitoringXHREnabledSetting)}>
+      ${i18nString(UIStrings.logXMLHttpRequests)}
+    </devtools-checkbox>
+    <devtools-checkbox
+        title=${i18nString(UIStrings.doNotClearLogOnPageReload)}
+        ${bindToSetting(input.preserveConsoleLogSetting)}>
+      ${i18nString(UIStrings.preserveLog)}
+    </devtools-checkbox>
+    <devtools-checkbox
+        title=${i18nString(UIStrings.eagerlyEvaluateTextInThePrompt)}
+        ${bindToSetting(input.consoleEagerEvalSetting)}>
+      ${i18nString(UIStrings.eagerEvaluation)}
+    </devtools-checkbox>
+    <devtools-checkbox
+        title=${i18nString(UIStrings.onlyShowMessagesFromTheCurrentContext)}
+        ${bindToSetting(input.filterByExecutionContextSetting)}>
+      ${i18nString(UIStrings.selectedContextOnly)}
+    </devtools-checkbox>
+    <devtools-checkbox
+        title=${i18nString(UIStrings.autocompleteFromHistory)}
+        ${bindToSetting(input.consoleHistoryAutocompleteSetting)}>
+      ${i18nString(UIStrings.autocompleteFromHistory)}
+    </devtools-checkbox>
+    <devtools-checkbox
+        title=${i18nString(UIStrings.groupSimilarMessagesInConsole)}
+        ${bindToSetting(input.groupSimilarSetting)}>
+      ${i18nString(UIStrings.groupSimilarMessagesInConsole)}
+    </devtools-checkbox>
+    <devtools-checkbox
+        title=${i18nString(UIStrings.treatEvaluationAsUserActivation)}
+        ${bindToSetting(input.userActivationEvalSetting)}>
+      ${i18nString(UIStrings.evaluateTriggersUserActivation)}
+    </devtools-checkbox>
+    <devtools-checkbox
+        title=${i18nString(UIStrings.showCorsErrorsInConsole)}
+        ${bindToSetting(input.showCorsErrorsSetting)}>
+      ${i18nString(UIStrings.showCorsErrorsInConsole)}
+    </devtools-checkbox>
+  </div>`;
+  // clang-format on
+}
+
+export interface SettingsAndPinPaneInput extends SettingsPaneInput {
+  onPinFocusOut: () => void;
+}
+
+export interface SettingsAndPinPaneOutput {
+  addPin?: (expression: string, userGesture?: boolean) => void;
+}
+
+export type SettingsPaneView =
+    (input: SettingsAndPinPaneInput, output: SettingsAndPinPaneOutput, target: HTMLElement) => void;
+
+export const SETTINGS_PANE_VIEW: SettingsPaneView = (input, output, target) => {
+  // clang-format off
+  render(html`
+    ${renderSettingsPane(input)}
+    <devtools-widget
+        class="console-view-pinpane"
+        ${widget(ConsolePinPane, {focusOut: input.onPinFocusOut})}
+        ${widgetRef(ConsolePinPane, pinPane => {
+          output.addPin = (expression, userGesture) => pinPane.addPin(expression, userGesture);
+        })}>
+    </devtools-widget>`, target);
+  // clang-format on
+};
+
+export interface ProgressViewInput {
+  title: string;
+  worked: number;
+  totalWork: number;
+  onCancel: () => void;
+}
+
+export function renderProgress(progressInput: ProgressViewInput|null): LitTemplate {
+  // clang-format off
+  return progressInput ? html`
+    <devtools-progress
+        .title=${progressInput.title}
+        .worked=${progressInput.worked}
+        .totalWork=${progressInput.totalWork}
+        @canceled=${progressInput.onCancel}>
+    </devtools-progress>` : nothing;
+  // clang-format on
+}
+
+export interface ToolbarViewInput {
+  isSidebarOpen: boolean;
+  onToggleSidebar: () => void;
+  allCollapsed: boolean;
+  onToggleCollapseAll: () => void;
+  contextSelectorToolbarItem: UI.Toolbar.ToolbarItem;
+  textFilterUI: UI.Toolbar.ToolbarInput;
+  levelMenuButton: UI.Toolbar.ToolbarMenuButton;
+  progress: ProgressViewInput|null;
+  issueCounterData: IssueCounter.IssueCounter.IssueCounterData;
+  issueCounterTitle: string;
+  hiddenByFilterCount: number;
+  showSettingsPaneSetting: Common.Settings.Setting<boolean>;
+  filteredMessagesCount: number;
+}
+
+function renderToolbar(input: ToolbarViewInput): LitTemplate {
+  // clang-format off
+  return html`<div class="console-toolbar-container" role="toolbar">
+    <devtools-toolbar class="console-main-toolbar" role="presentation" wrappable jslog=${VisualLogging.toolbar()}>
+      <devtools-button
+          class="toolbar-button"
+          .iconName=${input.isSidebarOpen ? 'left-panel-close' : 'left-panel-open'}
+          .variant=${Buttons.Button.Variant.ICON}
+          .title=${input.isSidebarOpen ? i18nString(UIStrings.hideConsoleSidebar)
+                                       : i18nString(UIStrings.showConsoleSidebar)}
+          .accessibleLabel=${input.isSidebarOpen ? i18nString(UIStrings.hideConsoleSidebar)
+                                                 : i18nString(UIStrings.showConsoleSidebar)}
+          .accessibleExpanded=${input.isSidebarOpen}
+          jslog=${VisualLogging.toggleSubpane('console-sidebar').track({click: true})}
+          @click=${input.onToggleSidebar}>
+      </devtools-button>
+      <devtools-button class="toolbar-button" ${bindToAction('console.clear')}></devtools-button>
+      <devtools-button
+          class="toolbar-button"
+          .iconName=${input.allCollapsed ? 'expand' : 'compress'}
+          .variant=${Buttons.Button.Variant.ICON}
+          .title=${input.allCollapsed ? i18nString(UIStrings.expandAll) : i18nString(UIStrings.collapseAll)}
+          .accessibleLabel=${input.allCollapsed ? i18nString(UIStrings.expandAll) : i18nString(UIStrings.collapseAll)}
+          .jslogContext=${'console.collapse-all'}
+          @click=${input.onToggleCollapseAll}>
+      </devtools-button>
+      <div class="toolbar-divider"></div>
+      ${input.contextSelectorToolbarItem.element}
+      <div class="toolbar-divider"></div>
+      <devtools-button class="toolbar-button" ${bindToAction('console.create-pin')}></devtools-button>
+      <div class="toolbar-divider"></div>
+      ${input.textFilterUI.element}
+      ${input.levelMenuButton.element}
+      <devtools-icon
+          name="info"
+          class="console-sidebar-levels-info"
+          ?hidden=${!input.isSidebarOpen}
+          title=${i18nString(UIStrings.overriddenByFilterSidebar)}>
+      </devtools-icon>
+      <div>
+        ${renderProgress(input.progress)}
+      </div>
+      <div class="toolbar-divider"></div>
+      <devtools-issue-counter
+          id="console-issues-counter"
+          title=${input.issueCounterTitle}
+          jslog=${VisualLogging.counter('issues').track({click: true})}
+          .data=${input.issueCounterData}>
+      </devtools-issue-counter>
+      <div class="toolbar-divider"></div>
+      <div class="toolbar-text dimmed" ?hidden=${!input.hiddenByFilterCount}>
+        ${i18nString(UIStrings.sHidden, {n: input.hiddenByFilterCount})}
+      </div>
+      <devtools-button
+          class="toolbar-button"
+          .iconName=${'gear'}
+          .toggledIconName=${'gear-filled'}
+          .toggleType=${Buttons.Button.ToggleType.PRIMARY}
+          .variant=${Buttons.Button.Variant.ICON_TOGGLE}
+          .title=${i18nString(UIStrings.consoleSettings)}
+          .accessibleLabel=${i18nString(UIStrings.consoleSettings)}
+          .accessibleExpanded=${input.showSettingsPaneSetting.get()}
+          jslog=${VisualLogging.toggleSubpane('console-settings').track({click: true})}
+          ${bindToSetting(input.showSettingsPaneSetting, {jslog: false})}>
+      </devtools-button>
+    </devtools-toolbar>
+    <div
+        class="message-count"
+        aria-live="polite"
+        aria-atomic="false"
+        aria-label=${i18nString(UIStrings.filteredMessagesInConsole, {PH1: input.filteredMessagesCount})}>
+    </div>
+  </div>`;
+  // clang-format on
+}
+
+export type ToolbarView = (input: ToolbarViewInput, output: undefined, target: HTMLElement) => void;
+
+export const TOOLBAR_VIEW: ToolbarView = (input, _output, target) => {
+  render(renderToolbar(input), target);
+};
+
+export interface ViewportFooterInput {
+  aiCodeCompletionConfig?: TextEditor.AiCodeCompletionProvider.AiCodeCompletionConfig;
+  addCompletionsFromHistory: boolean;
+  onPromptPageUp: () => void;
+  onPromptShortcut: (shortcut: number) => boolean;
+  onPromptFocusIn: () => void;
+  onPromptTextChanged: () => void;
+}
+
+export interface ViewportFooterOutput {
+  focusPrompt?: () => void;
+  hasPromptFocus?: () => boolean;
+  insertPromptText?: (text: string) => void;
+  clearPrompt?: () => void;
+  clearPromptAutocomplete?: () => void;
+  clearPromptHistory?: () => void;
+  pushPromptHistoryItem?: (item: string) => void;
+  getPromptHistoryLength?: () => number;
+  clearAiCodeCompletionCache?: () => void;
+  moveCaretToEndOfPrompt?: () => void;
+  showSelfXssWarning?: () => void;
+  getBelowEditorHeight?: () => number;
+  scrollPromptIntoView?: () => void;
+  isTargetInPrompt?: (node: Node) => boolean;
+}
+
+export type ViewportFooterView = (input: ViewportFooterInput, output: ViewportFooterOutput, target: HTMLElement) =>
+    void;
+
+export const VIEWPORT_FOOTER_VIEW: ViewportFooterView =
+    (input: ViewportFooterInput, output: ViewportFooterOutput, target: HTMLElement): void => {
+      // clang-format off
+      render(html`
+        <div id="console-prompt" class="source-code" ${ref(el => {
+          output.scrollPromptIntoView = el instanceof HTMLElement ? () => el.scrollIntoView(true) : undefined;
+          output.isTargetInPrompt = el instanceof HTMLElement ? n => n.isSelfOrDescendant(el) : undefined;
+        })}>
+          <devtools-widget
+              @keydown=${{
+                handleEvent: (event: KeyboardEvent) => {
+                  if (event.key === 'PageUp') {
+                    input.onPromptPageUp();
+                    return;
+                  }
+                  const shortcut = UI.KeyboardShortcut.KeyboardShortcut.makeKeyFromEvent(event);
+                  if (input.onPromptShortcut(shortcut)) {
+                    void VisualLogging.logKeyDown(event.currentTarget, event, 'clear-prompt');
+                    event.preventDefault();
+                  }
+                },
+                capture: true,
+              }}
+              @focusin=${input.onPromptFocusIn}
+              @text-changed=${input.onPromptTextChanged}
+              ${widget(ConsolePrompt, {
+                aiCodeCompletionConfig: input.aiCodeCompletionConfig,
+                addCompletionsFromHistoryEnabled: input.addCompletionsFromHistory,
+              })}
+              ${widgetRef(ConsolePrompt, prompt => {
+                output.focusPrompt = () => prompt.focus();
+                output.hasPromptFocus = () => prompt.hasFocus();
+                output.insertPromptText = text => prompt.insertText(text);
+                output.clearPrompt = () => prompt.clear();
+                output.clearPromptAutocomplete = () => prompt.clearAutocomplete();
+                output.clearPromptHistory = () => prompt.history().clear();
+                output.pushPromptHistoryItem = item => prompt.history().pushHistoryItem(item);
+                output.getPromptHistoryLength = () => prompt.history().length();
+                output.clearAiCodeCompletionCache = () => prompt.clearAiCodeCompletionCache();
+                output.moveCaretToEndOfPrompt = () => prompt.moveCaretToEndOfPrompt();
+                output.showSelfXssWarning = () => prompt.showSelfXssWarning();
+                output.getBelowEditorHeight = () => prompt.belowEditorHeight();
+              })}>
+          </devtools-widget>
+        </div>
+        <div class="console-view-fix-select-all" aria-hidden="true">.</div>`, target);
+      // clang-format on
+    };
+
 export class ConsoleView extends UI.Widget.VBox implements
     UI.SearchableView.Searchable, ConsoleViewportProvider,
     SDK.TargetManager.SDKModelObserver<SDK.ConsoleModel.ConsoleModel> {
@@ -311,58 +615,81 @@ export class ConsoleView extends UI.Widget.VBox implements
   private searchRegex!: RegExp|null;
   private groupableMessages: Map<string, ConsoleViewMessage[]>;
   private readonly groupableMessageTitle: Map<string, ConsoleViewMessage>;
-  private readonly shortcuts: Map<number, (e: KeyboardEvent) => void>;
+  private readonly shortcuts: Map<number, () => void>;
   private regexMatchRanges: RegexMatchRange[];
   private readonly consoleContextSelector: ConsoleContextSelector;
-  private readonly filterStatusText: UI.Toolbar.ToolbarText;
   private readonly showSettingsPaneSetting: Common.Settings.Setting<boolean>;
-  private readonly showSettingsPaneButton: UI.Toolbar.ToolbarSettingToggle;
-  private readonly progressToolbarItem: UI.Toolbar.ToolbarItem;
   private readonly groupSimilarSetting: Common.Settings.Setting<boolean>;
   private readonly showCorsErrorsSetting: Common.Settings.Setting<boolean>;
   private readonly timestampsSetting: Common.Settings.Setting<boolean>;
   private readonly consoleHistoryAutocompleteSetting: Common.Settings.Setting<boolean>;
+  readonly #monitoringXHREnabledSetting: Common.Settings.Setting<boolean>;
+  readonly #consoleEagerEvalSetting: Common.Settings.Setting<boolean>;
+  readonly #preserveConsoleLogSetting: Common.Settings.Setting<boolean>;
+  readonly #userActivationEvalSetting: Common.Settings.Setting<boolean>;
+  readonly #settingsPaneContainer = document.createElement('div');
   private selfXssWarningDisabledSetting: Common.Settings.Setting<boolean>;
-  readonly pinPane: ConsolePinPane;
   private viewport: ConsoleViewport;
   private messagesElement: HTMLElement;
-  private messagesCountElement: HTMLElement;
   private viewportThrottler: Common.Throttler.Throttler;
   private pendingBatchResize: boolean;
   private readonly onMessageResizedBound:
       (e: Common.EventTarget.EventTargetEvent<HTMLElement|UI.TreeOutline.TreeElement>) => void;
-  private readonly promptElement: HTMLElement;
   private readonly linkifier: Components.Linkifier.Linkifier;
   private consoleMessages: ConsoleViewMessage[];
   private consoleGroupStarts: ConsoleGroupViewMessage[];
-  private prompt: ConsolePrompt;
   private immediatelyFilterMessagesForTest?: boolean;
   private maybeDirtyWhileMuted?: boolean;
   private scheduledRefreshPromiseForTest?: Promise<void>;
+  #scheduledIssueToolbarUpdatePromiseForTest?: Promise<void>;
   private needsFullUpdate?: boolean;
   private buildHiddenCacheTimeout?: number;
   private searchShouldJumpBackwards?: boolean;
-  private searchProgressIndicator?: UI.ProgressIndicator.ProgressIndicator;
+  private searchProgressIndicator?: Common.Progress.Progress;
+  #progress: Common.Progress.Progress|null = null;
   #searchTimeoutId?: number;
   private muteViewportUpdates?: boolean;
   private waitForScrollTimeout?: number;
-  private issueCounter: IssueCounter.IssueCounter.IssueCounter;
+  #issueCounterData: IssueCounter.IssueCounter.IssueCounterData;
+  #issueCounterTitle = '';
   private pendingSidebarMessages: ConsoleViewMessage[] = [];
+  #pendingPromptHistoryItems: string[] = [];
+  #pendingClearHistory = false;
+  #pendingPromptText: string|null = null;
+  #pendingPins: Array<{expression: string, userGesture?: boolean}> = [];
   private userHasOpenedSidebarAtLeastOnce = false;
   private issueToolbarThrottle: Common.Throttler.Throttler;
   private requestResolver = new Logs.RequestResolver.RequestResolver(Logs.NetworkLog.NetworkLog.instance());
   private issueResolver =
       new IssuesManager.IssueResolver.IssueResolver(IssuesManager.IssuesManager.IssuesManager.instance());
   #isDetached = false;
+  #disposed = false;
+  #needsRefilterOnShow = false;
+  readonly #refilterMessages: () => Promise<void>;
   #onIssuesCountUpdateBound = this.#onIssuesCountUpdate.bind(this);
-  #collapseAllButton: UI.Toolbar.ToolbarButton;
+  #onUpdateMessageListSettingChanged = (): void => this.updateMessageList();
+  #onShowSettingsPaneChanged = (): void => this.requestUpdate();
+  #onSinkMessageAdded = ({data: message}: Common.EventTarget.EventTargetEvent<Common.Console.Message>): void => {
+    this.addSinkMessage(message);
+  };
   #allCollapsed = false;
   aiCodeCompletionConfig?: TextEditor.AiCodeCompletionProvider.AiCodeCompletionConfig;
   private aiCodeCompletionSummaryToolbarContainer?: HTMLElement;
   private aiCodeCompletionSummaryToolbar?: AiCodeCompletionSummaryToolbar.AiCodeCompletionSummaryToolbar;
+  readonly #settingsPaneView: SettingsPaneView;
+  readonly #toolbarView: ToolbarView;
+  readonly #viewportFooterView: ViewportFooterView;
+  readonly #settingsPaneOutput: SettingsAndPinPaneOutput = {};
+  readonly #footerOutput: ViewportFooterOutput = {};
+  readonly #onPinFocusOut = (): void => this.focusPrompt();
+  #hasRenderedOnce = false;
 
-  constructor(viewportThrottlerTimeout: number) {
+  constructor(viewportThrottlerTimeout: number, settingsPaneView: SettingsPaneView = SETTINGS_PANE_VIEW,
+              toolbarView: ToolbarView = TOOLBAR_VIEW, viewportFooterView: ViewportFooterView = VIEWPORT_FOOTER_VIEW) {
     super();
+    this.#settingsPaneView = settingsPaneView;
+    this.#toolbarView = toolbarView;
+    this.#viewportFooterView = viewportFooterView;
     this.setMinimumSize(0, 35);
     // We register the SymbolizedErrorWidget styles here because many web and e2e
     // tests use `deepTextContent`, which would also include <style> tags if they
@@ -379,8 +706,8 @@ export class ConsoleView extends UI.Widget.VBox implements
     this.isSidebarOpen = false;
     this.filter = new ConsoleViewFilter(this.onFilterChanged.bind(this));
 
-    this.consoleToolbarContainer = this.element.createChild('div', 'console-toolbar-container');
-    this.consoleToolbarContainer.role = 'toolbar';
+    this.consoleToolbarContainer = this.element.createChild('div');
+    this.consoleToolbarContainer.style.display = 'contents';
     this.splitWidget = new UI.SplitWidget.SplitWidget(true /* isVertical */, false /* secondIsSidebar */,
                                                       'console.sidebar.width', 100);
     this.splitWidget.setMainWidget(this.#searchableView);
@@ -413,6 +740,7 @@ export class ConsoleView extends UI.Widget.VBox implements
       }
       this.filter.setLevelMenuOverridden(this.isSidebarOpen);
       this.onFilterChanged();
+      this.requestUpdate();
     });
     this.contentsElement = this.#searchableView.element;
     this.element.classList.add('console-view');
@@ -429,51 +757,17 @@ export class ConsoleView extends UI.Widget.VBox implements
 
     this.consoleContextSelector = new ConsoleContextSelector();
 
-    this.filterStatusText = new UI.Toolbar.ToolbarText();
-    this.filterStatusText.element.classList.add('dimmed');
     this.showSettingsPaneSetting =
         Common.Settings.Settings.instance().createSetting('console-show-settings-toolbar', false);
-    this.showSettingsPaneButton = new UI.Toolbar.ToolbarSettingToggle(
-        this.showSettingsPaneSetting, 'gear', i18nString(UIStrings.consoleSettings), 'gear-filled');
-    this.showSettingsPaneButton.element.setAttribute(
-        'jslog', `${VisualLogging.toggleSubpane('console-settings').track({click: true})}`);
-    this.progressToolbarItem = new UI.Toolbar.ToolbarItem(document.createElement('div'));
     this.groupSimilarSetting =
         Common.Settings.Settings.instance().resolve(Settings.ConsoleSettings.consoleGroupSimilarSettingDescriptor);
-    this.groupSimilarSetting.addChangeListener(() => this.updateMessageList());
+    this.groupSimilarSetting.addChangeListener(this.#onUpdateMessageListSettingChanged);
 
     this.showCorsErrorsSetting =
         Common.Settings.Settings.instance().resolve(Settings.ConsoleSettings.consoleShowsCorsErrorsSettingDescriptor);
-    this.showCorsErrorsSetting.addChangeListener(() => this.updateMessageList());
+    this.showCorsErrorsSetting.addChangeListener(this.#onUpdateMessageListSettingChanged);
 
-    const toolbar = this.consoleToolbarContainer.createChild('devtools-toolbar', 'console-main-toolbar');
-    toolbar.setAttribute('jslog', `${VisualLogging.toolbar()}`);
-    toolbar.role = 'presentation';
-    toolbar.wrappable = true;
-    toolbar.appendToolbarItem(this.splitWidget.createShowHideSidebarButton(
-        i18nString(UIStrings.showConsoleSidebar), i18nString(UIStrings.hideConsoleSidebar),
-        i18nString(UIStrings.consoleSidebarShown), i18nString(UIStrings.consoleSidebarHidden), 'console-sidebar'));
-    toolbar.appendToolbarItem(UI.Toolbar.Toolbar.createActionButton('console.clear'));
-    this.#collapseAllButton =
-        new UI.Toolbar.ToolbarButton(i18nString(UIStrings.collapseAll), 'compress', undefined, 'console.collapse-all');
-    this.#collapseAllButton.addEventListener(UI.Toolbar.ToolbarButton.Events.CLICK, this.#toggleCollapseAll, this);
-    toolbar.appendToolbarItem(this.#collapseAllButton);
-    toolbar.appendSeparator();
-    toolbar.appendToolbarItem(this.consoleContextSelector.toolbarItem());
-    toolbar.appendSeparator();
-    const liveExpressionButton = UI.Toolbar.Toolbar.createActionButton('console.create-pin');
-    toolbar.appendToolbarItem(liveExpressionButton);
-    toolbar.appendSeparator();
-    toolbar.appendToolbarItem(this.filter.textFilterUI);
-    toolbar.appendToolbarItem(this.filter.levelMenuButton);
-    toolbar.appendToolbarItem(this.filter.levelMenuButtonInfo);
-    toolbar.appendToolbarItem(this.progressToolbarItem);
-    toolbar.appendSeparator();
-    this.issueCounter = new IssueCounter.IssueCounter.IssueCounter();
-    this.issueCounter.id = 'console-issues-counter';
-    this.issueCounter.setAttribute('jslog', `${VisualLogging.counter('issues').track({click: true})}`);
-    const issuesToolbarItem = new UI.Toolbar.ToolbarItem(this.issueCounter);
-    this.issueCounter.data = {
+    this.#issueCounterData = {
       clickHandler: () => {
         Host.userMetrics.issuesPanelOpenedFrom(Host.UserMetrics.IssueOpener.STATUS_BAR_ISSUES_COUNTER);
         void UI.ViewManager.ViewManager.instance().showView('issues-pane');
@@ -482,12 +776,8 @@ export class ConsoleView extends UI.Widget.VBox implements
       accessibleName: i18nString(UIStrings.issueToolbarTooltipGeneral),
       displayMode: IssueCounter.IssueCounter.DisplayMode.OMIT_EMPTY,
     };
-    toolbar.appendToolbarItem(issuesToolbarItem);
-    toolbar.appendSeparator();
-    toolbar.appendToolbarItem(this.filterStatusText);
-    toolbar.appendToolbarItem(this.showSettingsPaneButton);
 
-    const monitoringXHREnabledSetting =
+    this.#monitoringXHREnabledSetting =
         Common.Settings.Settings.instance().resolve(SDK.SDKSettings.monitoringXHREnabledSettingDescriptor);
     this.timestampsSetting =
         Common.Settings.Settings.instance().resolve(Settings.ConsoleSettings.consoleTimestampsEnabledSettingDescriptor);
@@ -496,54 +786,15 @@ export class ConsoleView extends UI.Widget.VBox implements
     this.selfXssWarningDisabledSetting = Common.Settings.Settings.instance().createSetting(
         'disable-self-xss-warning', false, Common.Settings.SettingStorageType.SYNCED);
 
-    const settingsPane = this.contentsElement.createChild('div', 'console-settings-pane');
-    UI.ARIAUtils.setLabel(settingsPane, i18nString(UIStrings.consoleSettings));
-    UI.ARIAUtils.markAsGroup(settingsPane);
-
-    const consoleEagerEvalSetting =
+    this.#consoleEagerEvalSetting =
         Common.Settings.Settings.instance().resolve(Settings.ConsoleSettings.consoleEagerEvalSettingDescriptor);
-    const preserveConsoleLogSetting =
+    this.#preserveConsoleLogSetting =
         Common.Settings.Settings.instance().resolve(SDK.SDKSettings.preserveConsoleLogSettingDescriptor);
-    const userActivationEvalSetting =
+    this.#userActivationEvalSetting =
         Common.Settings.Settings.instance().resolve(SDK.SDKSettings.consoleUserActivationEvalSettingDescriptor);
-    settingsPane.append(
-        SettingsUI.SettingsUI.createSettingCheckbox(
-            i18nString(UIStrings.networkMessages), this.filter.networkMessagesSetting,
-            Settings.SettingUIRegistration.resolve(this.filter.networkMessagesSetting.descriptor()).title),
-        SettingsUI.SettingsUI.createSettingCheckbox(i18nString(UIStrings.logXMLHttpRequests),
-                                                    monitoringXHREnabledSetting),
-        SettingsUI.SettingsUI.createSettingCheckbox(i18nString(UIStrings.preserveLog), preserveConsoleLogSetting,
-                                                    i18nString(UIStrings.doNotClearLogOnPageReload)),
-        SettingsUI.SettingsUI.createSettingCheckbox(
-            Settings.SettingUIRegistration.resolve(consoleEagerEvalSetting.descriptor()).title, consoleEagerEvalSetting,
-            i18nString(UIStrings.eagerlyEvaluateTextInThePrompt)),
-        SettingsUI.SettingsUI.createSettingCheckbox(i18nString(UIStrings.selectedContextOnly),
-                                                    this.filter.filterByExecutionContextSetting,
-                                                    i18nString(UIStrings.onlyShowMessagesFromTheCurrentContext)),
-        SettingsUI.SettingsUI.createSettingCheckbox(
-            Settings.SettingUIRegistration.resolve(this.consoleHistoryAutocompleteSetting.descriptor()).title,
-            this.consoleHistoryAutocompleteSetting, i18nString(UIStrings.autocompleteFromHistory)),
-        SettingsUI.SettingsUI.createSettingCheckbox(
-            Settings.SettingUIRegistration.resolve(this.groupSimilarSetting.descriptor()).title,
-            this.groupSimilarSetting, i18nString(UIStrings.groupSimilarMessagesInConsole)),
-        SettingsUI.SettingsUI.createSettingCheckbox(
-            Settings.SettingUIRegistration.resolve(userActivationEvalSetting.descriptor()).title,
-            userActivationEvalSetting, i18nString(UIStrings.treatEvaluationAsUserActivation)),
-        SettingsUI.SettingsUI.createSettingCheckbox(
-            Settings.SettingUIRegistration.resolve(this.showCorsErrorsSetting.descriptor()).title,
-            this.showCorsErrorsSetting, i18nString(UIStrings.showCorsErrorsInConsole)),
-    );
-
-    if (!this.showSettingsPaneSetting.get()) {
-      settingsPane.classList.add('hidden');
-    }
-    this.showSettingsPaneSetting.addChangeListener(
-        () => settingsPane.classList.toggle('hidden', !this.showSettingsPaneSetting.get()));
-
-    this.pinPane = new ConsolePinPane(() => this.prompt.focus());
-    this.pinPane.element.classList.add('console-view-pinpane');
-    this.pinPane.element.classList.remove('flex-auto');
-    this.pinPane.show(this.contentsElement);
+    this.#settingsPaneContainer.style.display = 'contents';
+    this.contentsElement.appendChild(this.#settingsPaneContainer);
+    this.showSettingsPaneSetting.addChangeListener(this.#onShowSettingsPaneChanged);
 
     this.viewport = new ConsoleViewport(this);
     this.viewport.setStickToBottom(true);
@@ -557,22 +808,11 @@ export class ConsoleView extends UI.Widget.VBox implements
       this.messagesElement.addEventListener(type, this.messagesPasted.bind(this), true);
     });
 
-    this.messagesCountElement = this.consoleToolbarContainer.createChild('div', 'message-count');
-    UI.ARIAUtils.markAsPoliteLiveRegion(this.messagesCountElement, false);
-
     this.viewportThrottler = new Common.Throttler.Throttler(viewportThrottlerTimeout);
     this.pendingBatchResize = false;
     this.onMessageResizedBound = (e: Common.EventTarget.EventTargetEvent<HTMLElement|UI.TreeOutline.TreeElement>) => {
       void this.onMessageResized(e);
     };
-
-    this.promptElement = this.messagesElement.createChild('div', 'source-code');
-    this.promptElement.id = 'console-prompt';
-
-    // FIXME: This is a workaround for the selection machinery bug. See crbug.com/410899
-    const selectAllFixer = this.messagesElement.createChild('div', 'console-view-fix-select-all');
-    selectAllFixer.textContent = '.';
-    UI.ARIAUtils.setHidden(selectAllFixer, true);
 
     this.registerShortcuts();
 
@@ -582,9 +822,18 @@ export class ConsoleView extends UI.Widget.VBox implements
     // All relevant live locations are created by the same linkifier, so it is enough to subscribe to
     // the linkifiers live location change event.
     const throttler = new Common.Throttler.Throttler(100);
-    const refilterMessages = (): Promise<void> => throttler.schedule(async () => this.onFilterChanged());
+    this.#refilterMessages = (): Promise<void> => throttler.schedule(async () => {
+      if (this.#disposed) {
+        return;
+      }
+      if (this.#isDetached) {
+        this.#needsRefilterOnShow = true;
+        return;
+      }
+      this.onFilterChanged();
+    });
     this.linkifier = new Components.Linkifier.Linkifier(UI.UIUtils.MaxLengthForDisplayedURLsInConsole);
-    this.linkifier.addEventListener(Components.Linkifier.Events.LIVE_LOCATION_UPDATED, refilterMessages);
+    this.linkifier.addEventListener(Components.Linkifier.Events.LIVE_LOCATION_UPDATED, this.#refilterMessages);
 
     this.consoleMessages = [];
     this.consoleGroupStarts = [];
@@ -617,26 +866,15 @@ export class ConsoleView extends UI.Widget.VBox implements
         } :
         undefined;
 
-    this.prompt = new ConsolePrompt(this.aiCodeCompletionConfig);
-    this.prompt.show(this.promptElement);
-    this.prompt.element.addEventListener('keydown', this.promptKeyDown.bind(this), true);
-    this.prompt.addEventListener(ConsolePromptEvents.TEXT_CHANGED, this.promptTextChanged, this);
-
     this.messagesElement.addEventListener('keydown', this.messagesKeyDown.bind(this), false);
-    this.prompt.element.addEventListener('focusin', () => {
-      if (this.isScrolledToBottom()) {
-        this.viewport.setStickToBottom(true);
-      }
-    });
 
     this.consoleHistoryAutocompleteSetting.addChangeListener(this.consoleHistoryAutocompleteChanged, this);
-
-    this.consoleHistoryAutocompleteChanged();
 
     this.updateFilterStatus();
     this.timestampsSetting.addChangeListener(this.consoleTimestampsSettingChanged, this);
 
     this.registerWithMessageSink();
+    this.requestUpdate();
 
     UI.Context.Context.instance().addFlavorChangeListener(SDK.RuntimeModel.ExecutionContext,
                                                           this.executionContextChanged, this);
@@ -671,6 +909,115 @@ export class ConsoleView extends UI.Widget.VBox implements
                                    this.#onIssuesCountUpdateBound);
   }
 
+  #createProgressViewInput(): ProgressViewInput|null {
+    const progress = this.#progress;
+    if (!progress) {
+      return null;
+    }
+    return {
+      title: progress.title ?? '',
+      worked: progress.worked,
+      totalWork: progress.totalWork,
+      onCancel: () => {
+        progress.canceled = true;
+      },
+    };
+  }
+
+  override performUpdate(): void {
+    if (this.#disposed) {
+      return;
+    }
+    this.#settingsPaneView({
+      showSettingsPane: this.showSettingsPaneSetting.get(),
+      networkMessagesSetting: this.filter.networkMessagesSetting,
+      monitoringXHREnabledSetting: this.#monitoringXHREnabledSetting,
+      preserveConsoleLogSetting: this.#preserveConsoleLogSetting,
+      consoleEagerEvalSetting: this.#consoleEagerEvalSetting,
+      filterByExecutionContextSetting: this.filter.filterByExecutionContextSetting,
+      consoleHistoryAutocompleteSetting: this.consoleHistoryAutocompleteSetting,
+      groupSimilarSetting: this.groupSimilarSetting,
+      userActivationEvalSetting: this.#userActivationEvalSetting,
+      showCorsErrorsSetting: this.showCorsErrorsSetting,
+      onPinFocusOut: this.#onPinFocusOut,
+    },
+                           this.#settingsPaneOutput, this.#settingsPaneContainer);
+    if (this.#pendingPins.length > 0 && this.#settingsPaneOutput.addPin) {
+      for (const {expression, userGesture} of this.#pendingPins) {
+        this.#settingsPaneOutput.addPin(expression, userGesture);
+      }
+      this.#pendingPins = [];
+    }
+    this.#toolbarView({
+      isSidebarOpen: this.isSidebarOpen,
+      onToggleSidebar: this.#onToggleSidebar,
+      allCollapsed: this.#allCollapsed,
+      onToggleCollapseAll: () => this.#toggleCollapseAll(),
+      contextSelectorToolbarItem: this.consoleContextSelector.toolbarItem(),
+      textFilterUI: this.filter.textFilterUI,
+      levelMenuButton: this.filter.levelMenuButton,
+      progress: this.#createProgressViewInput(),
+      issueCounterData: this.#issueCounterData,
+      issueCounterTitle: this.#issueCounterTitle,
+      hiddenByFilterCount: this.hiddenByFilterCount,
+      showSettingsPaneSetting: this.showSettingsPaneSetting,
+      filteredMessagesCount: this.visibleViewMessages.length,
+    },
+                      undefined, this.consoleToolbarContainer);
+    this.#renderViewportFooter();
+    this.#hasRenderedOnce = true;
+  }
+
+  #renderViewportFooter(): void {
+    this.#viewportFooterView({
+      aiCodeCompletionConfig: this.aiCodeCompletionConfig,
+      addCompletionsFromHistory: this.consoleHistoryAutocompleteSetting.get(),
+      onPromptPageUp: () => this.updateStickToBottomOnWheel(),
+      onPromptShortcut: shortcut => {
+        const handler = this.shortcuts.get(shortcut);
+        if (!handler) {
+          return false;
+        }
+        handler();
+        return true;
+      },
+      onPromptFocusIn: () => {
+        if (this.isScrolledToBottom()) {
+          this.viewport.setStickToBottom(true);
+        }
+      },
+      onPromptTextChanged: () => this.promptTextChanged(),
+    },
+                             this.#footerOutput, this.viewport.footerElement());
+    if (this.#pendingClearHistory && this.#footerOutput.clearPromptHistory) {
+      this.#pendingClearHistory = false;
+      this.#footerOutput.clearPromptHistory();
+      this.#footerOutput.clearAiCodeCompletionCache?.();
+    }
+    if (this.#pendingPromptHistoryItems.length > 0 && this.#footerOutput.pushPromptHistoryItem) {
+      for (const item of this.#pendingPromptHistoryItems) {
+        this.#footerOutput.pushPromptHistoryItem(item);
+      }
+      this.#pendingPromptHistoryItems = [];
+      if ((this.#footerOutput.getPromptHistoryLength?.() ?? 0) >= MIN_HISTORY_LENGTH_FOR_DISABLING_SELF_XSS_WARNING &&
+          !this.selfXssWarningDisabledSetting.get()) {
+        this.selfXssWarningDisabledSetting.set(true);
+      }
+    }
+    if (this.#pendingPromptText !== null && this.#footerOutput.insertPromptText) {
+      const text = this.#pendingPromptText;
+      this.#pendingPromptText = null;
+      this.#footerOutput.insertPromptText(text);
+      this.focusPrompt();
+    }
+  }
+
+  readonly #onToggleSidebar = (): void => {
+    const isShown = this.splitWidget.toggleSidebar();
+    UI.ARIAUtils.LiveAnnouncer.alert(isShown ? i18nString(UIStrings.consoleSidebarShown) :
+                                               i18nString(UIStrings.consoleSidebarHidden));
+  };
+
   static clearConsoleViewInstanceForTest(): void {
     consoleViewInstance = null;
   }
@@ -680,6 +1027,15 @@ export class ConsoleView extends UI.Widget.VBox implements
       consoleViewInstance = new ConsoleView(opts?.viewportThrottlerTimeout ?? 50);
     }
     return consoleViewInstance;
+  }
+
+  addPin(expression: string, userGesture?: boolean): void {
+    if (this.#settingsPaneOutput.addPin) {
+      this.#settingsPaneOutput.addPin(expression, userGesture);
+    } else {
+      this.#pendingPins.push({expression, userGesture});
+      this.requestUpdate();
+    }
   }
 
   createAiCodeCompletionSummaryToolbar(): void {
@@ -715,7 +1071,7 @@ export class ConsoleView extends UI.Widget.VBox implements
 
   clearConsole(): void {
     SDK.ConsoleModel.ConsoleModel.requestClearMessages(SDK.TargetManager.TargetManager.instance());
-    this.prompt.clearAiCodeCompletionCache();
+    this.#footerOutput.clearAiCodeCompletionCache?.();
   }
 
   collapseAll(): void {
@@ -746,6 +1102,7 @@ export class ConsoleView extends UI.Widget.VBox implements
     }
     this.#allCollapsed = !this.#allCollapsed;
     this.#updateCollapseAllButton();
+    this.requestUpdate();
   }
 
   #updateCollapseAllButton(): void {
@@ -765,18 +1122,16 @@ export class ConsoleView extends UI.Widget.VBox implements
       }
     }
     this.#allCollapsed = !hasExpandedMessages && hasCollapsedMessages;
-    if (this.#allCollapsed) {
-      this.#collapseAllButton.setGlyph('expand');
-      this.#collapseAllButton.setTitle(i18nString(UIStrings.expandAll));
-    } else {
-      this.#collapseAllButton.setGlyph('compress');
-      this.#collapseAllButton.setTitle(i18nString(UIStrings.collapseAll));
-    }
   }
 
   #onIssuesCountUpdate(): void {
-    void this.issueToolbarThrottle.schedule(async () => this.updateIssuesToolbarItem());
+    this.#scheduledIssueToolbarUpdatePromiseForTest =
+        this.issueToolbarThrottle.schedule(async () => this.updateIssuesToolbarItem());
     this.issuesCountUpdatedForTest();
+  }
+
+  getScheduledIssueToolbarUpdatePromiseForTest(): Promise<void>|undefined {
+    return this.#scheduledIssueToolbarUpdatePromiseForTest;
   }
 
   issuesCountUpdatedForTest(): void {
@@ -794,9 +1149,16 @@ export class ConsoleView extends UI.Widget.VBox implements
   }
 
   private onFilterChanged(): void {
+    if (this.#disposed) {
+      return;
+    }
     this.filter.currentFilter.levelsMask =
         this.isSidebarOpen ? ConsoleFilter.allLevelsFilterValue() : this.filter.messageLevelFiltersSetting.get();
     this.cancelBuildHiddenCache();
+    if (this.#isDetached) {
+      this.#needsRefilterOnShow = true;
+      return;
+    }
     if (this.immediatelyFilterMessagesForTest) {
       for (const viewMessage of this.consoleMessages) {
         this.computeShouldMessageBeVisible(viewMessage);
@@ -811,17 +1173,40 @@ export class ConsoleView extends UI.Widget.VBox implements
     this.immediatelyFilterMessagesForTest = true;
   }
 
+  // Accessed in web_tests and browser_tests (Tests.js), including before ConsoleView is shown.
+  get prompt(): ConsolePrompt {
+    const queryPrompt = (): ConsolePrompt|undefined =>
+        this.viewport.footerElement()
+            .querySelector<UI.Widget.WidgetElement<ConsolePrompt>>('#console-prompt > devtools-widget')
+            ?.getWidget();
+    let mounted = queryPrompt();
+    if (!mounted) {
+      this.#renderViewportFooter();
+      mounted = queryPrompt();
+    }
+    if (!mounted) {
+      throw new Error('ConsolePrompt widget is not mounted');
+    }
+    return mounted;
+  }
+
   searchableView(): UI.SearchableView.SearchableView {
     return this.#searchableView;
   }
 
   clearHistory(): void {
-    this.prompt.history().clear();
-    this.prompt.clearAiCodeCompletionCache();
+    this.#pendingPromptHistoryItems = [];
+    if (this.#footerOutput.clearPromptHistory) {
+      this.#footerOutput.clearPromptHistory();
+      this.#footerOutput.clearAiCodeCompletionCache?.();
+    } else {
+      this.#pendingClearHistory = true;
+      this.requestUpdate();
+    }
   }
 
   private consoleHistoryAutocompleteChanged(): void {
-    this.prompt.setAddCompletionsFromHistory(this.consoleHistoryAutocompleteSetting.get());
+    this.requestUpdate();
   }
 
   itemCount(): number {
@@ -842,9 +1227,7 @@ export class ConsoleView extends UI.Widget.VBox implements
 
   private registerWithMessageSink(): void {
     Common.Console.Console.instance().messages().forEach(this.addSinkMessage, this);
-    Common.Console.Console.instance().addEventListener(Common.Console.Events.MESSAGE_ADDED, ({data: message}) => {
-      this.addSinkMessage(message);
-    }, this);
+    Common.Console.Console.instance().addEventListener(Common.Console.Events.MESSAGE_ADDED, this.#onSinkMessageAdded);
   }
 
   private addSinkMessage(message: Common.Console.Message): void {
@@ -875,7 +1258,7 @@ export class ConsoleView extends UI.Widget.VBox implements
   }
 
   private executionContextChanged(): void {
-    this.prompt.clearAutocomplete();
+    this.#footerOutput.clearPromptAutocomplete?.();
   }
 
   override willHide(): void {
@@ -884,6 +1267,22 @@ export class ConsoleView extends UI.Widget.VBox implements
   }
 
   dispose(): void {
+    this.#disposed = true;
+    this.#needsRefilterOnShow = false;
+    this.cancelBuildHiddenCache();
+    this.linkifier.removeEventListener(Components.Linkifier.Events.LIVE_LOCATION_UPDATED, this.#refilterMessages);
+    this.linkifier.dispose();
+    this.filter.dispose();
+    this.consoleContextSelector.dispose();
+    this.groupSimilarSetting.removeChangeListener(this.#onUpdateMessageListSettingChanged);
+    this.showCorsErrorsSetting.removeChangeListener(this.#onUpdateMessageListSettingChanged);
+    this.showSettingsPaneSetting.removeChangeListener(this.#onShowSettingsPaneChanged);
+    this.consoleHistoryAutocompleteSetting.removeChangeListener(this.consoleHistoryAutocompleteChanged, this);
+    this.timestampsSetting.removeChangeListener(this.consoleTimestampsSettingChanged, this);
+    Common.Console.Console.instance().removeEventListener(Common.Console.Events.MESSAGE_ADDED,
+                                                          this.#onSinkMessageAdded);
+    UI.Context.Context.instance().removeFlavorChangeListener(SDK.RuntimeModel.ExecutionContext,
+                                                             this.executionContextChanged, this);
     SDK.TargetManager.TargetManager.instance().removeModelListener(
         SDK.ConsoleModel.ConsoleModel, SDK.ConsoleModel.Events.ConsoleCleared, this.consoleCleared, this);
     SDK.TargetManager.TargetManager.instance().removeModelListener(
@@ -907,8 +1306,17 @@ export class ConsoleView extends UI.Widget.VBox implements
                                      this.#onIssuesCountUpdateBound);
     }
     this.#isDetached = false;
+    if (this.#needsRefilterOnShow) {
+      this.#needsRefilterOnShow = false;
+      this.onFilterChanged();
+    }
     this.updateIssuesToolbarItem();
     this.viewport.refresh();
+    if (!this.#hasRenderedOnce) {
+      this.performUpdate();
+    } else {
+      this.requestUpdate();
+    }
   }
 
   override focus(): void {
@@ -920,10 +1328,10 @@ export class ConsoleView extends UI.Widget.VBox implements
   }
 
   focusPrompt(): void {
-    if (!this.prompt.hasFocus()) {
+    if (!this.#footerOutput.hasPromptFocus?.()) {
       const oldStickToBottom = this.viewport.stickToBottom();
       const oldScrollTop = this.viewport.element.scrollTop;
-      this.prompt.focus();
+      this.#footerOutput.focusPrompt?.();
       this.viewport.setStickToBottom(oldStickToBottom);
       this.viewport.element.scrollTop = oldScrollTop;
     }
@@ -935,8 +1343,13 @@ export class ConsoleView extends UI.Widget.VBox implements
    * "Edit and resend as fetch".
    */
   insertIntoPrompt(text: string): void {
-    this.prompt.insertText(text);
-    this.focusPrompt();
+    if (this.#footerOutput.insertPromptText) {
+      this.#footerOutput.insertPromptText(text);
+      this.focusPrompt();
+    } else {
+      this.#pendingPromptText = text;
+      this.requestUpdate();
+    }
   }
 
   override restoreScrollPositions(): void {
@@ -959,7 +1372,7 @@ export class ConsoleView extends UI.Widget.VBox implements
   }
 
   private hidePromptSuggestBox(): void {
-    this.prompt.clearAutocomplete();
+    this.#footerOutput.clearPromptAutocomplete?.();
   }
 
   private async invalidateViewport(): Promise<void> {
@@ -979,6 +1392,10 @@ export class ConsoleView extends UI.Widget.VBox implements
 
   override onDetach(): void {
     this.#isDetached = true;
+    if (this.buildHiddenCacheTimeout) {
+      this.cancelBuildHiddenCache();
+      this.#needsRefilterOnShow = true;
+    }
     const issuesManager = IssuesManager.IssuesManager.IssuesManager.instance();
     issuesManager.removeEventListener(IssuesManager.IssuesManager.Events.ISSUES_COUNT_UPDATED,
                                       this.#onIssuesCountUpdateBound);
@@ -995,12 +1412,17 @@ export class ConsoleView extends UI.Widget.VBox implements
         i18nString(UIStrings.issueToolbarClickToView, {issueEnumeration});
     const issuesTitleGeneral = i18nString(UIStrings.issueToolbarTooltipGeneral);
     const issuesTitle = `${issuesTitleGeneral} ${issuesTitleGotoIssues}`;
-    UI.Tooltip.Tooltip.install(this.issueCounter, issuesTitle);
-    this.issueCounter.data = {
-      ...this.issueCounter.data,
-      leadingText: i18nString(UIStrings.issuesWithColon, {n: manager.numberOfIssues()}),
+    const leadingText = i18nString(UIStrings.issuesWithColon, {n: manager.numberOfIssues()});
+    if (this.#issueCounterTitle === issuesTitle && this.#issueCounterData.leadingText === leadingText) {
+      return;
+    }
+    this.#issueCounterTitle = issuesTitle;
+    this.#issueCounterData = {
+      ...this.#issueCounterData,
+      leadingText,
       accessibleName: issuesTitle,
     };
+    this.requestUpdate();
   }
 
   private scheduleViewportRefresh(): void {
@@ -1019,16 +1441,15 @@ export class ConsoleView extends UI.Widget.VBox implements
   private immediatelyScrollToBottom(): void {
     // This will scroll viewport and trigger its refresh.
     this.viewport.setStickToBottom(true);
-    this.promptElement.scrollIntoView(true);
+    this.#footerOutput.scrollPromptIntoView?.();
   }
 
   private updateFilterStatus(): void {
     if (this.hiddenByFilterCount === this.lastShownHiddenByFilterCount) {
       return;
     }
-    this.filterStatusText.setText(i18nString(UIStrings.sHidden, {n: this.hiddenByFilterCount}));
-    this.filterStatusText.setVisible(Boolean(this.hiddenByFilterCount));
     this.lastShownHiddenByFilterCount = this.hiddenByFilterCount;
+    this.requestUpdate();
   }
 
   private onConsoleMessageAdded(event: Common.EventTarget.EventTargetEvent<SDK.ConsoleModel.ConsoleMessage>): void {
@@ -1059,10 +1480,14 @@ export class ConsoleView extends UI.Widget.VBox implements
     this.consoleMessages.splice(insertAt, 0, viewMessage);
 
     if (message.type === SDK.ConsoleModel.FrontendMessageType.Command) {
-      this.prompt.history().pushHistoryItem(message.messageText);
-      if (this.prompt.history().length() >= MIN_HISTORY_LENGTH_FOR_DISABLING_SELF_XSS_WARNING &&
-          !this.selfXssWarningDisabledSetting.get()) {
-        this.selfXssWarningDisabledSetting.set(true);
+      if (this.#footerOutput.pushPromptHistoryItem) {
+        this.#footerOutput.pushPromptHistoryItem(message.messageText);
+        if ((this.#footerOutput.getPromptHistoryLength?.() ?? 0) >= MIN_HISTORY_LENGTH_FOR_DISABLING_SELF_XSS_WARNING &&
+            !this.selfXssWarningDisabledSetting.get()) {
+          this.selfXssWarningDisabledSetting.set(true);
+        }
+      } else {
+        this.#pendingPromptHistoryItems.push(message.messageText);
       }
     } else if (message.type !== SDK.ConsoleModel.FrontendMessageType.Result) {
       // Maintain group tree.
@@ -1310,7 +1735,7 @@ export class ConsoleView extends UI.Widget.VBox implements
     this.consoleGroupStarts = [];
     this.aiCodeCompletionSummaryToolbar?.clearCitations();
     if (hadFocus) {
-      this.prompt.focus();
+      this.#footerOutput.focusPrompt?.();
     }
     UI.ARIAUtils.LiveAnnouncer.alert(i18nString(UIStrings.consoleCleared));
   }
@@ -1318,7 +1743,7 @@ export class ConsoleView extends UI.Widget.VBox implements
   private handleContextMenuEvent(event: Event): void {
     const contextMenu = new UI.ContextMenu.ContextMenu(event);
     const eventTarget = (event.target as Node);
-    if (eventTarget.isSelfOrDescendant(this.promptElement)) {
+    if (this.#footerOutput.isTargetInPrompt?.(eventTarget)) {
       void contextMenu.show();
       return;
     }
@@ -1381,16 +1806,23 @@ export class ConsoleView extends UI.Widget.VBox implements
                                                       Date.now()) as Platform.DevToolsPath.RawPathString;
     const stream = new Bindings.FileUtils.FileOutputStream(Workspace.FileManager.FileManager.instance());
 
-    const progressIndicator = document.createElement('devtools-progress');
-    progressIndicator.title = i18nString(UIStrings.writingFile);
-    progressIndicator.totalWork = this.itemCount();
+    const progress = new Common.Progress.Progress();
+    progress.title = i18nString(UIStrings.writingFile);
+    progress.totalWork = this.itemCount();
+    const progressIndicator = new Common.Progress.ProgressProxy(progress, () => {
+      if (this.#progress === progress) {
+        this.#progress = null;
+      }
+      this.requestUpdate();
+    }, () => this.requestUpdate());
 
     const chunkSize = 350;
 
     if (!await stream.open(filename)) {
       return;
     }
-    this.progressToolbarItem.element.appendChild(progressIndicator);
+    this.#progress = progress;
+    this.requestUpdate();
 
     let messageIndex = 0;
     while (messageIndex < this.itemCount() && !progressIndicator.canceled) {
@@ -1435,6 +1867,9 @@ export class ConsoleView extends UI.Widget.VBox implements
   }
 
   private buildHiddenCache(startIndex: number, viewMessages: ConsoleViewMessage[]): void {
+    if (this.#disposed) {
+      return;
+    }
     const startTime = Date.now();
     let i;
     for (i = startIndex; i < viewMessages.length; ++i) {
@@ -1445,6 +1880,7 @@ export class ConsoleView extends UI.Widget.VBox implements
     }
 
     if (i === viewMessages.length) {
+      delete this.buildHiddenCacheTimeout;
       this.updateMessageList();
       return;
     }
@@ -1492,8 +1928,7 @@ export class ConsoleView extends UI.Widget.VBox implements
     this.highlightMatch(this.currentMatchRangeIndex, false);  // Re-highlight current match without scrolling.
     this.#updateCollapseAllButton();
     this.viewport.invalidate();
-    this.messagesCountElement.setAttribute(
-        'aria-label', i18nString(UIStrings.filteredMessagesInConsole, {PH1: this.visibleViewMessages.length}));
+    this.requestUpdate();
   }
 
   private addGroupableMessagesToEnd(): void {
@@ -1566,7 +2001,7 @@ export class ConsoleView extends UI.Widget.VBox implements
     if (!this.messagesElement.hasSelection()) {
       const clickedOutsideMessageList = target === this.messagesElement;
       if (clickedOutsideMessageList) {
-        this.prompt.moveCaretToEndOfPrompt();
+        this.#footerOutput.moveCaretToEndOfPrompt?.();
         this.focusPrompt();
       }
     }
@@ -1579,7 +2014,7 @@ export class ConsoleView extends UI.Widget.VBox implements
         this.messagesElement.hasSelection()) {
       return;
     }
-    this.prompt.moveCaretToEndOfPrompt();
+    this.#footerOutput.moveCaretToEndOfPrompt?.();
     this.focusPrompt();
   }
 
@@ -1587,12 +2022,12 @@ export class ConsoleView extends UI.Widget.VBox implements
     if (!Root.Runtime.Runtime.queryParam('isChromeForTesting') &&
         !Root.Runtime.Runtime.queryParam('disableSelfXssWarnings') && !this.selfXssWarningDisabledSetting.get()) {
       event.preventDefault();
-      this.prompt.showSelfXssWarning();
+      this.#footerOutput.showSelfXssWarning?.();
     }
     if (UI.UIUtils.isEditing()) {
       return;
     }
-    this.prompt.focus();
+    this.#footerOutput.focusPrompt?.();
   }
 
   private registerShortcuts(): void {
@@ -1600,24 +2035,8 @@ export class ConsoleView extends UI.Widget.VBox implements
                        this.clearPromptBackwards.bind(this));
   }
 
-  private clearPromptBackwards(e: KeyboardEvent): void {
-    this.prompt.clear();
-    void VisualLogging.logKeyDown(e.currentTarget, e, 'clear-prompt');
-  }
-
-  private promptKeyDown(event: Event): void {
-    const keyboardEvent = (event as KeyboardEvent);
-    if (keyboardEvent.key === 'PageUp') {
-      this.updateStickToBottomOnWheel();
-      return;
-    }
-
-    const shortcut = UI.KeyboardShortcut.KeyboardShortcut.makeKeyFromEvent(keyboardEvent);
-    const handler = this.shortcuts.get(shortcut);
-    if (handler) {
-      handler(keyboardEvent);
-      keyboardEvent.preventDefault();
-    }
+  private clearPromptBackwards(): void {
+    this.#footerOutput.clearPrompt?.();
   }
 
   private printResult(result: SDK.RemoteObject.RemoteObject|null,
@@ -1674,10 +2093,17 @@ export class ConsoleView extends UI.Widget.VBox implements
       this.searchShouldJumpBackwards = Boolean(jumpBackwards);
     }
 
-    this.searchProgressIndicator = document.createElement('devtools-progress');
-    this.searchProgressIndicator.title = i18nString(UIStrings.searching);
-    this.searchProgressIndicator.totalWork = this.visibleViewMessages.length;
-    this.progressToolbarItem.element.appendChild(this.searchProgressIndicator);
+    const progress = new Common.Progress.Progress();
+    progress.title = i18nString(UIStrings.searching);
+    progress.totalWork = this.visibleViewMessages.length;
+    this.searchProgressIndicator = new Common.Progress.ProgressProxy(progress, () => {
+      if (this.#progress === progress) {
+        this.#progress = null;
+      }
+      this.requestUpdate();
+    }, () => this.requestUpdate());
+    this.#progress = progress;
+    this.requestUpdate();
 
     this.#search(0);
   }
@@ -1840,7 +2266,7 @@ export class ConsoleView extends UI.Widget.VBox implements
 
   private isScrolledToBottom(): boolean {
     const distanceToPromptEditorBottom = this.messagesElement.scrollHeight - this.messagesElement.scrollTop -
-        this.messagesElement.clientHeight - this.prompt.belowEditorHeight();
+        this.messagesElement.clientHeight - (this.#footerOutput.getBelowEditorHeight?.() ?? 0);
     return distanceToPromptEditorBottom <= 2;
   }
 
@@ -1873,7 +2299,6 @@ export class ConsoleViewFilter {
   currentFilter: ConsoleFilter;
   private levelLabels: Map<Protocol.Log.LogEntryLevel, string>;
   readonly levelMenuButton: UI.Toolbar.ToolbarMenuButton;
-  readonly levelMenuButtonInfo: UI.Toolbar.ToolbarItem;
 
   constructor(filterChangedCallback: () => void) {
     this.filterChanged = filterChangedCallback;
@@ -1884,9 +2309,9 @@ export class ConsoleViewFilter {
     this.filterByExecutionContextSetting = Common.Settings.Settings.instance().resolve(
         Settings.ConsoleSettings.selectedContextFilterEnabledSettingDescriptor);
 
-    this.messageLevelFiltersSetting.addChangeListener(this.onFilterChanged.bind(this));
-    this.networkMessagesSetting.addChangeListener(this.onFilterChanged.bind(this));
-    this.filterByExecutionContextSetting.addChangeListener(this.onFilterChanged.bind(this));
+    this.messageLevelFiltersSetting.addChangeListener(this.onFilterChanged, this);
+    this.networkMessagesSetting.addChangeListener(this.onFilterChanged, this);
+    this.filterByExecutionContextSetting.addChangeListener(this.onFilterChanged, this);
     UI.Context.Context.instance().addFlavorChangeListener(SDK.RuntimeModel.ExecutionContext, this.onFilterChanged,
                                                           this);
 
@@ -1915,13 +2340,8 @@ export class ConsoleViewFilter {
 
     this.levelMenuButton =
         new UI.Toolbar.ToolbarMenuButton(this.appendLevelMenuItems.bind(this), undefined, undefined, 'log-level');
-    const levelMenuButtonInfoIcon = createIcon('info', 'console-sidebar-levels-info');
-    levelMenuButtonInfoIcon.title = i18nString(UIStrings.overriddenByFilterSidebar);
-    this.levelMenuButtonInfo = new UI.Toolbar.ToolbarItem(levelMenuButtonInfoIcon);
-    this.levelMenuButtonInfo.setVisible(false);
-
     this.updateLevelMenuButtonText();
-    this.messageLevelFiltersSetting.addChangeListener(this.updateLevelMenuButtonText.bind(this));
+    this.messageLevelFiltersSetting.addChangeListener(this.updateLevelMenuButtonText, this);
   }
 
   onMessageAdded(message: SDK.ConsoleModel.ConsoleMessage): void {
@@ -1942,7 +2362,6 @@ export class ConsoleViewFilter {
 
   setLevelMenuOverridden(overridden: boolean): void {
     this.levelMenuButton.setEnabled(!overridden);
-    this.levelMenuButtonInfo.setVisible(overridden);
     if (overridden) {
       this.levelMenuButton.setText(i18nString(UIStrings.customLevels));
     } else {
@@ -2064,6 +2483,15 @@ export class ConsoleViewFilter {
     this.textFilterUI.setValue('');
     this.onFilterChanged();
   }
+
+  dispose(): void {
+    this.messageLevelFiltersSetting.removeChangeListener(this.onFilterChanged, this);
+    this.messageLevelFiltersSetting.removeChangeListener(this.updateLevelMenuButtonText, this);
+    this.networkMessagesSetting.removeChangeListener(this.onFilterChanged, this);
+    this.filterByExecutionContextSetting.removeChangeListener(this.onFilterChanged, this);
+    UI.Context.Context.instance().removeFlavorChangeListener(SDK.RuntimeModel.ExecutionContext, this.onFilterChanged,
+                                                             this);
+  }
 }
 
 export class ActionDelegate implements UI.ActionRegistration.ActionDelegate {
@@ -2092,7 +2520,7 @@ export class ActionDelegate implements UI.ActionRegistration.ActionDelegate {
         ConsoleView.instance().clearHistory();
         return true;
       case 'console.create-pin':
-        ConsoleView.instance().pinPane.addPin('', true /* userGesture */);
+        ConsoleView.instance().addPin('', true /* userGesture */);
         return true;
     }
     return false;

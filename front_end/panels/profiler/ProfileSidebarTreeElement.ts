@@ -1,13 +1,10 @@
 // Copyright 2020 The Chromium Authors
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
-/* eslint-disable @devtools/no-imperative-dom-api */
 
 import type * as Common from '../../core/common/common.js';
 import * as i18n from '../../core/i18n/i18n.js';
-import * as Buttons from '../../ui/components/buttons/buttons.js';
 import * as UI from '../../ui/legacy/legacy.js';
-import * as VisualLogging from '../../ui/visual_logging/visual_logging.js';
 
 import {
   type DataDisplayDelegate,
@@ -25,136 +22,119 @@ const UIStrings = {
 const str_ = i18n.i18n.registerUIStrings('panels/profiler/ProfileSidebarTreeElement.ts', UIStrings);
 const i18nString = i18n.i18n.getLocalizedString.bind(undefined, str_);
 
-export class ProfileSidebarTreeElement extends UI.TreeOutline.TreeElement {
-  readonly iconElement: HTMLDivElement;
-  readonly titlesElement: HTMLDivElement;
-  readonly menuElement: Buttons.Button.Button;
-  titleContainer: HTMLElement;
-  override titleElement: HTMLElement;
-  subtitleElement: HTMLElement;
+export class ProfileSidebarTreeElement {
   readonly className: string;
-  small: boolean;
   readonly dataDisplayDelegate: DataDisplayDelegate;
   profile: ProfileHeader;
-  editing: UI.InplaceEditor.Controller|null;
-  constructor(dataDisplayDelegate: DataDisplayDelegate, profile: ProfileHeader, className: string) {
-    super('', false, 'profile-item');
-    this.iconElement = document.createElement('div');
-    this.iconElement.classList.add('icon');
-    this.titlesElement = document.createElement('div');
-    this.titlesElement.classList.add('titles');
-    this.titlesElement.classList.add('no-subtitle');
-    this.titlesElement.setAttribute('jslog', `${VisualLogging.value('title').track({dblclick: true, change: true})}`);
-    this.titleContainer = this.titlesElement.createChild('span', 'title-container');
-    this.titleElement = this.titleContainer.createChild('span', 'title');
-    this.subtitleElement = this.titlesElement.createChild('span', 'subtitle');
+  isEditing = false;
+  small = false;
+  wait = false;
+  mainTitle: string;
+  subtitle = '';
+  hasStatusSubtitle = false;
+  readonly #onStateChange?: () => void;
 
-    this.menuElement = new Buttons.Button.Button();
-    this.menuElement.data = {
-      variant: Buttons.Button.Variant.ICON,
-      iconName: 'dots-vertical',
-      title: i18nString(UIStrings.profileOptions),
-    };
-    this.menuElement.tabIndex = -1;
-    this.menuElement.addEventListener('click', this.handleContextMenuEvent.bind(this));
-    this.menuElement.setAttribute('jslog', `${VisualLogging.dropDown('profile-options').track({click: true})}`);
-    UI.Tooltip.Tooltip.install(this.menuElement, i18nString(UIStrings.profileOptions));
-
-    this.titleElement.textContent = profile.title;
-    this.className = className;
-    this.small = false;
+  constructor(
+      dataDisplayDelegate: DataDisplayDelegate,
+      profile: ProfileHeader,
+      className: string,
+      onStateChange?: () => void,
+  ) {
     this.dataDisplayDelegate = dataDisplayDelegate;
     this.profile = profile;
+    this.className = className;
+    this.mainTitle = profile.title;
+    this.#onStateChange = onStateChange;
     profile.addEventListener(ProfileHeaderEvents.UPDATE_STATUS, this.updateStatus, this);
-    this.editing = null;
+    profile.addEventListener(ProfileHeaderEvents.PROFILE_TITLE_CHANGED, this.#onProfileTitleChanged, this);
+  }
+
+  get profileOptionsTitle(): Common.UIString.LocalizedString {
+    return i18nString(UIStrings.profileOptions);
+  }
+
+  #onProfileTitleChanged(): void {
+    if (!this.small) {
+      this.mainTitle = this.profile.title;
+    }
+    this.#onStateChange?.();
   }
 
   updateStatus(event: Common.EventTarget.EventTargetEvent<StatusUpdate>): void {
     const statusUpdate = event.data;
     if (statusUpdate.subtitle !== null) {
-      this.subtitleElement.textContent = statusUpdate.subtitle.length > 0 ? `(${statusUpdate.subtitle})` : '';
-      this.titlesElement.classList.toggle('no-subtitle', !statusUpdate.subtitle);
-      UI.ARIAUtils.setLabel(this.listItemElement, `${this.profile.title}, ${statusUpdate.subtitle}`);
+      this.subtitle = statusUpdate.subtitle;
+      this.hasStatusSubtitle = true;
     }
-    if (typeof statusUpdate.wait === 'boolean' && this.listItemElement) {
-      this.iconElement.classList.toggle('spinner', statusUpdate.wait);
-      this.listItemElement.classList.toggle('wait', statusUpdate.wait);
+    if (typeof statusUpdate.wait === 'boolean') {
+      this.wait = statusUpdate.wait;
     }
+    this.#onStateChange?.();
   }
 
-  override ondblclick(event: Event): boolean {
-    if (!this.editing) {
-      this.startEditing((event.target as Element));
+  ondblclick(): boolean {
+    if (!this.isEditing) {
+      this.isEditing = true;
+      this.#onStateChange?.();
     }
     return false;
   }
 
-  startEditing(eventTarget: Element): void {
-    const container = eventTarget.enclosingNodeOrSelfWithClass('title');
-    if (!container) {
-      return;
-    }
-    const config =
-        new UI.InplaceEditor.Config(this.editingCommitted.bind(this), this.editingCancelled.bind(this), undefined);
-    this.editing = UI.InplaceEditor.InplaceEditor.startEditing(container, config);
-  }
-
-  editingCommitted(_container: Element, newTitle: string): void {
-    if (newTitle.trim().length === 0) {
-      if (this.editing) {
-        this.editing.cancel();
-      }
-    } else {
-      this.editing = null;
+  commitEditing(newTitle: string): void {
+    this.isEditing = false;
+    if (newTitle.trim().length > 0) {
+      this.mainTitle = newTitle;
       this.profile.setTitle(newTitle);
     }
+    this.#onStateChange?.();
   }
 
-  editingCancelled(): void {
-    this.editing = null;
+  cancelEditing(): void {
+    if (!this.isEditing) {
+      return;
+    }
+    this.isEditing = false;
+    this.#onStateChange?.();
   }
 
   dispose(): void {
     this.profile.removeEventListener(ProfileHeaderEvents.UPDATE_STATUS, this.updateStatus, this);
+    this.profile.removeEventListener(ProfileHeaderEvents.PROFILE_TITLE_CHANGED, this.#onProfileTitleChanged, this);
   }
 
-  override onselect(): boolean {
+  onselect(): boolean {
     this.dataDisplayDelegate.showProfile(this.profile);
     return true;
   }
 
-  override ondelete(): boolean {
+  ondelete(): boolean {
     this.profile.profileType().removeProfile(this.profile);
     return true;
   }
 
-  override onattach(): void {
-    if (this.className) {
-      this.listItemElement.classList.add(this.className);
-    }
-    if (this.small) {
-      this.listItemElement.classList.add('small');
-    }
-    this.listItemElement.append(this.iconElement, this.titlesElement, this.menuElement);
-    this.listItemElement.addEventListener('contextmenu', this.handleContextMenuEvent.bind(this), true);
-
-    UI.ARIAUtils.setDescription(this.listItemElement, this.profile.profileType().name);
-  }
-
   handleContextMenuEvent(event: Event): void {
     const contextMenu = new UI.ContextMenu.ContextMenu(event);
-    contextMenu.appendItemsAtLocation('profilerMenu');
+    this.populateContextMenu(contextMenu);
     void contextMenu.show();
   }
 
+  populateContextMenu(contextMenu: UI.ContextMenu.ContextMenu): void {
+    contextMenu.appendItemsAtLocation('profilerMenu');
+  }
+
   setSmall(small: boolean): void {
-    this.small = small;
-    if (this.listItemElement) {
-      this.listItemElement.classList.toggle('small', this.small);
+    if (this.small === small) {
+      return;
     }
+    this.small = small;
+    this.#onStateChange?.();
   }
 
   setMainTitle(title: string): void {
-    this.titleElement.textContent = title;
+    if (this.mainTitle === title) {
+      return;
+    }
+    this.mainTitle = title;
+    this.#onStateChange?.();
   }
 }

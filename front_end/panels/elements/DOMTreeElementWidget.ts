@@ -490,6 +490,13 @@ function formatCandidateLabel(node: SDK.DOMModel.DOMNode): string {
   return label;
 }
 
+function hasNodeIssues(issues?: IssuesManager.Issue.Issue[]): boolean {
+  return Boolean(issues?.some(issue => {
+    const details = getElementIssueDetails(issue);
+    return Boolean(details && !details.attribute);
+  }));
+}
+
 function renderTitle(node: SDK.DOMModel.DOMNode, input: ViewInput): Lit.LitTemplate {
   const {isClosingTag, expanded, isExpandable, isXMLMimeType, updateRecord, issues} = input;
   const {onHighlightSearchResults, onExpand} = input;
@@ -557,6 +564,10 @@ function renderTitle(node: SDK.DOMModel.DOMNode, input: ViewInput): Lit.LitTempl
     }
 
     case Node.TEXT_NODE: {
+      const textNodeClasses = {
+        'webkit-html-text-node': true,
+        'violating-element': hasNodeIssues(issues),
+      };
       if (node.parentNode && node.parentNode.nodeName().toLowerCase() === 'script') {
         const text = node.nodeValue();
         const highlightNode = ref(el => {
@@ -565,7 +576,7 @@ function renderTitle(node: SDK.DOMModel.DOMNode, input: ViewInput): Lit.LitTempl
             void CodeHighlighter.CodeHighlighter.highlightNode(el, 'text/javascript').then(onHighlightSearchResults);
           }
         });
-        return html`<span class="webkit-html-text-node webkit-html-js-node" jslog=${
+        return html`<span class=${classMap({...textNodeClasses, 'webkit-html-js-node': true})} jslog=${
             VisualLogging.value('script-text-node').track({change: true, dblclick: true})} ${highlightNode}></span>`;
       }
       if (node.parentNode && node.parentNode.nodeName().toLowerCase() === 'style') {
@@ -576,7 +587,7 @@ function renderTitle(node: SDK.DOMModel.DOMNode, input: ViewInput): Lit.LitTempl
             void CodeHighlighter.CodeHighlighter.highlightNode(el, 'text/css').then(onHighlightSearchResults);
           }
         });
-        return html`<span class="webkit-html-text-node webkit-html-css-node" jslog=${
+        return html`<span class=${classMap({...textNodeClasses, 'webkit-html-css-node': true})} jslog=${
             VisualLogging.value('css-text-node').track({change: true, dblclick: true})} ${highlightNode}></span>`;
       }
 
@@ -588,7 +599,7 @@ function renderTitle(node: SDK.DOMModel.DOMNode, input: ViewInput): Lit.LitTempl
           Highlighting.highlightRangesWithStyleClass(el, result.entityRanges, 'webkit-html-entity-value');
         }
       });
-      return html`"<span class="webkit-html-text-node" jslog=${VisualLogging.value('text-node').track({
+      return html`"<span class=${classMap(textNodeClasses)} jslog=${VisualLogging.value('text-node').track({
         change: true,
         dblclick: true,
       })} ${animateOn(Boolean(updateRecord?.isCharDataModified()), DOM_UPDATE_ANIMATION_CLASS_NAME)} ${
@@ -873,10 +884,7 @@ function renderTag(node: SDK.DOMModel.DOMNode, tagName: string, isClosingTag: bo
   }
 
   const tagNameClass = isClosingTag ? 'webkit-html-close-tag-name' : 'webkit-html-tag-name';
-  const hasTagIssues = !isClosingTag && Boolean(issues?.some(issue => {
-    const details = getElementIssueDetails(issue);
-    return Boolean(details && !details.attribute);
-  }));
+  const hasTagIssues = !isClosingTag && hasNodeIssues(issues);
   const tagNameClasses = {
     [tagNameClass]: true,
     'violating-element': hasTagIssues,
@@ -1261,6 +1269,7 @@ export class DOMTreeElementWidget extends UI.Widget.Widget {
 
   #node!: SDK.DOMModel.DOMNode;
   #nodeEventListeners: Common.EventTarget.EventDescriptor[] = [];
+  #issueSubscriptionNodeIds = new Set<Protocol.DOM.NodeId>();
   #isClosingTag = false;
   #expanded = false;
   #isExpandable = false;
@@ -1482,12 +1491,61 @@ export class DOMTreeElementWidget extends UI.Widget.Widget {
       const universe = UI.Widget.lookupUniverseForElement(this.contentElement);
       if (universe) {
         this.#domIssuesManager = universe.get(IssuesManager.DOMIssuesManager.DOMIssuesManager);
-        if (this.#nodeEventListeners.length && this.#node?.id) {
-          this.#domIssuesManager.subscribeByNodeId(this.#node.id, this.#onDOMIssueUpdated);
+      }
+    }
+    this.#syncIssueSubscriptions();
+    if (!this.#domIssuesManager) {
+      return [];
+    }
+    const issues = this.#domIssuesManager.issuesForNode(this.node);
+    const inlinedTextNode = this.#inlinedTextNode();
+    if (inlinedTextNode) {
+      // An inlined text node has no row of its own. Show its issues on the
+      // row of the parent element.
+      issues.push(...this.#domIssuesManager.issuesForNode(inlinedTextNode));
+    }
+    return issues;
+  }
+
+  /**
+   * Returns the text child that this widget renders inline, between the
+   * opening tag and the closing tag.
+   */
+  #inlinedTextNode(): SDK.DOMModel.DOMNode|null {
+    if (!this.#node || this.#isClosingTag || this.#isExpandable ||
+        !DOMTreeElementWidget.canShowInlineText(this.#node)) {
+      return null;
+    }
+    return this.#node.firstChild;
+  }
+
+  /**
+   * Subscribes to issue updates for the node and for the inlined text node.
+   * Removes the subscriptions for nodes that this widget no longer renders.
+   */
+  #syncIssueSubscriptions(): void {
+    if (!this.#domIssuesManager) {
+      return;
+    }
+    const nodeIds = new Set<Protocol.DOM.NodeId>();
+    if (this.#nodeEventListeners.length && this.#node) {
+      for (const node of [this.#node, this.#inlinedTextNode()]) {
+        if (node?.id) {
+          nodeIds.add(node.id);
         }
       }
     }
-    return this.#domIssuesManager?.issuesForNode(this.node) ?? [];
+    for (const nodeId of this.#issueSubscriptionNodeIds) {
+      if (!nodeIds.has(nodeId)) {
+        this.#domIssuesManager.unsubscribeByNodeId(nodeId, this.#onDOMIssueUpdated);
+      }
+    }
+    for (const nodeId of nodeIds) {
+      if (!this.#issueSubscriptionNodeIds.has(nodeId)) {
+        this.#domIssuesManager.subscribeByNodeId(nodeId, this.#onDOMIssueUpdated);
+      }
+    }
+    this.#issueSubscriptionNodeIds = nodeIds;
   }
 
   get changeTracker(): ChangeTracker.ChangeTracker.ChangeTracker|undefined {
@@ -1720,7 +1778,9 @@ export class DOMTreeElementWidget extends UI.Widget.Widget {
           void action.execute();
         }
       },
-      editorState: this.#editorState,
+      // Pass the editor's live state when mounted so re-renders (e.g. from hover
+      // or resize) do not reset CodeMirror back to the initial HTML.
+      editorState: this.#editorState ? (this.#editorRef?.state ?? this.#editorState) : null,
       editorWidth: this.#editorWidth,
       issues: this.issues,
     },
@@ -1918,9 +1978,7 @@ export class DOMTreeElementWidget extends UI.Widget.Widget {
       node.addEventListener(DOMNodeEvents.GRID_OVERLAY_STATE_CHANGED, setOverlayActive('grid')),
       node.addEventListener(DOMNodeEvents.SCROLL_SNAP_OVERLAY_STATE_CHANGED, setOverlayActive('scrollSnap')),
     ];
-    if (this.#domIssuesManager && node.id) {
-      this.#domIssuesManager.subscribeByNodeId(node.id, this.#onDOMIssueUpdated);
-    }
+    this.#syncIssueSubscriptions();
   }
 
   clearView(): void {
@@ -1950,9 +2008,7 @@ export class DOMTreeElementWidget extends UI.Widget.Widget {
     }
     Common.EventTarget.removeEventListeners(this.#nodeEventListeners);
     this.#nodeEventListeners = [];
-    if (this.#domIssuesManager && this.#node.id) {
-      this.#domIssuesManager.unsubscribeByNodeId(this.#node.id, this.#onDOMIssueUpdated);
-    }
+    this.#syncIssueSubscriptions();
   }
 
   #onDOMIssueUpdated = (): void => {
@@ -2321,6 +2377,7 @@ export class DOMTreeElementWidget extends UI.Widget.Widget {
       }
       this.editing = null;
       this.#editorState = null;
+      this.#editorRef = undefined;
       this.requestUpdate();
 
       if (this.setMultilineEditing) {

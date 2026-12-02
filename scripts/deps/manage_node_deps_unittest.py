@@ -80,6 +80,130 @@ class PostProcessTest(unittest.TestCase):
                 }
                 """))
 
+    def test_find_unpinned_dependencies_accepts_exact_versions(self):
+        pkg_data = {
+            'dependencies': {
+                'zod': '4.6.7',
+                'pre': '1.2.3-beta.1+build.4',
+            },
+            'devDependencies': {
+                '@typescript/tsc': 'npm:typescript@6.0.2',
+                'typescript': 'npm:@typescript/typescript6@6.0.2',
+            },
+            'optionalDependencies': {
+                'fsevents': '2.3.3',
+            },
+            'overrides': {
+                'foo': '1.0.0',
+                'bar': {
+                    'baz': '2.0.0',
+                },
+            },
+        }
+        self.assertEqual(manage_node_deps.find_unpinned_dependencies(pkg_data),
+                         [])
+
+    def test_find_unpinned_dependencies_rejects_ranges_across_sections(self):
+        pkg_data = {
+            'dependencies': {
+                'tilde': '~1.2.3',
+                'caret': '^1.2.3',
+                'gte': '>=1.0.0',
+                'star': '*',
+                'tag': 'latest',
+                'or': '1.0.0 || 2.0.0',
+                'hyphen': '1.0.0 - 2.0.0',
+                'xrange': '1.2.x',
+            },
+            'devDependencies': {
+                'alias_caret': 'npm:typescript@^6.0.2',
+                'alias_tilde': 'npm:typescript@~6.0.2',
+            },
+            'optionalDependencies': {
+                'opt': '<2.0.0',
+            },
+            'peerDependencies': {
+                'peer': '^4.0.0',
+            },
+            'overrides': {
+                'nested': {
+                    'sub': '^3.0.0',
+                },
+            },
+        }
+        unpinned = manage_node_deps.find_unpinned_dependencies(pkg_data)
+        self.assertEqual(
+            [(section, name) for section, name, _ in unpinned],
+            [
+                ('dependencies', 'tilde'),
+                ('dependencies', 'caret'),
+                ('dependencies', 'gte'),
+                ('dependencies', 'star'),
+                ('dependencies', 'tag'),
+                ('dependencies', 'or'),
+                ('dependencies', 'hyphen'),
+                ('dependencies', 'xrange'),
+                ('devDependencies', 'alias_caret'),
+                ('devDependencies', 'alias_tilde'),
+                ('optionalDependencies', 'opt'),
+                ('peerDependencies', 'peer'),
+                ('overrides.nested', 'sub'),
+            ],
+        )
+
+    def test_run_npm_command_uses_root_npmrc_and_strips_npm_config_env(self):
+        write(
+            self.tmp, 'package.json',
+            textwrap.dedent("""\
+                {
+                  "name": "devtools-frontend",
+                  "devDependencies": {
+                    "typescript": "6.0.2"
+                  }
+                }
+                """))
+        with (
+                mock.patch.dict(
+                    os.environ, {
+                        'npm_config_registry': 'https://evil.example',
+                        'NPM_CONFIG_IGNORE_SCRIPTS': 'false',
+                        'KEEP_ME': '1',
+                    }),
+                mock.patch.object(manage_node_deps.devtools_paths,
+                                  'devtools_root_path',
+                                  return_value=self.tmp),
+                mock.patch.object(manage_node_deps,
+                                  'check_npm_version',
+                                  return_value=False),
+                mock.patch.object(manage_node_deps,
+                                  'exec_command',
+                                  return_value=False) as exec_cmd,
+                mock.patch.object(manage_node_deps,
+                                  'remove_package_json_entries',
+                                  return_value=False),
+                mock.patch.object(manage_node_deps, 'fixChaiExports'),
+                mock.patch.object(manage_node_deps,
+                                  'apply_patches',
+                                  return_value=False),
+                mock.patch.object(manage_node_deps,
+                                  'ensure_licenses',
+                                  return_value=False),
+        ):
+            failed = manage_node_deps.run_npm_command()
+        self.assertFalse(failed)
+        exec_cmd.assert_called_once()
+        cmd, kwargs = exec_cmd.call_args[0][0], exec_cmd.call_args[1]
+        self.assertEqual(
+            cmd,
+            [
+                'npm', 'install',
+                f'--userconfig={os.path.join(self.tmp, ".npmrc")}'
+            ],
+        )
+        self.assertNotIn('npm_config_registry', kwargs['env'])
+        self.assertNotIn('NPM_CONFIG_IGNORE_SCRIPTS', kwargs['env'])
+        self.assertEqual(kwargs['env']['KEEP_ME'], '1')
+
 
 class ArchiveTest(unittest.TestCase):
 
@@ -265,6 +389,29 @@ class DepsTest(unittest.TestCase):
         self.assertIn("'output_file': 'node_modules.tar.gz'", snippet)
         self.assertIn("'condition': 'non_git_source'", snippet)
 
+    def test_format_deps_entry_custom_name_and_condition(self):
+        snippet = manage_node_deps.format_deps_entry(
+            'devtools-frontend/for_agents/' + 'e' * 64,
+            'e' * 64,
+            42,
+            7,
+            entry_name='for_agents/node_modules',
+            condition='build_with_chromium == False and non_git_source')
+        self.assertIn("'for_agents/node_modules': {", snippet)
+        self.assertIn(
+            "'condition': 'build_with_chromium == False and non_git_source'",
+            snippet)
+        deps_text = 'deps = {\n%s\n}\n' % snippet
+        self.assertEqual(
+            manage_node_deps.parse_deps_entry(deps_text,
+                                              'for_agents/node_modules'),
+            {
+                'object_name': 'devtools-frontend/for_agents/' + 'e' * 64,
+                'sha256sum': 'e' * 64,
+                'size_bytes': 42,
+                'generation': 7,
+            })
+
     def test_extract_json_blob(self):
         output = ('Uploading out/node_modules.tar.gz as gs://x/y\n'
                   '{\n  "path": {"objects": [{"generation": 5}]}\n}\n')
@@ -388,6 +535,10 @@ class ReferencesTest(unittest.TestCase):
         # Another project's node_modules directory, not ours.
         write(self.root, 'extensions/e2e/runner.py',
               "x = 'extensions/e2e/node_modules/nested/index.js'\n")
+        write(
+            self.root, 'extensions/e2e/BUILD.gn',
+            'inputs = ["//extensions/e2e/node_modules/nested/gn.js", '
+            '"../node_modules/wrong-depth/x.js"]\n')
         # Not scanned: wrong suffix, test fixtures, or skipped directories.
         write(self.root, 'front_end/a.ts', "import 'node_modules/ignored/x';")
         write(self.root, 'scripts/x_unittest.py', "'node_modules/fixture/y'")
@@ -400,6 +551,9 @@ class ReferencesTest(unittest.TestCase):
             '@types/node/index.d.ts', 'typescript/lib/tsc.js',
             'svgo/package.json'
         })
+        rel_root = os.path.relpath(self.root)
+        self.assertEqual(
+            manage_node_deps.referenced_node_module_paths(rel_root), refs)
 
     def test_verify_references(self):
         write(self.node_modules, '@types/node/index.d.ts')
@@ -416,6 +570,27 @@ class ReferencesTest(unittest.TestCase):
             self.assertFalse(
                 manage_node_deps.verify_references(self.node_modules,
                                                    self.root))
+
+    def test_subtarget_empty_prefix_only_matches_target_root(self):
+        sub_target = manage_node_deps.NodeDepsTarget(
+            'sub', 'sub', 'sub/node_modules', 'devtools-frontend/sub',
+            'sub_node_modules.tar.gz')
+        write(self.root, 'sub/BUILD.gn',
+              'inputs = ["node_modules/at-root/index.js"]\n')
+        write(
+            self.root, 'sub/nested/BUILD.gn', 'inputs = [\n'
+            '  devtools_location_prepend + "node_modules/from-root/a.js",\n'
+            '  "node_modules/nested-bare/b.js",\n'
+            '  "../node_modules/via-rel/c.js",\n'
+            '  "//sub/node_modules/via-gn/d.js",\n'
+            '  "sub/node_modules/via-dir/e.js",\n'
+            ']\n')
+        refs = manage_node_deps.referenced_node_module_paths(os.path.join(
+            self.root, 'sub'),
+                                                             target=sub_target)
+        self.assertEqual(refs, {
+            'at-root/index.js', 'via-rel/c.js', 'via-gn/d.js', 'via-dir/e.js'
+        })
 
 
 @unittest.skipIf(shutil.which('rsync') is None, 'rsync is not installed')

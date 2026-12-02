@@ -17,6 +17,7 @@ import * as Breakpoints from '../models/breakpoints/breakpoints.js';
 import * as ChangeTracker from '../models/change_tracker/change_tracker.js';
 import * as CommentManager from '../models/comment_manager/comment_manager.js';
 import * as CrUXManager from '../models/crux-manager/crux-manager.js';
+import * as DevToolsState from '../models/devtools_state/devtools_state.js';
 import * as Emulation from '../models/emulation/emulation.js';
 import * as IssuesManager from '../models/issues_manager/issues_manager.js';
 import * as JavaScriptMetadata from '../models/javascript_metadata/javascript_metadata.js';
@@ -28,7 +29,6 @@ import * as SourceMapScopes from '../models/source_map_scopes/source_map_scopes.
 import * as Workspace from '../models/workspace/workspace.js';
 import * as WorkspaceDiff from '../models/workspace_diff/workspace_diff.js';
 
-import {DEFAULT_SETTING_REGISTRATIONS_FOR_TEST} from './SettingsHelpers.js';
 import {createTarget} from './TargetHelpers.js';
 
 export interface CreationOptions extends Partial<Foundation.Universe.CreationOptions> {
@@ -48,9 +48,8 @@ export interface CreationOptions extends Partial<Foundation.Universe.CreationOpt
  * IMPORTANT: Do not add any `.instance()` singleton access here. Only add classes
  * that take all their dependencies via constructor (including Settings)!
  *
- * Registered settings need to be passed via constructor. By default `TestUniverse`
- * uses DEFAULT_SETTING_REGISTRATIONS_FOR_TEST, but it will not read the global
- * registered settings (on purpose).
+ * Registered settings can be passed via constructor, but by default `TestUniverse`
+ * uses an empty list and will not read the global registered settings (on purpose).
  */
 export class TestUniverse implements Foundation.Universe.Universe {
   readonly #context = new Root.DevToolsContext.WritableDevToolsContext();
@@ -134,7 +133,6 @@ export class TestUniverse implements Foundation.Universe.Universe {
           syncedStorage: storage,
           globalStorage: storage,
           localStorage: storage,
-          settingRegistrations: [...DEFAULT_SETTING_REGISTRATIONS_FOR_TEST],
           console: this.console,
           ...this.#creationOptions?.settingsCreationOptions,
         };
@@ -143,7 +141,17 @@ export class TestUniverse implements Foundation.Universe.Universe {
     ],
     [
       CrUXManager.CrUXManager,
-      () => new CrUXManager.CrUXManager(this.targetManager, this.settings),
+      () => new CrUXManager.CrUXManager(this.targetManager, this.settings, this.deviceModeModel),
+    ],
+    [
+      DevToolsState.StateManager.StateManager,
+      () => new DevToolsState.StateManager.StateManager([
+        new DevToolsState.CPUThrottlingStateProvider.CPUThrottlingStateProvider(this.cpuThrottlingManager),
+        new DevToolsState.NetworkStateProvider.NetworkStateProvider(this.multitargetNetworkManager),
+        new DevToolsState.LocalOverridesStateProvider.LocalOverridesStateProvider(
+            this.networkPersistenceManager, this.workspace, this.targetManager, this.settings),
+        new DevToolsState.SettingsStateProvider.SettingsStateProvider(this.settings),
+      ]),
     ],
     [
       IssuesManager.DOMIssuesManager.DOMIssuesManager,
@@ -172,7 +180,7 @@ export class TestUniverse implements Foundation.Universe.Universe {
     ],
     [
       LiveMetrics.LiveMetrics,
-      () => new LiveMetrics.LiveMetrics(this.targetManager, this.settings, this.deviceModeModel),
+      () => new LiveMetrics.LiveMetrics(this.targetManager, this.settings, this.deviceModeModel, this.cruxManager),
     ],
     [
       Logs.LogManager.LogManager,
@@ -360,6 +368,9 @@ export class TestUniverse implements Foundation.Universe.Universe {
   dispose(): void {
     if (this.#context.has(CommentManager.CD4ABridge.CD4ABridge)) {
       this.cd4aBridge.dispose();
+    }
+    if (this.#context.has(DevToolsState.StateManager.StateManager)) {
+      this.stateManager.dispose();
     }
     if (this.#context.has(Persistence.IsolatedFileSystemManager.IsolatedFileSystemManager)) {
       this.isolatedFileSystemManager.dispose();
@@ -567,6 +578,10 @@ export class TestUniverse implements Foundation.Universe.Universe {
 
   get settings(): Common.Settings.Settings {
     return this.get(Common.Settings.Settings);
+  }
+
+  get stateManager(): DevToolsState.StateManager.StateManager {
+    return this.get(DevToolsState.StateManager.StateManager);
   }
 
   get workspace(): Workspace.Workspace.WorkspaceImpl {

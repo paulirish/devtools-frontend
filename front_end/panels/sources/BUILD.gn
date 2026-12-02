@@ -19,7 +19,6 @@ generate_css("css_files") {
     "navigatorTree.css",
     "navigatorView.css",
     "scopeChainSidebarPane.css",
-    "sourcesNavigator.css",
     "sourcesPanel.css",
     "sourcesView.css",
     "tabbedEditorContainer.css",
@@ -95,7 +94,6 @@ devtools_ui_module("sources") {
     "../../third_party/codemirror.next:bundle",
     "../../ui/components/buttons:bundle",
     "../../ui/components/highlighting:bundle",
-    "../../ui/components/input:bundle",
     "../../ui/components/issue_counter:bundle",
     "../../ui/components/render_coordinator:bundle",
     "../../ui/components/spinners:bundle",
@@ -149,6 +147,7 @@ devtools_entrypoint("meta") {
     "../../core/sdk:bundle",
     "../../models/bindings:bundle",
     "../../models/breakpoints:bundle",
+    "../../models/persistence:bundle",
     "../../models/stack_trace:bundle",
     "../../models/workspace:bundle",
     "../../ui/legacy:bundle",
@@ -220,6 +219,7 @@ devtools_ui_module("unittests") {
     "../common:bundle",
     "../coverage:bundle",
     "../search:bundle",
+    "../snippets:bundle",
     "components:bundle",
   ]
 }

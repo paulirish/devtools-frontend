@@ -133,24 +133,6 @@ class FindChromiumRootTest(unittest.TestCase):
 
         self.assertEqual(find_chromium_root.find_chromium_root(devtools), src)
 
-    @unittest.skipUnless(hasattr(os, 'symlink'), 'requires symlinks')
-    def test_symlinked_standalone_checkout(self):
-        standalone = self.mkdir('devtools', 'devtools-frontend')
-        self.write_gclient(self.mkdir('devtools'), STANDALONE_GCLIENT)
-        src = self.mkdir('chromium', 'src')
-        self.write_gclient(self.mkdir('chromium'), CHROMIUM_GCLIENT)
-        link = os.path.join(self.mkdir('chromium', 'src', 'third_party'),
-                            'devtools')
-        try:
-            os.symlink(standalone, link, True)
-        except OSError:
-            self.skipTest('unable to create symlinks')
-
-        # Via the symlink we are part of Chromium, via the real path we are
-        # a standalone checkout.
-        self.assertEqual(find_chromium_root.find_chromium_root(link), src)
-        self.assertIsNone(find_chromium_root.find_chromium_root(standalone))
-
     def test_default_devtools_root_is_the_checkout_of_this_file(self):
         expected = os.path.dirname(
             os.path.dirname(os.path.abspath(find_chromium_root.__file__)))
@@ -205,6 +187,38 @@ class FindChromiumRootTest(unittest.TestCase):
     def test_gclient_file_without_solutions_is_standalone(self):
         devtools = self.mkdir('devtools', 'devtools-frontend')
         self.write_gclient(self.mkdir('devtools'), 'target_os = ["android"]')
+
+        self.assertIsNone(find_chromium_root.find_chromium_root(devtools))
+
+    def test_solution_dir_is_symlink(self):
+        workspace = self.mkdir('workspace')
+        chromium = self.mkdir('workspace', 'chromium')
+        devtools = self.mkdir('workspace', 'chromium', 'third_party',
+                              'devtools-frontend', 'src')
+        self.write_gclient(workspace, CHROMIUM_GCLIENT)
+        src_symlink = os.path.join(workspace, 'src')
+        try:
+            os.symlink('./chromium', src_symlink, target_is_directory=True)
+        except OSError:
+            self.skipTest('symlinks are not supported')
+
+        self.assertEqual(find_chromium_root.find_chromium_root(devtools),
+                         chromium)
+        self.assertEqual(
+            find_chromium_root.find_chromium_root(
+                os.path.join(src_symlink, 'third_party', 'devtools-frontend',
+                             'src')), src_symlink)
+
+    def test_standalone_solution_dir_is_symlink(self):
+        workspace = self.mkdir('workspace')
+        devtools = self.mkdir('workspace', 'my-devtools')
+        self.write_gclient(workspace, STANDALONE_GCLIENT)
+        try:
+            os.symlink('./my-devtools',
+                       os.path.join(workspace, 'devtools-frontend'),
+                       target_is_directory=True)
+        except OSError:
+            self.skipTest('symlinks are not supported')
 
         self.assertIsNone(find_chromium_root.find_chromium_root(devtools))
 

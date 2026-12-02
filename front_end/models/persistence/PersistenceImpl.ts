@@ -33,20 +33,22 @@ export class PersistenceImpl extends Common.ObjectWrapper.ObjectWrapper<EventTyp
     this.#mapping = new Automapping(this.#workspace, this.onStatusAdded.bind(this), this.onStatusRemoved.bind(this));
   }
 
-  static instance(opts: {
-    forceNew: boolean|null,
-    workspace: Workspace.Workspace.WorkspaceImpl|null,
-    breakpointManager: BreakpointManager.BreakpointManager.BreakpointManager|null,
-  } = {forceNew: null, workspace: null, breakpointManager: null}): PersistenceImpl {
-    const {forceNew, workspace, breakpointManager} = opts;
-    if (!Root.DevToolsContext.globalInstance().has(PersistenceImpl) || forceNew) {
-      if (!workspace || !breakpointManager) {
-        throw new Error('Missing arguments for workspace');
-      }
-      Root.DevToolsContext.globalInstance().set(PersistenceImpl, new PersistenceImpl(workspace, breakpointManager));
+  static instance(): PersistenceImpl {
+    if (!Root.DevToolsContext.globalInstance().has(PersistenceImpl)) {
+      Root.DevToolsContext.globalInstance().set(
+          PersistenceImpl,
+          new PersistenceImpl(
+              // eslint-disable-next-line @devtools/no-instance-of-migrated-singletons
+              Workspace.Workspace.WorkspaceImpl.instance(),
+              // eslint-disable-next-line @devtools/no-instance-of-migrated-singletons
+              BreakpointManager.BreakpointManager.BreakpointManager.instance()));
     }
 
     return Root.DevToolsContext.globalInstance().get(PersistenceImpl);
+  }
+
+  static removeInstance(): void {
+    Root.DevToolsContext.globalInstance().delete(PersistenceImpl);
   }
 
   addNetworkInterceptor(interceptor: (arg0: Workspace.UISourceCode.UISourceCode) => boolean): void {
@@ -101,7 +103,7 @@ export class PersistenceImpl extends Common.ObjectWrapper.ObjectWrapper<EventTyp
     console.assert(!binding.fileSystem.isDirty() || !binding.network.isDirty());
     if (binding.fileSystem.isDirty()) {
       this.syncWorkingCopy(binding.fileSystem);
-    } else if (binding.network.isDirty()) {
+    } else if (binding.network.isDirty() && !binding.network.workingCopyIsPageDriven()) {
       this.syncWorkingCopy(binding.network);
     } else if (binding.network.hasCommits() && binding.network.content() !== binding.fileSystem.content()) {
       binding.network.setWorkingCopy(binding.network.content());
@@ -163,6 +165,9 @@ export class PersistenceImpl extends Common.ObjectWrapper.ObjectWrapper<EventTyp
       return;
     }
     const other = binding.network === uiSourceCode ? binding.fileSystem : binding.network;
+    if (uiSourceCode === binding.network && uiSourceCode.workingCopyIsPageDriven()) {
+      return;
+    }
     if (!uiSourceCode.isDirty()) {
       mutedWorkingCopies.add(binding);
       other.resetWorkingCopy();

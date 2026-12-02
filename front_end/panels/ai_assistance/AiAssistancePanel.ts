@@ -592,9 +592,8 @@ export class AiAssistancePanel extends UI.Panel.Panel {
   #aidaClient: Host.AidaClient.AidaClient;
   #conversationSummary?: AiAssistanceModel.ConversationSummary.ConversationSummary;
   #viewOutput: PanelViewOutput = {};
-  #serverSideLoggingEnabled = isAiAssistanceServerSideLoggingEnabled();
   #aiAssistanceEnabledSetting: AiAssistanceModel.AiSetting.AiSetting<boolean>;
-  #changeManager = new AiAssistanceModel.ChangeManager.ChangeManager();
+  #changeManager = new AiAssistanceModel.ChangeManager.ChangeManager(SDK.TargetManager.TargetManager.instance());
   #alwaysAllowedTools =
       new AiAssistanceModel.AlwaysAllowedTools.AlwaysAllowedTools(Common.Settings.Settings.instance());
   #mutex = new Common.Mutex.Mutex();
@@ -664,6 +663,29 @@ export class AiAssistancePanel extends UI.Panel.Panel {
     };
   }
 
+  /**
+   * Checks whether multimodal input is enabled for the active conversation.
+   *
+   * Requires the shared `devToolsFreestyler.multimodal` flag and a supported
+   * conversation (any conversation type in V2, or `ConversationType.STYLING`
+   * in V1). When `inputType` is `MultimodalInputType.UPLOADED_IMAGE`,
+   * `devToolsFreestyler.multimodalUploadInput` must also be enabled.
+   */
+  #isMultimodalInputEnabled(inputType?: AiAssistanceModel.AiAgent.MultimodalInputType): boolean {
+    if (!this.#conversation || !Root.Runtime.hostConfig.devToolsFreestyler?.multimodal) {
+      return false;
+    }
+    const conversationSupported = AiAssistanceModel.AiUtils.isAiV2Enabled() ||
+        this.#conversation.type === AiAssistanceModel.AiHistoryStorage.ConversationType.STYLING;
+    if (!conversationSupported) {
+      return false;
+    }
+    if (inputType === AiAssistanceModel.AiAgent.MultimodalInputType.UPLOADED_IMAGE) {
+      return Boolean(Root.Runtime.hostConfig.devToolsFreestyler?.multimodalUploadInput);
+    }
+    return true;
+  }
+
   async #getPanelViewInput(): Promise<PanelViewInput> {
     const blockedByAge = Root.Runtime.hostConfig.aidaAvailability?.blockedByAge === true;
 
@@ -687,6 +709,9 @@ export class AiAssistancePanel extends UI.Panel.Panel {
         onContextAdd = this.#handleContextAdd.bind(this);
       }
 
+      // Capture the rendered conversation so summary and feedback callbacks
+      // keep reading its logging state if the user switches chats before re-render.
+      const conversation = this.#conversation;
       return {
         state: ViewState.CHAT_VIEW,
         props: {
@@ -705,9 +730,9 @@ export class AiAssistancePanel extends UI.Panel.Panel {
           conversationType: this.#conversation.type,
           isReadOnly: this.#conversation.isReadOnly ?? false,
           inspectElementToggled: this.#toggleSearchElementAction?.toggled() ?? false,
-          canShowFeedbackForm: this.#serverSideLoggingEnabled,
-          multimodalInputEnabled: isAiAssistanceMultimodalInputEnabled() &&
-              this.#conversation.type === AiAssistanceModel.AiHistoryStorage.ConversationType.STYLING,
+          // TODO(b/587704208): Re-enable the written feedback form once supported.
+          canShowFreeFormFeedback: false,
+          multimodalInputEnabled: this.#isMultimodalInputEnabled(),
           isTextInputDisabled: this.#isTextInputDisabled(),
           emptyStateSuggestions,
           inputPlaceholder: this.#getChatInputPlaceholder(),
@@ -717,18 +742,18 @@ export class AiAssistancePanel extends UI.Panel.Panel {
             this.#textInputValue = text;
           },
           onExportConversation: this.#onExportConversationClick.bind(this),
-          uploadImageInputEnabled: isAiAssistanceMultimodalUploadInputEnabled() &&
-              this.#conversation.type === AiAssistanceModel.AiHistoryStorage.ConversationType.STYLING,
+          uploadImageInputEnabled:
+              this.#isMultimodalInputEnabled(AiAssistanceModel.AiAgent.MultimodalInputType.UPLOADED_IMAGE),
           markdownRenderer,
-          conversationMarkdown: this.#conversation.getConversationMarkdown(),
+          conversationMarkdown: conversation.getConversationMarkdown(),
           generateConversationSummary: async (markdown: string) => {
             if (!this.#conversationSummary) {
               this.#conversationSummary = new AiAssistanceModel.ConversationSummary.ConversationSummary({
                 aidaClient: this.#aidaClient,
-                serverSideLoggingEnabled: this.#serverSideLoggingEnabled,
               });
             }
-            return await this.#conversationSummary.summarizeConversation(markdown);
+            return await this.#conversationSummary.summarizeConversation(markdown,
+                                                                         conversation.serverSideLoggingAllowed);
           },
           onTextSubmit: async (text: string, imageInput?: Host.AidaClient.Part,
                                multimodalInputType?: AiAssistanceModel.AiAgent.MultimodalInputType) => {
@@ -756,7 +781,7 @@ export class AiAssistancePanel extends UI.Panel.Panel {
             submit();
           },
           onInspectElementClick: this.#handleSelectElementClick.bind(this),
-          onFeedbackSubmit: this.#handleFeedbackSubmit.bind(this),
+          onFeedbackSubmit: this.#handleFeedbackSubmit.bind(this, conversation),
           onCancelClick: this.#cancel.bind(this),
           onContextClick: this.#handleContextClick.bind(this),
           onNewConversation: this.#handleNewChatRequest.bind(this),
@@ -1406,10 +1431,15 @@ export class AiAssistancePanel extends UI.Panel.Panel {
     return lockedString(UIStringsNotTranslate.inputDisclaimerEnterpriseNoLogging);
   }
 
-  #handleFeedbackSubmit(rpcId: Host.AidaClient.RpcGlobalId, rating: Host.AidaClient.Rating, feedback?: string): void {
+  #handleFeedbackSubmit(
+      conversation: AiAssistanceModel.AiConversation.AiConversation,
+      rpcId: Host.AidaClient.RpcGlobalId,
+      rating: Host.AidaClient.Rating,
+      feedback?: string,
+      ): void {
     void this.#aidaClient.registerClientEvent({
       corresponding_aida_rpc_global_id: rpcId,
-      disable_user_content_logging: !this.#serverSideLoggingEnabled,
+      disable_user_content_logging: !conversation.serverSideLoggingAllowed,
       do_conversation_client_event: {
         user_feedback: {
           sentiment: rating,
@@ -1799,7 +1829,7 @@ export class AiAssistancePanel extends UI.Panel.Panel {
     }
 
     let multimodalInput: AiAssistanceModel.AiAgent.MultimodalInput|undefined;
-    if (isAiAssistanceMultimodalInputEnabled() && imageInput && multimodalInputType) {
+    if (imageInput && multimodalInputType && this.#isMultimodalInputEnabled(multimodalInputType)) {
       multimodalInput = {
         input: imageInput,
         id: crypto.randomUUID(),
@@ -2120,9 +2150,9 @@ export class AiAssistancePanel extends UI.Panel.Panel {
           this.requestUpdate();
 
           // This handles scrolling to the bottom for live conversations when:
-          // * User submits the query & the context step is shown.
-          // * There is a side effect dialog  shown.
-          if (data.type === AiAssistanceModel.AiAgent.ResponseType.CONTEXT ||
+          // * User submits a query.
+          // * There is a side effect dialog shown.
+          if (data.type === AiAssistanceModel.AiAgent.ResponseType.USER_QUERY ||
               data.type === AiAssistanceModel.AiAgent.ResponseType.SIDE_EFFECT) {
             this.#viewOutput.chatView?.scrollToBottom();
           }
@@ -2251,17 +2281,4 @@ export class ActionDelegate implements UI.ActionRegistration.ActionDelegate {
 
     return false;
   }
-}
-
-function isAiAssistanceMultimodalUploadInputEnabled(): boolean {
-  return isAiAssistanceMultimodalInputEnabled() &&
-      Boolean(Root.Runtime.hostConfig.devToolsFreestyler?.multimodalUploadInput);
-}
-
-function isAiAssistanceMultimodalInputEnabled(): boolean {
-  return Boolean(Root.Runtime.hostConfig.devToolsFreestyler?.multimodal);
-}
-
-function isAiAssistanceServerSideLoggingEnabled(): boolean {
-  return !Root.Runtime.hostConfig.aidaAvailability?.disallowLogging;
 }

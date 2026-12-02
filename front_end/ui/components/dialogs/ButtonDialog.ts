@@ -49,6 +49,25 @@ export class ButtonDialog extends HTMLElement {
   #showButton: Buttons.Button.Button|null = null;
   #data: ButtonDialogData|null = null;
 
+  get open(): boolean {
+    return Boolean(this.#dialog?.hasAttribute('open'));
+  }
+
+  get disabled(): boolean {
+    return Boolean(this.#showButton?.disabled);
+  }
+
+  override click(): void {
+    this.#showButton?.click();
+  }
+
+  setBoundingElementForTesting(element: HTMLElement): void {
+    if (!this.#dialog) {
+      throw new Error('Dialog not found');
+    }
+    this.#dialog.setBoundingElementForTesting(element);
+  }
+
   set data(data: ButtonDialogData) {
     this.#data = data;
     void ComponentHelpers.ScheduledRender.scheduleRender(this, this.#render);

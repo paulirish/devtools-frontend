@@ -15,7 +15,7 @@ import * as DataGrid from '../../ui/legacy/components/data_grid/data_grid.js';
 import * as Components from '../../ui/legacy/components/utils/utils.js';
 import * as UI from '../../ui/legacy/legacy.js';
 import * as ThemeSupport from '../../ui/legacy/theme_support/theme_support.js';
-import {html, nothing, render} from '../../ui/lit/lit.js';
+import {Directives, html, type LitTemplate, nothing, render} from '../../ui/lit/lit.js';
 import * as VisualLogging from '../../ui/visual_logging/visual_logging.js';
 
 import {ActiveFilters} from './ActiveFilters.js';
@@ -182,6 +182,11 @@ const UIStrings = {
    * @description Badge text for an extension entity in timeline tree views.
    */
   extension: 'Extension',
+  /**
+   * @description Accessible text indicating the depth level of a row in a hierarchical datagrid.
+   * @example {1} PH1
+   */
+  levelS: 'Level {PH1}',
 } as const;
 const str_ = i18n.i18n.registerUIStrings('panels/timeline/TimelineTreeView.ts', UIStrings);
 const i18nString = i18n.i18n.getLocalizedString.bind(undefined, str_);
@@ -195,10 +200,289 @@ const TimelineTreeViewBase: Common.ObjectWrapper.EventMixin<TimelineTreeView.Eve
         UI.Widget.VBox,
     );
 
-function renderDetailsPlaceholder(input: {showPlaceholder: boolean}, _output: undefined, target: HTMLElement): void {
-  render(input.showPlaceholder ? html`<div class="empty-state">${i18nString(UIStrings.selectItemForDetails)}</div>` :
-                                 nothing,
-         target);
+function renderDetailsPlaceholder(): LitTemplate {
+  return html`<div class="empty-state">${i18nString(UIStrings.selectItemForDetails)}</div>`;
+}
+
+function renderDetailsSidebar(input: LitTemplate|null, _output: undefined, target: HTMLElement): void {
+  render(input ?? renderDetailsPlaceholder(), target);
+}
+
+const {classMap, ifDefined, repeat, styleMap} = Directives;
+
+export const enum CellKind {
+  NAME = 'name',
+  VALUE = 'value',
+}
+
+/** Parameters needed to linkify the top call frame of an event in the view layer. */
+export interface TopCallFrameLinkInput {
+  event: Trace.Types.Events.Event;
+  target: ReturnType<typeof targetForEvent>;
+  linkifier: Components.Linkifier.Linkifier;
+  isFreshOrEnhanced: boolean;
+  maxLength?: number;
+}
+
+/** Presentation data for the activity (or 1st / 3rd party) name cell of a timeline tree row. */
+export interface NameCellViewInput {
+  columnId: string;
+  disclosure?: boolean;
+  leftPadding?: number;
+  kind: CellKind.NAME;
+  name: string;
+  iconColor?: string;
+  /** The accessible name of the icon, which is the title of the event's category. */
+  iconLabel?: string;
+  badge?: string;
+  topCallFrameLink?: TopCallFrameLinkInput;
+}
+
+export interface GridRowViewOutput {
+  appendContextMenuItems?: (contextMenu: UI.ContextMenu.ContextMenu) => void;
+}
+
+function renderNameCell(input: NameCellViewInput, output?: GridRowViewOutput): LitTemplate {
+  const link = input.topCallFrameLink ? TimelineUIUtils.linkifyTopCallFrame(
+                                            input.topCallFrameLink.event,
+                                            input.topCallFrameLink.target,
+                                            input.topCallFrameLink.linkifier,
+                                            input.topCallFrameLink.isFreshOrEnhanced,
+                                            input.topCallFrameLink.maxLength,
+                                            ) :
+                                        null;
+  if (output) {
+    output.appendContextMenuItems = link ? contextMenu => contextMenu.appendApplicableItems(link) : undefined;
+  }
+  // clang-format off
+  return html`
+    <div class="name-container">
+      <div class="activity-icon-container">
+        <div class="activity-icon"
+            aria-label=${ifDefined(input.iconLabel)}
+            style=${styleMap({backgroundColor: input.iconColor})}></div>
+      </div>
+      <div class="activity-name">${input.name}</div>
+      ${input.badge ? html`
+        <div class="entity-badge" aria-label=${input.badge}>${input.badge}</div>` : nothing}
+      ${link ? html`<div class="activity-link">${link}</div>` : nothing}
+    </div>`;
+  // clang-format on
+}
+
+/** Presentation data for a numeric (time or size) cell of a timeline tree row. */
+export interface ValueCellViewInput {
+  columnId: string;
+  disclosure?: boolean;
+  leftPadding?: number;
+  kind: CellKind.VALUE;
+  text: string;
+  title: string;
+  percent?: string;
+  /** The width of the background bar, for example `'42.0%'`. */
+  barWidth?: string;
+  onBottomUpButtonClick?: () => void;
+}
+
+export type CellViewInput = NameCellViewInput|ValueCellViewInput;
+
+export interface GridRowViewInput {
+  cells: readonly CellViewInput[];
+}
+
+export type GridRowView = (input: GridRowViewInput, output: GridRowViewOutput|undefined, target: HTMLElement) => void;
+
+function renderBottomUpButton(onClick: () => void): LitTemplate {
+  // clang-format off
+  return html`<devtools-button
+      .data=${{
+        variant: Buttons.Button.Variant.ICON,
+        iconName: 'account-tree',
+        size: Buttons.Button.Size.SMALL,
+        title: i18nString(UIStrings.bottomUp),
+        accessibleLabel: i18nString(UIStrings.viewBottomUp),
+        jslogContext: 'bottom-up',
+      } as Buttons.Button.ButtonData}
+      @click=${onClick}></devtools-button>`;
+  // clang-format on
+}
+
+function renderValueCell(input: ValueCellViewInput): LitTemplate {
+  // clang-format off
+  return html`
+    <div class=${classMap({'background-bar-text': Boolean(input.barWidth)})}>
+      <span>${input.text}</span>
+      ${input.percent ? html`<span class="percent-column">${input.percent}</span>` : nothing}
+      ${input.onBottomUpButtonClick ? renderBottomUpButton(input.onBottomUpButtonClick) : nothing}
+    </div>
+    ${input.barWidth ? html`
+      <div class="background-bar-container">
+        <div class="background-bar" style=${styleMap({width: input.barWidth})}></div>
+      </div>` : nothing}`;
+  // clang-format on
+}
+
+function renderCell(cell: CellViewInput, output?: GridRowViewOutput): LitTemplate {
+  const classes = {
+    [`${cell.columnId}-column`]: true,
+    disclosure: Boolean(cell.disclosure),
+    'numeric-column': cell.kind === CellKind.VALUE,
+  };
+  const style = cell.leftPadding ? styleMap({'padding-left': `${cell.leftPadding}px`}) : nothing;
+  const jslog =
+      VisualLogging.tableCell().track({click: true}).context(Platform.StringUtilities.toKebabCase(cell.columnId));
+  switch (cell.kind) {
+    case CellKind.NAME:
+      // clang-format off
+      return html`<td class=${classMap(classes)} style=${style} jslog=${jslog}>
+        ${renderNameCell(cell, output)}
+      </td>`;
+      // clang-format on
+    case CellKind.VALUE:
+      // clang-format off
+      return html`<td class=${classMap(classes)} style=${style} title=${cell.title} jslog=${jslog}>
+        ${renderValueCell(cell)}
+      </td>`;
+      // clang-format on
+    default:
+      Platform.assertNever(cell, `Unknown cell kind: ${JSON.stringify(cell)}`);
+  }
+}
+
+/**
+ * Renders the cells of a timeline tree data grid row into the `<tr>` that the
+ * `DataGridNode` creates for the row.
+ */
+export const GRID_ROW_VIEW: GridRowView = (input, output, target) => {
+  // clang-format off
+  render(html`
+    ${repeat(input.cells, cell => cell.columnId, cell => renderCell(cell, output))}
+    <td class="corner" aria-hidden="true"></td>`,
+    target);
+  // clang-format on
+};
+
+export interface CellScale {
+  grandTotalTime: number;
+  maxSelfTime: number;
+  maxTotalTime: number;
+}
+
+/**
+ * Computes the presentation data of the name cell for `profileNode`.
+ */
+export function nameCellViewInput(treeView: TimelineTreeView, profileNode: Trace.Extras.TraceTree.Node,
+                                  columnId: string, disclosure?: boolean, leftPadding?: number): NameCellViewInput {
+  const event = profileNode.event;
+  if (profileNode.isGroupNode()) {
+    const info = (treeView as AggregatedTimelineTreeView).displayInfoForGroupNode(profileNode);
+    let badge: string|undefined;
+    if (columnId === 'site' && treeView.isThirdPartyTreeView()) {
+      if (treeView.nodeIsFirstParty(profileNode)) {
+        badge = i18nString(UIStrings.firstParty);
+      } else if (treeView.nodeIsExtension(profileNode)) {
+        badge = i18nString(UIStrings.extension);
+      }
+    }
+    return {
+      columnId,
+      disclosure,
+      leftPadding,
+      kind: CellKind.NAME,
+      name: info.name,
+      iconColor: info.color,
+      badge,
+    };
+  }
+  if (!event) {
+    return {columnId, disclosure, leftPadding, kind: CellKind.NAME, name: ''};
+  }
+  const parsedTrace = treeView.parsedTrace;
+  const target = parsedTrace ? targetForEvent(parsedTrace, event) : null;
+  const isFreshOrEnhanced =
+      Boolean(parsedTrace && Tracing.FreshRecording.Tracker.instance().recordingIsFreshOrEnhanced(parsedTrace));
+  const iconColor = Trace.Types.Extensions.isSyntheticExtensionEntry(event) ?
+      Extensions.ExtensionUI.extensionEntryColor(event) :
+      TimelineUIUtils.eventColor(event);
+  return {
+    columnId,
+    disclosure,
+    leftPadding,
+    kind: CellKind.NAME,
+    name: TimelineUIUtils.eventTitle(event),
+    iconColor,
+    iconLabel: TimelineUIUtils.eventStyle(event).category.title,
+    topCallFrameLink: {
+      event,
+      target,
+      linkifier: treeView.linkifier,
+      isFreshOrEnhanced,
+      maxLength: treeView.maxLinkLength,
+    },
+  };
+}
+
+/**
+ * Computes the presentation data of a numeric cell for `profileNode`, or
+ * returns `null` if `columnId` is not a numeric column.
+ */
+export function valueCellViewInput(treeView: TimelineTreeView, profileNode: Trace.Extras.TraceTree.Node,
+                                   columnId: string, scale: CellScale, onBottomUpButtonClick: () => void,
+                                   disclosure?: boolean, leftPadding?: number): ValueCellViewInput|null {
+  if (columnId === 'transfer-size') {
+    const formattedSize = i18n.ByteUtilities.formatBytesToKb(profileNode.transferSize);
+    return {
+      columnId,
+      disclosure,
+      leftPadding,
+      kind: CellKind.VALUE,
+      text: formattedSize,
+      title: formattedSize,
+    };
+  }
+  let showPercents = false;
+  let value: Trace.Types.Timing.Micro;
+  let maxTime: number|undefined;
+  let showBottomUpButton = false;
+  switch (columnId) {
+    case 'start-time': {
+      const parsedTrace = treeView.parsedTrace;
+      if (!parsedTrace) {
+        throw new Error('Unable to load trace data for tree view');
+      }
+      const startTime = profileNode.event?.ts ?? Trace.Types.Timing.Micro(0);
+      value = Trace.Types.Timing.Micro(startTime - parsedTrace.data.Meta.traceBounds.min);
+      break;
+    }
+    case 'self':
+      value = profileNode.selfTime;
+      maxTime = scale.maxSelfTime;
+      showPercents = true;
+      // Show the bottom-up button on hover for the self time cell of the 3P tree.
+      showBottomUpButton = treeView.isThirdPartyTreeView();
+      break;
+    case 'total':
+      value = profileNode.totalTime;
+      maxTime = scale.maxTotalTime;
+      showPercents = true;
+      break;
+    default:
+      return null;
+  }
+  const valueMs = Trace.Helpers.Timing.microToMilli(value);
+  return {
+    columnId,
+    disclosure,
+    leftPadding,
+    kind: CellKind.VALUE,
+    text: i18n.TimeUtilities.preciseMillisToString(valueMs, 1),
+    title: i18n.TimeUtilities.preciseMillisToString(valueMs, 4),
+    percent: showPercents && treeView.exposePercentages() ?
+        i18nString(UIStrings.percentPlaceholder, {PH1: (value / scale.grandTotalTime * 100).toFixed(1)}) :
+        undefined,
+    barWidth: maxTime ? (value * 100 / maxTime).toFixed(1) + '%' : undefined,
+    onBottomUpButtonClick: showBottomUpButton ? onBottomUpButtonClick : undefined,
+  };
 }
 
 export class TimelineTreeView extends TimelineTreeViewBase implements UI.SearchableView.Searchable {
@@ -224,7 +508,7 @@ export class TimelineTreeView extends TimelineTreeViewBase implements UI.Searcha
   private matchWholeWord: UI.Toolbar.ToolbarToggle|undefined;
   #parsedTrace: Trace.TraceModel.ParsedTrace|null = null;
   #entityMapper: Trace.EntityMapper.EntityMapper|null = null;
-  #lastHighlightedEvent: HTMLElement|null = null;
+  #lastHighlightedNode: GridNode|null = null;
   // Compact mode is used to render the tree view in a more compact UI,
   // suitable for AI assistance widgets. It removes sidebars and toolbars.
   #compactMode = false;
@@ -486,18 +770,11 @@ export class TimelineTreeView extends TimelineTreeViewBase implements UI.Searcha
   }
 
   highlightEventInTree(event: Trace.Types.Events.Event|null): void {
-    // Potentially clear last highlight
-    const dataGridElem = event && this.dataGridElementForEvent(event);
-    if (!event || (dataGridElem && dataGridElem !== this.#lastHighlightedEvent)) {
-      this.#lastHighlightedEvent?.style.setProperty('background-color', '');
-    }
-
-    if (event) {
-      const rowElem = dataGridElem;
-      if (rowElem) {
-        this.#lastHighlightedEvent = rowElem;
-        this.#lastHighlightedEvent.style.backgroundColor = 'var(--sys-color-yellow-container)';
-      }
+    const gridNode = event ? this.dataGridNodeForEvent(event) : null;
+    if (gridNode !== this.#lastHighlightedNode) {
+      this.#lastHighlightedNode?.setHighlighted(false);
+      this.#lastHighlightedNode = gridNode;
+      gridNode?.setHighlighted(true);
     }
   }
 
@@ -797,21 +1074,17 @@ export class TimelineTreeView extends TimelineTreeViewBase implements UI.Searcha
     if (this.splitWidget.showMode() === UI.SplitWidget.ShowMode.ONLY_MAIN) {
       return;
     }
-    this.detailsView.detachChildWidgets();
     this.lastSelectedNodeInternal = selectedNode;
-    // Clear placeholder via Lit before calling showDetailsForNode so that
-    // subclasses can either render details declaratively into the same
-    // container without corrupting Lit's part tree, or synchronously attach
-    // child widgets without having them removed.
-    renderDetailsPlaceholder({showPlaceholder: false}, undefined, this.detailsView.element);
-    if (selectedNode && this.showDetailsForNode(selectedNode)) {
-      return;
-    }
-    renderDetailsPlaceholder({showPlaceholder: true}, undefined, this.detailsView.element);
+    const details = selectedNode ? this.detailsForNode(selectedNode) : null;
+    renderDetailsSidebar(details, undefined, this.detailsView.element);
   }
 
-  showDetailsForNode(_node: Trace.Extras.TraceTree.Node): boolean {
-    return false;
+  /**
+   * Returns the details of `node` to render in the details sidebar, or `null`
+   * to show a placeholder instead.
+   */
+  detailsForNode(_node: Trace.Extras.TraceTree.Node): LitTemplate|null {
+    return null;
   }
 
   private onMouseMove(event: Event): void {
@@ -876,9 +1149,7 @@ export class TimelineTreeView extends TimelineTreeViewBase implements UI.Searcha
   private onContextMenu(contextMenu: UI.ContextMenu.ContextMenu,
                         eventGridNode: DataGrid.DataGrid.DataGridNode<GridNode>): void {
     const gridNode = (eventGridNode as GridNode);
-    if (gridNode.linkElement) {
-      contextMenu.appendApplicableItems(gridNode.linkElement);
-    }
+    gridNode.appendLinkContextMenuItems(contextMenu);
     const profileNode = gridNode.profileNode;
     if (profileNode) {
       this.appendContextMenuItems(contextMenu, profileNode);
@@ -904,11 +1175,15 @@ export class TimelineTreeView extends TimelineTreeViewBase implements UI.Searcha
     return null;
   }
 
+  protected dataGridNodeForEvent(event: Trace.Types.Events.Event): GridNode|null {
+    return this.gridNodeForEvent(event);
+  }
+
   dataGridElementForEvent(event: Trace.Types.Events.Event|null): HTMLElement|null {
     if (!event) {
       return null;
     }
-    return this.gridNodeForEvent(event)?.element() ?? null;
+    return this.dataGridNodeForEvent(event)?.element() ?? null;
   }
 
   dataGridNodeForTreeNode(treeNode: Trace.Extras.TraceTree.Node): GridNode|null {
@@ -991,10 +1266,6 @@ export namespace TimelineTreeView {
  * GridNodes are 1:1 with `TraceTree.Node`s but represent them within the
  * DataGrid. It handles the representation as a row. `TreeGridNode` extends this
  * to maintain relationship to the tree, and handles populate().
- *
- * `TimelineStackView` (aka heaviest stack) uses GridNode directly (as there's
- * no hierarchy there), otherwise these TreeGridNode could probably be
- * consolidated.
  */
 export class GridNode extends DataGrid.SortableDataGrid.SortableDataGridNode<GridNode> {
   protected populated: boolean;
@@ -1003,10 +1274,11 @@ export class GridNode extends DataGrid.SortableDataGrid.SortableDataGridNode<Gri
   protected grandTotalTime: number;
   protected maxSelfTime: number;
   protected maxTotalTime: number;
-  linkElement: Element|null;
+  protected readonly rowView: GridRowView;
+  readonly #viewOutput: GridRowViewOutput = {};
 
   constructor(profileNode: Trace.Extras.TraceTree.Node, grandTotalTime: number, maxSelfTime: number,
-              maxTotalTime: number, treeView: TimelineTreeView) {
+              maxTotalTime: number, treeView: TimelineTreeView, rowView: GridRowView = GRID_ROW_VIEW) {
     super(null, false);
     this.populated = false;
     this.profileNode = profileNode;
@@ -1014,147 +1286,51 @@ export class GridNode extends DataGrid.SortableDataGrid.SortableDataGridNode<Gri
     this.grandTotalTime = grandTotalTime;
     this.maxSelfTime = maxSelfTime;
     this.maxTotalTime = maxTotalTime;
-    this.linkElement = null;
+    this.rowView = rowView;
   }
 
-  override createCell(columnId: string): HTMLElement {
-    if (columnId === 'activity' || columnId === 'site') {
-      return this.createNameCell(columnId);
+  appendLinkContextMenuItems(contextMenu: UI.ContextMenu.ContextMenu): void {
+    this.#viewOutput.appendContextMenuItems?.(contextMenu);
+  }
+
+  override createCells(element: Element): void {
+    if (!this.dataGrid || !this.parent) {
+      return;
     }
-    return this.createValueCell(columnId) || super.createCell(columnId);
-  }
-
-  private createNameCell(columnId: string): HTMLElement {
-    const cell = this.createTD(columnId);
-    const container = cell.createChild('div', 'name-container');
-    const iconContainer = container.createChild('div', 'activity-icon-container');
-    const icon = iconContainer.createChild('div', 'activity-icon');
-    const name = container.createChild('div', 'activity-name');
-    const event = this.profileNode.event;
-    if (this.profileNode.isGroupNode()) {
-      const treeView = (this.treeView as AggregatedTimelineTreeView);
-      const info = treeView.displayInfoForGroupNode(this.profileNode);
-      name.textContent = info.name;
-      icon.style.backgroundColor = info.color;
-      if (info.icon) {
-        iconContainer.insertBefore(info.icon, icon);
-      }
-
-      // Include badges with the name, if relevant.
-      if (columnId === 'site' && this.treeView.isThirdPartyTreeView()) {
-        const thirdPartyTree = this.treeView;
-        let badgeText = '';
-
-        if (thirdPartyTree.nodeIsFirstParty(this.profileNode)) {
-          badgeText = i18nString(UIStrings.firstParty);
-        } else if (thirdPartyTree.nodeIsExtension(this.profileNode)) {
-          badgeText = i18nString(UIStrings.extension);
-        }
-
-        if (badgeText) {
-          const badge = container.createChild('div', 'entity-badge');
-          badge.textContent = badgeText;
-          UI.ARIAUtils.setLabel(badge, badgeText);
+    const columnsArray = this.dataGrid.visibleColumnsArray;
+    const cells: CellViewInput[] = [];
+    for (const column of columnsArray) {
+      const disclosure = column.id === this.dataGrid.disclosureColumnId;
+      const leftPadding = disclosure && this.leftPadding ? this.leftPadding : undefined;
+      if (column.id === 'activity' || column.id === 'site') {
+        cells.push(nameCellViewInput(this.treeView, this.profileNode, column.id, disclosure, leftPadding));
+      } else {
+        const input = valueCellViewInput(this.treeView, this.profileNode, column.id, {
+          grandTotalTime: this.grandTotalTime,
+          maxSelfTime: this.maxSelfTime,
+          maxTotalTime: this.maxTotalTime,
+        },
+                                         () => this.#bottomUpButtonClicked(), disclosure, leftPadding);
+        if (input) {
+          cells.push(input);
         }
       }
-    } else if (event) {
-      name.textContent = TimelineUIUtils.eventTitle(event);
-      const parsedTrace = this.treeView.parsedTrace;
-      const target = parsedTrace ? targetForEvent(parsedTrace, event) : null;
-      const linkifier = this.treeView.linkifier;
-      const isFreshOrEnhanced =
-          Boolean(parsedTrace && Tracing.FreshRecording.Tracker.instance().recordingIsFreshOrEnhanced(parsedTrace));
-      const maxLength = this.treeView.maxLinkLength;
-      this.linkElement = TimelineUIUtils.linkifyTopCallFrame(event, target, linkifier, isFreshOrEnhanced, maxLength);
-      if (this.linkElement) {
-        container.createChild('div', 'activity-link').appendChild(this.linkElement);
-      }
-      UI.ARIAUtils.setLabel(icon, TimelineUIUtils.eventStyle(event).category.title);
-      icon.style.backgroundColor = TimelineUIUtils.eventColor(event);
-      if (Trace.Types.Extensions.isSyntheticExtensionEntry(event)) {
-        icon.style.backgroundColor = Extensions.ExtensionUI.extensionEntryColor(event);
+    }
+    this.#viewOutput.appendContextMenuItems = undefined;
+    this.rowView({cells}, this.#viewOutput, element as HTMLElement);
+    const accessibleTextArray: string[] = [];
+    if (this.hasChildren() || !this.parent.isRoot) {
+      accessibleTextArray.push(i18nString(UIStrings.levelS, {PH1: this.depth + 1}));
+    }
+    const tdElements = element.querySelectorAll(':scope > td:not(.corner)');
+    for (let i = 0; i < columnsArray.length; ++i) {
+      const column = columnsArray[i];
+      const cell = tdElements[i];
+      if (cell) {
+        accessibleTextArray.push(`${column.title}: ${this.cellAccessibleTextMap.get(column.id) || cell.textContent}`);
       }
     }
-    return cell;
-  }
-
-  private createValueCell(columnId: string): HTMLElement|null {
-    if (columnId !== 'self' && columnId !== 'total' && columnId !== 'start-time' && columnId !== 'transfer-size') {
-      return null;
-    }
-
-    const cell = this.createTD(columnId);
-    cell.className = 'numeric-column';
-    if (columnId === 'transfer-size') {
-      const formattedSize = i18n.ByteUtilities.formatBytesToKb(this.profileNode.transferSize);
-      cell.setAttribute('title', formattedSize);
-      cell.createChild('div').createChild('span').textContent = formattedSize;
-      return cell;
-    }
-
-    let showPercents = false;
-    let value: Trace.Types.Timing.Micro;
-    let maxTime: number|undefined;
-    let showBottomUpButton = false;
-    switch (columnId) {
-      case 'start-time': {
-        const parsedTrace = this.treeView.parsedTrace;
-        if (!parsedTrace) {
-          throw new Error('Unable to load trace data for tree view');
-        }
-        const startTime = this.profileNode.event?.ts ?? Trace.Types.Timing.Micro(0);
-        value = Trace.Types.Timing.Micro(startTime - parsedTrace.data.Meta.traceBounds.min);
-        break;
-      }
-      case 'self':
-        value = this.profileNode.selfTime;
-        maxTime = this.maxSelfTime;
-        showPercents = true;
-        showBottomUpButton = this.treeView.isThirdPartyTreeView();
-        break;
-      case 'total':
-        value = this.profileNode.totalTime;
-        maxTime = this.maxTotalTime;
-        showPercents = true;
-        break;
-    }
-    const valueMs = Trace.Helpers.Timing.microToMilli(value);
-    cell.setAttribute('title', i18n.TimeUtilities.preciseMillisToString(valueMs, 4));
-    const textDiv = cell.createChild('div');
-    textDiv.createChild('span').textContent = i18n.TimeUtilities.preciseMillisToString(valueMs, 1);
-
-    if (showPercents && this.treeView.exposePercentages()) {
-      textDiv.createChild('span', 'percent-column').textContent =
-          i18nString(UIStrings.percentPlaceholder, {PH1: (value / this.grandTotalTime * 100).toFixed(1)});
-    }
-    if (maxTime) {
-      textDiv.classList.add('background-bar-text');
-      cell.createChild('div', 'background-bar-container').createChild('div', 'background-bar').style.width =
-          (value * 100 / maxTime).toFixed(1) + '%';
-    }
-    // Generate button on hover for 3P self time cell.
-    if (showBottomUpButton) {
-      this.generateBottomUpButton(textDiv);
-    }
-    return cell;
-  }
-
-  // Generates bottom up tree hover button and appends it to the provided cell
-  // element.
-  private generateBottomUpButton(textDiv: HTMLElement): void {
-    const button = new Buttons.Button.Button();
-    button.data = {
-      variant: Buttons.Button.Variant.ICON,
-      iconName: 'account-tree',
-      size: Buttons.Button.Size.SMALL,
-      toggledIconName: i18nString(UIStrings.bottomUp),
-    };
-    UI.ARIAUtils.setLabel(button, i18nString(UIStrings.viewBottomUp));
-    button.addEventListener('click', () => this.#bottomUpButtonClicked());
-    UI.Tooltip.Tooltip.install(button, i18nString(UIStrings.bottomUp));
-
-    // Append the button to the last column
-    textDiv.appendChild(button);
+    this.nodeAccessibleText = accessibleTextArray.join(', ');
   }
 
   #bottomUpButtonClicked(): void {
@@ -1170,8 +1346,8 @@ export class GridNode extends DataGrid.SortableDataGrid.SortableDataGridNode<Gri
  */
 export class TreeGridNode extends GridNode {
   constructor(profileNode: Trace.Extras.TraceTree.Node, grandTotalTime: number, maxSelfTime: number,
-              maxTotalTime: number, treeView: TimelineTreeView) {
-    super(profileNode, grandTotalTime, maxSelfTime, maxTotalTime, treeView);
+              maxTotalTime: number, treeView: TimelineTreeView, rowView: GridRowView = GRID_ROW_VIEW) {
+    super(profileNode, grandTotalTime, maxSelfTime, maxTotalTime, treeView, rowView);
     this.setHasChildren(this.profileNode.hasChildren());
     treeNodeToGridNode.set(profileNode, this);
     treeView.indexTreeNode(profileNode);
@@ -1186,7 +1362,8 @@ export class TreeGridNode extends GridNode {
       return;
     }
     for (const node of this.profileNode.children().values()) {
-      const gridNode = new TreeGridNode(node, this.grandTotalTime, this.maxSelfTime, this.maxTotalTime, this.treeView);
+      const gridNode =
+          new TreeGridNode(node, this.grandTotalTime, this.maxSelfTime, this.maxTotalTime, this.treeView, this.rowView);
       this.insertChildOrdered(gridNode);
     }
   }
@@ -1196,7 +1373,6 @@ const treeNodeToGridNode = new WeakMap<Trace.Extras.TraceTree.Node, TreeGridNode
 
 export class AggregatedTimelineTreeView extends TimelineTreeView {
   protected readonly groupBySetting: Common.Settings.Setting<AggregatedTimelineTreeView.GroupBy>;
-  readonly stackView: TimelineStackView;
   #builtGroupBy?: AggregatedTimelineTreeView.GroupBy;
   readonly #onGroupByChanged = (): void => this.refreshTree();
 
@@ -1205,12 +1381,6 @@ export class AggregatedTimelineTreeView extends TimelineTreeView {
     this.groupBySetting = Common.Settings.Settings.instance().createSetting('timeline-tree-group-by',
                                                                             AggregatedTimelineTreeView.GroupBy.None);
     this.init();
-    this.stackView = new TimelineStackView(this);
-    this.stackView.addEventListener(TimelineStackView.Events.SELECTION_CHANGED, this.onStackViewSelectionChanged, this);
-    // Surface hovers in the heaviest stack sidebar as hovers of this tree view.
-    this.stackView.addEventListener(
-        TimelineStackView.Events.TREE_ROW_HOVERED,
-        ({data: node}) => this.dispatchEventToListeners(TimelineTreeView.Events.TREE_ROW_HOVERED, {node}));
   }
 
   override refreshTree(forceRefresh = false): void {
@@ -1264,7 +1434,6 @@ export class AggregatedTimelineTreeView extends TimelineTreeView {
   displayInfoForGroupNode(node: Trace.Extras.TraceTree.Node): {
     name: string,
     color: string,
-    icon?: Element,
   } {
     const categories = Trace.Styles.getCategoryStyles();
     const color = TimelineUIUtils.eventColor(node.event);
@@ -1374,18 +1543,32 @@ export class AggregatedTimelineTreeView extends TimelineTreeView {
     return true;
   }
 
-  private onStackViewSelectionChanged(): void {
-    const treeNode = this.stackView.selectedTreeNode();
+  private onStackViewSelectionChanged(treeNode: Trace.Extras.TraceTree.Node|null): void {
     if (treeNode) {
       this.selectProfileNode(treeNode, true);
     }
   }
 
-  override showDetailsForNode(node: Trace.Extras.TraceTree.Node): boolean {
+  override detailsForNode(node: Trace.Extras.TraceTree.Node): LitTemplate|null {
     const stack = this.buildHeaviestStack(node);
-    this.stackView.setStack(stack, node);
-    this.stackView.show(this.detailsView.element);
-    return true;
+    const totalTime = Math.max(...stack.map(stackNode => stackNode.totalTime));
+    const scale = {grandTotalTime: totalTime, maxSelfTime: totalTime, maxTotalTime: totalTime};
+    const rows: HeaviestStackRow[] = stack.map(stackNode => {
+      const totalCell = valueCellViewInput(this, stackNode, 'total', scale, () => {});
+      const activityCell = nameCellViewInput(this, stackNode, 'activity');
+      return {
+        node: stackNode,
+        cells: [...(totalCell ? [totalCell] : []), activityCell],
+      };
+    });
+    return renderHeaviestStack({
+      rows,
+      selectedNode: node,
+      onSelectionChanged: treeNode => this.onStackViewSelectionChanged(treeNode),
+      // Surface hovers in the heaviest stack sidebar as hovers of this tree view.
+      onRowHovered: treeNode =>
+          this.dispatchEventToListeners(TimelineTreeView.Events.TREE_ROW_HOVERED, {node: treeNode}),
+    });
   }
 
   protected groupingFunction(groupBy: AggregatedTimelineTreeView.GroupBy):
@@ -1576,93 +1759,40 @@ export class BottomUpTimelineTreeView extends AggregatedTimelineTreeView {
   }
 }
 
-const TimelineStackViewBase: Common.ObjectWrapper.EventMixin<TimelineStackView.EventTypes, typeof UI.Widget.VBox> =
-    Common.ObjectWrapper.eventMixin(
-        UI.Widget.VBox,
-    );
-
-export class TimelineStackView extends TimelineStackViewBase {
-  private readonly treeView: TimelineTreeView;
-  private readonly dataGrid: DataGrid.ViewportDataGrid.ViewportDataGrid<unknown>;
-
-  constructor(treeView: TimelineTreeView) {
-    super();
-    const header = this.element.createChild('div', 'timeline-stack-view-header');
-    header.textContent = i18nString(UIStrings.heaviestStack);
-    this.treeView = treeView;
-    const columns: DataGrid.DataGrid.ColumnDescriptor[] = [
-      {
-        id: 'total',
-        title: i18nString(UIStrings.totalTime),
-        fixedWidth: true,
-        width: '110px',
-        sortable: false,
-      },
-      {
-        id: 'activity',
-        title: i18nString(UIStrings.activity),
-        sortable: false,
-      },
-    ];
-    this.dataGrid = new DataGrid.ViewportDataGrid.ViewportDataGrid({
-      displayName: i18nString(UIStrings.timelineStack),
-      columns,
-    });
-
-    this.dataGrid.setResizeMethod(DataGrid.DataGrid.ResizeMethod.LAST);
-    this.dataGrid.addEventListener(DataGrid.DataGrid.Events.SELECTED_NODE, this.onSelectionChanged, this);
-
-    // Hover dim behavior within stackview sidebar
-    this.dataGrid.element.addEventListener('mouseenter', this.onMouseMove.bind(this), true);
-    this.dataGrid.element.addEventListener(
-        'mouseleave', () => this.dispatchEventToListeners(TimelineStackView.Events.TREE_ROW_HOVERED, null));
-
-    this.dataGrid.asWidget().show(this.element);
-  }
-
-  setStack(stack: Trace.Extras.TraceTree.Node[], selectedNode: Trace.Extras.TraceTree.Node): void {
-    const rootNode = this.dataGrid.rootNode();
-    rootNode.removeChildren();
-    let nodeToReveal: GridNode|null = null;
-    const totalTime = Math.max.apply(Math, stack.map(node => node.totalTime));
-    for (const node of stack) {
-      const gridNode = new GridNode(node, totalTime, totalTime, totalTime, this.treeView);
-      rootNode.appendChild(gridNode);
-      if (node === selectedNode) {
-        nodeToReveal = gridNode;
-      }
-    }
-    if (nodeToReveal) {
-      nodeToReveal.revealAndSelect();
-    }
-  }
-
-  onMouseMove(event: Event): void {
-    const gridNode = event.target && (event.target instanceof Node) ?
-        (this.dataGrid.dataGridNodeFromNode((event.target as Node))) :
-        null;
-    const profileNode = (gridNode as TreeGridNode)?.profileNode;
-    this.dispatchEventToListeners(TimelineStackView.Events.TREE_ROW_HOVERED, profileNode);
-  }
-
-  selectedTreeNode(): Trace.Extras.TraceTree.Node|null {
-    const selectedNode = this.dataGrid.selectedNode;
-    return selectedNode && (selectedNode as GridNode).profileNode;
-  }
-
-  private onSelectionChanged(): void {
-    this.dispatchEventToListeners(TimelineStackView.Events.SELECTION_CHANGED);
-  }
+/** A row of the heaviest stack, with the presentation data of its cells. */
+export interface HeaviestStackRow {
+  node: Trace.Extras.TraceTree.Node;
+  cells: readonly CellViewInput[];
 }
 
-export namespace TimelineStackView {
-  export const enum Events {
-    SELECTION_CHANGED = 'SelectionChanged',
-    TREE_ROW_HOVERED = 'TreeRowHovered',
-  }
+interface HeaviestStackInput {
+  rows: readonly HeaviestStackRow[];
+  selectedNode: Trace.Extras.TraceTree.Node;
+  onSelectionChanged: (node: Trace.Extras.TraceTree.Node|null) => void;
+  onRowHovered: (node: Trace.Extras.TraceTree.Node|null) => void;
+}
 
-  export interface EventTypes {
-    [Events.TREE_ROW_HOVERED]: Trace.Extras.TraceTree.Node|null;
-    [Events.SELECTION_CHANGED]: void;
-  }
+function renderHeaviestStack(input: HeaviestStackInput): LitTemplate {
+  // clang-format off
+  return html`
+    <div class="timeline-stack-view-header">${i18nString(UIStrings.heaviestStack)}</div>
+    <devtools-data-grid
+        name=${i18nString(UIStrings.timelineStack)}
+        resize="last"
+        @mouseleave=${() => input.onRowHovered(null)}>
+      <table>
+        <style>${timelineTreeViewStyles}</style>
+        <tr>
+          <th id="total" width="110px" fixed>${i18nString(UIStrings.totalTime)}</th>
+          <th id="activity">${i18nString(UIStrings.activity)}</th>
+        </tr>
+        ${repeat(input.rows, row => row.node, row => html`
+          <tr ?selected=${row.node === input.selectedNode}
+              @select=${() => input.onSelectionChanged(row.node)}
+              @mouseenter=${() => input.onRowHovered(row.node)}>
+            ${repeat(row.cells, cell => cell.columnId, cell => renderCell(cell))}
+          </tr>`)}
+      </table>
+    </devtools-data-grid>`;
+  // clang-format on
 }

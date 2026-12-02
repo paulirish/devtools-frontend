@@ -3,7 +3,7 @@
 // found in the LICENSE file.
 
 import {assert} from 'chai';
-import {beforeEach, describe, it} from 'mocha';
+import {afterEach, beforeEach, describe, it} from 'mocha';
 import sinon from 'sinon';
 
 import * as Common from '../../core/common/common.js';
@@ -16,7 +16,7 @@ import * as RenderCoordinator from '../components/render_coordinator/render_coor
 
 import * as UI from './legacy.js';
 
-const {html} = Lit;
+const {html, render} = Lit;
 const {Widget} = UI.Widget;
 
 function checkFocus(id: string) {
@@ -167,6 +167,25 @@ describeWithEnvironment('Widget', () => {
       sinon.assert.calledOnce(parentOnResize);
     });
 
+    it('calls `wasShown` once in parent-before-child order for pre-created declarative child widgets', () => {
+      class ChildWidget extends Widget {}
+
+      const parentWidget = new Widget();
+      const parentWasShown = sinon.spy(parentWidget, 'wasShown');
+      let childWidget!: ChildWidget;
+      render(html`<devtools-widget ${UI.Widget.widget(ChildWidget)} ${UI.Widget.widgetRef(ChildWidget, w => {
+               childWidget = w;
+             })}></devtools-widget>`, parentWidget.contentElement);
+      assert.instanceOf(childWidget, ChildWidget);
+      const childWasShown = sinon.spy(childWidget, 'wasShown');
+
+      renderElementIntoDOM(parentWidget);
+
+      sinon.assert.calledOnce(parentWasShown);
+      sinon.assert.calledOnce(childWasShown);
+      sinon.assert.callOrder(parentWasShown, childWasShown);
+    });
+
     it('automatically detaches from any previous parent', () => {
       const parentWidget1 = new Widget();
       const parentWidget2 = new Widget();
@@ -214,16 +233,55 @@ describeWithEnvironment('Widget', () => {
     });
 
     it('cancels pending updates', async () => {
+      const cancelAnimationFrameSpy = sinon.spy(window, 'cancelAnimationFrame');
       const widget = new Widget();
       const performUpdate = sinon.spy(widget, 'performUpdate');
       widget.markAsRoot();
       widget.show(renderElementIntoDOM(document.createElement('main')));
       widget.requestUpdate();
+      const allUpdates = Widget.allUpdatesComplete;
 
       widget.detach();
 
       await widget.updateComplete;
+      await allUpdates;
       assert.strictEqual(performUpdate.callCount, 0, 'Expected no calls to `performUpdate`');
+      sinon.assert.calledOnce(cancelAnimationFrameSpy);
+    });
+
+    it('flushes updates stuck behind a stalled requestAnimationFrame via flushPendingUpdatesForTesting', async () => {
+      const rafStub = sinon.stub(window, 'requestAnimationFrame').returns(42);
+      const cancelStub = sinon.stub(window, 'cancelAnimationFrame');
+      const widget = new Widget();
+      const performUpdate = sinon.spy(widget, 'performUpdate');
+      renderElementIntoDOM(widget);
+
+      widget.requestUpdate();
+      sinon.assert.notCalled(performUpdate);
+
+      await Widget.flushPendingUpdatesForTesting();
+      rafStub.restore();
+      cancelStub.restore();
+
+      sinon.assert.calledOnce(performUpdate);
+      sinon.assert.calledWith(cancelStub, 42);
+    });
+
+    it('cancels native animation frames scheduled before sinon.useFakeTimers without warning', async () => {
+      const widget = new Widget();
+      const performUpdate = sinon.spy(widget, 'performUpdate');
+      renderElementIntoDOM(widget);
+      widget.requestUpdate();
+
+      const clock = sinon.useFakeTimers();
+      try {
+        widget.detach();
+      } finally {
+        clock.restore();
+      }
+
+      await widget.updateComplete;
+      sinon.assert.notCalled(performUpdate);
     });
   });
 
@@ -400,6 +458,169 @@ describeWithEnvironment('Widget', () => {
 
       assert.strictEqual(callCount, 3);
     });
+  });
+
+  describe('secondary window scheduling', () => {
+    let mountedWidget: UI.Widget.Widget|undefined;
+
+    afterEach(() => {
+      if (mountedWidget?.isShowing()) {
+        mountedWidget.detach();
+      }
+      mountedWidget = undefined;
+    });
+
+    function installDOMExtensions(frameWindow: Window): void {
+      const frameRealm = frameWindow as Window & typeof globalThis;
+      const prototypes = [
+        [Node.prototype, frameRealm.Node.prototype],
+        [Element.prototype, frameRealm.Element.prototype],
+        [DocumentFragment.prototype, frameRealm.DocumentFragment.prototype],
+        [Event.prototype, frameRealm.Event.prototype],
+      ];
+      for (const [prototype, framePrototype] of prototypes) {
+        for (const name of Object.getOwnPropertyNames(prototype)) {
+          const descriptor = Object.getOwnPropertyDescriptor(prototype, name);
+          if (!(name in framePrototype) && descriptor) {
+            Object.defineProperty(framePrototype, name, descriptor);
+          }
+        }
+      }
+    }
+
+    function createWidgetInIframe(): {widget: UI.Widget.Widget, iframeWindow: Window, iframeDocument: Document} {
+      const iframe = document.createElement('iframe');
+      renderElementIntoDOM(iframe);
+      const iframeWindow = iframe.contentWindow;
+      const iframeDocument = iframe.contentDocument;
+      assert.exists(iframeWindow);
+      assert.exists(iframeDocument);
+      installDOMExtensions(iframeWindow);
+
+      const container = iframeDocument.createElement('div');
+      iframeDocument.body.appendChild(container);
+
+      const widget = new Widget();
+      widget.markAsRoot();
+      widget.show(container);
+      mountedWidget = widget;
+      assert.strictEqual(widget.contentElement.window(), iframeWindow);
+      return {widget, iframeWindow, iframeDocument};
+    }
+
+    it('schedules on the secondary window when it is visible', async () => {
+      const {widget, iframeWindow} = createWidgetInIframe();
+      const mainRafSpy = sinon.spy(window, 'requestAnimationFrame');
+      const iframeRafSpy = sinon.spy(iframeWindow, 'requestAnimationFrame');
+      const performUpdate = sinon.spy(widget, 'performUpdate');
+
+      widget.requestUpdate();
+      await widget.updateComplete;
+
+      sinon.assert.calledOnce(performUpdate);
+      sinon.assert.calledOnce(iframeRafSpy);
+      sinon.assert.notCalled(mainRafSpy);
+    });
+
+    it('falls back to the main window when the secondary window is hidden', async () => {
+      const {widget, iframeWindow, iframeDocument} = createWidgetInIframe();
+      sinon.stub(iframeDocument, 'visibilityState').get(() => 'hidden');
+      // Simulate Chromium suspending requestAnimationFrame on a hidden secondary window.
+      const iframeRafStub = sinon.stub(iframeWindow, 'requestAnimationFrame').returns(1);
+      const mainRafSpy = sinon.spy(window, 'requestAnimationFrame');
+      const performUpdate = sinon.spy(widget, 'performUpdate');
+
+      widget.requestUpdate();
+      await Widget.allUpdatesComplete;
+
+      sinon.assert.calledOnce(performUpdate);
+      sinon.assert.notCalled(iframeRafStub);
+      sinon.assert.calledOnce(mainRafSpy);
+    });
+
+    it('falls back to the main window when the secondary window is closed', async () => {
+      const {widget, iframeWindow} = createWidgetInIframe();
+      sinon.stub(iframeWindow, 'closed').get(() => true);
+      const iframeRafStub = sinon.stub(iframeWindow, 'requestAnimationFrame').returns(1);
+      const mainRafSpy = sinon.spy(window, 'requestAnimationFrame');
+      const performUpdate = sinon.spy(widget, 'performUpdate');
+
+      widget.requestUpdate();
+      await Widget.allUpdatesComplete;
+
+      sinon.assert.calledOnce(performUpdate);
+      sinon.assert.notCalled(iframeRafStub);
+      sinon.assert.calledOnce(mainRafSpy);
+    });
+
+    it('cancels the originally scheduled window frame when visibility changes before detach', async () => {
+      const {widget, iframeWindow, iframeDocument} = createWidgetInIframe();
+      let visibilityState: DocumentVisibilityState = 'hidden';
+      sinon.stub(iframeDocument, 'visibilityState').get(() => visibilityState);
+      const mainCancelSpy = sinon.spy(window, 'cancelAnimationFrame');
+      const iframeCancelSpy = sinon.spy(iframeWindow, 'cancelAnimationFrame');
+      const performUpdate = sinon.spy(widget, 'performUpdate');
+
+      widget.requestUpdate();
+      const allUpdates = Widget.allUpdatesComplete;
+
+      // Flip visibility back before detaching so cancelUpdate must use the recorded frameWindow.
+      visibilityState = 'visible';
+      widget.detach();
+
+      await widget.updateComplete;
+      await allUpdates;
+
+      sinon.assert.notCalled(performUpdate);
+      sinon.assert.calledOnce(mainCancelSpy);
+      sinon.assert.notCalled(iframeCancelSpy);
+    });
+
+    it('falls back to the main window when a visible secondary window becomes hidden while an update is pending',
+       async () => {
+         const {widget, iframeWindow, iframeDocument} = createWidgetInIframe();
+         let visibilityState: DocumentVisibilityState = 'visible';
+         sinon.stub(iframeDocument, 'visibilityState').get(() => visibilityState);
+         // Simulate Chromium suspending requestAnimationFrame once the secondary window becomes hidden.
+         const iframeRafStub = sinon.stub(iframeWindow, 'requestAnimationFrame').returns(1);
+         const iframeCancelSpy = sinon.spy(iframeWindow, 'cancelAnimationFrame');
+         const mainRafSpy = sinon.spy(window, 'requestAnimationFrame');
+         const performUpdate = sinon.spy(widget, 'performUpdate');
+
+         widget.requestUpdate();
+         sinon.assert.calledOnce(iframeRafStub);
+         sinon.assert.notCalled(mainRafSpy);
+
+         visibilityState = 'hidden';
+         iframeDocument.dispatchEvent(new Event('visibilitychange'));
+
+         await Widget.allUpdatesComplete;
+
+         sinon.assert.calledOnce(performUpdate);
+         sinon.assert.calledOnceWithExactly(iframeCancelSpy, 1);
+         sinon.assert.calledOnce(mainRafSpy);
+       });
+
+    it('falls back to the main window when a visible secondary window emits pagehide while an update is pending',
+       async () => {
+         const {widget, iframeWindow} = createWidgetInIframe();
+         const iframeRafStub = sinon.stub(iframeWindow, 'requestAnimationFrame').returns(1);
+         const iframeCancelSpy = sinon.spy(iframeWindow, 'cancelAnimationFrame');
+         const mainRafSpy = sinon.spy(window, 'requestAnimationFrame');
+         const performUpdate = sinon.spy(widget, 'performUpdate');
+
+         widget.requestUpdate();
+         sinon.assert.calledOnce(iframeRafStub);
+         sinon.assert.notCalled(mainRafSpy);
+
+         iframeWindow.dispatchEvent(new Event('pagehide'));
+
+         await Widget.allUpdatesComplete;
+
+         sinon.assert.calledOnce(performUpdate);
+         sinon.assert.calledOnceWithExactly(iframeCancelSpy, 1);
+         sinon.assert.calledOnce(mainRafSpy);
+       });
   });
 
   describe('updateComplete', () => {
@@ -722,6 +943,7 @@ describeWithEnvironment('Widget', () => {
   describe('WidgetDirective', () => {
     let attachedCount = 0;
     let detachedCount = 0;
+    let onDetachCount = 0;
     let fooSetterCount = 0;
     let barSetterCount = 0;
 
@@ -737,6 +959,10 @@ describeWithEnvironment('Widget', () => {
         detachedCount++;
       }
 
+      override onDetach(): void {
+        onDetachCount++;
+      }
+
       set foo(_value: string) {
         fooSetterCount++;
       }
@@ -749,6 +975,7 @@ describeWithEnvironment('Widget', () => {
     beforeEach(() => {
       attachedCount = 0;
       detachedCount = 0;
+      onDetachCount = 0;
       fooSetterCount = 0;
       barSetterCount = 0;
     });
@@ -831,10 +1058,12 @@ describeWithEnvironment('Widget', () => {
       await new Promise(resolve => setTimeout(resolve, 0));
       assert.strictEqual(attachedCount, 1);
       assert.strictEqual(detachedCount, 0);
+      assert.strictEqual(onDetachCount, 0);
 
       Lit.render(html`<div></div>`, container);
       await new Promise(resolve => setTimeout(resolve, 0));
       assert.strictEqual(detachedCount, 1);
+      assert.strictEqual(onDetachCount, 1, 'expected onDetach() to be called when Lit removes the widget element');
     });
 
     it('only calls setters for changed widget parameters', async () => {
@@ -855,6 +1084,76 @@ describeWithEnvironment('Widget', () => {
       await new Promise(resolve => setTimeout(resolve, 0));
 
       assert.strictEqual(fooSetterCount, 2, 'fooSetterCount 2nd');
+    });
+
+    it('removes the element from the DOM when the widget itself is detached', () => {
+      const parent = renderElementIntoDOM(new UI.Widget.Widget());
+      Lit.render(html`<devtools-widget ${UI.Widget.widget(TestWidget)}></devtools-widget>`, parent.contentElement);
+      const element = parent.contentElement.querySelector('devtools-widget');
+      assert.exists(element);
+      const child = UI.Widget.Widget.get(element);
+      assert.instanceOf(child, TestWidget);
+
+      child.detach();
+
+      assert.isNull(child.parentWidget());
+      assert.isFalse(element.isConnected);
+    });
+
+    it('keeps the element in the DOM when the parent widget detaches its child widgets', () => {
+      const parent = renderElementIntoDOM(new UI.Widget.Widget());
+      const renderChild = () => {
+        Lit.render(html`<devtools-widget ${UI.Widget.widget(TestWidget)}></devtools-widget>`, parent.contentElement);
+      };
+      renderChild();
+      const element = parent.contentElement.querySelector('devtools-widget');
+      assert.exists(element);
+      const child = UI.Widget.Widget.get(element);
+      assert.instanceOf(child, TestWidget);
+      assert.strictEqual(child.parentWidget(), parent);
+
+      parent.detachChildWidgets();
+
+      assert.isNull(child.parentWidget());
+      assert.strictEqual(element.parentElement, parent.contentElement);
+      assert.strictEqual(detachedCount, 1);
+      assert.isFalse(parent.shouldHideOnDetach());
+
+      renderChild();
+      assert.strictEqual(parent.contentElement.querySelector('devtools-widget'), element);
+      assert.strictEqual(child.parentWidget(), parent);
+      assert.isTrue(child.isShowing());
+      assert.isFalse(element.classList.contains('hidden'));
+      assert.strictEqual(attachedCount, 2);
+    });
+
+    it('shows the widget again when its detached element is connected again', () => {
+      const clock = sinon.useFakeTimers({toFake: ['setTimeout', 'clearTimeout']});
+      try {
+        const parent = renderElementIntoDOM(new UI.Widget.Widget());
+        const section = document.createElement('div');
+        Lit.render(html`<devtools-widget ${UI.Widget.widget(TestWidget)}></devtools-widget>`, section);
+        parent.contentElement.appendChild(section);
+        const element = section.querySelector('devtools-widget');
+        assert.exists(element);
+        const child = UI.Widget.Widget.get(element);
+        assert.instanceOf(child, TestWidget);
+        assert.strictEqual(attachedCount, 1);
+
+        parent.detachChildWidgets();
+        parent.contentElement.removeChildren();
+        clock.tick(0);
+        assert.strictEqual(element.parentElement, section);
+
+        parent.contentElement.appendChild(section);
+
+        assert.strictEqual(child.parentWidget(), parent);
+        assert.isTrue(child.isShowing());
+        assert.isFalse(element.classList.contains('hidden'));
+        assert.strictEqual(attachedCount, 2);
+      } finally {
+        clock.restore();
+      }
     });
   });
 
@@ -877,6 +1176,7 @@ describeWithEnvironment('Widget', () => {
   describe('WidgetDirective (non-devtools-widget elements)', () => {
     let attachedCount = 0;
     let detachedCount = 0;
+    let onDetachCount = 0;
     let fooSetterCount = 0;
     let barSetterCount = 0;
 
@@ -892,6 +1192,10 @@ describeWithEnvironment('Widget', () => {
         detachedCount++;
       }
 
+      override onDetach(): void {
+        onDetachCount++;
+      }
+
       set foo(_value: string) {
         fooSetterCount++;
       }
@@ -904,6 +1208,7 @@ describeWithEnvironment('Widget', () => {
     beforeEach(() => {
       attachedCount = 0;
       detachedCount = 0;
+      onDetachCount = 0;
       fooSetterCount = 0;
       barSetterCount = 0;
     });
@@ -982,10 +1287,12 @@ describeWithEnvironment('Widget', () => {
       Lit.render(html`<span ${UI.Widget.widget(TestWidget)}></span>`, container);
       assert.strictEqual(attachedCount, 1);
       assert.strictEqual(detachedCount, 0);
+      assert.strictEqual(onDetachCount, 0);
 
       Lit.render(html`<div></div>`, container);
       await new Promise(resolve => setTimeout(resolve, 0));
       assert.strictEqual(detachedCount, 1);
+      assert.strictEqual(onDetachCount, 1, 'expected onDetach() to be called when Lit removes the widget element');
     });
 
     it('only calls setters for changed widget parameters', async () => {

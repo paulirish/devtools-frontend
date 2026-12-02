@@ -1,23 +1,27 @@
 // Copyright 2022 The Chromium Authors
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
-/* eslint-disable @devtools/no-imperative-dom-api */
 
+import '../../ui/kit/kit.js';
 import '../../ui/legacy/legacy.js';
 
 import type * as Common from '../../core/common/common.js';
 import * as i18n from '../../core/i18n/i18n.js';
-import type * as Platform from '../../core/platform/platform.js';
+import * as Platform from '../../core/platform/platform.js';
 import type * as LHModel from '../../models/lighthouse/lighthouse.js';
 import * as Buttons from '../../ui/components/buttons/buttons.js';
-import {Link} from '../../ui/kit/kit.js';
 import * as UI from '../../ui/legacy/legacy.js';
-import {Directives, html, render} from '../../ui/lit/lit.js';
+import {Directives, html, type LitTemplate, nothing, render} from '../../ui/lit/lit.js';
+import * as VisualLogging from '../../ui/visual_logging/visual_logging.js';
 
 import {getPresets, getRuntimeSettings, type LighthouseController} from './LighthouseController.js';
 import type {LighthousePanel} from './LighthousePanel.js';
 import lighthouseStartViewStyles from './lighthouseStartView.css.js';
-import {RadioSetting} from './RadioSetting.js';
+import {type RadioOption, RadioSetting} from './RadioSetting.js';
+
+const {classMap, ifDefined} = Directives;
+const {bindToSetting} = UI.UIUtils;
+const {widget} = UI.Widget;
 
 const UIStrings = {
   /**
@@ -57,320 +61,418 @@ const UIStrings = {
 const str_ = i18n.i18n.registerUIStrings('panels/lighthouse/LighthouseStartView.ts', UIStrings);
 const i18nString = i18n.i18n.getLocalizedString.bind(undefined, str_);
 
-const renderStartView = (
-    _input: Record<string, never>,
-    output: {
-      helpText?: HTMLElement,
-      warningText?: HTMLElement,
-      modeFormElements?: HTMLElement,
-      deviceTypeFormElements?: HTMLElement,
-      categoriesFormElements?: HTMLElement,
-    },
-    target: HTMLElement,
-    ): void => {
+export const enum Layout {
+  NARROW = 'narrow',
+  DEFAULT = 'default',
+  WIDE = 'wide',
+}
+
+export interface Setting {
+  label: Platform.UIString.LocalizedString;
+  setting: Common.Settings.Setting<string>;
+  description: Platform.UIString.LocalizedString;
+  options: RadioOption[];
+  learnMore?: Platform.DevToolsPath.UrlString;
+}
+
+export interface Category {
+  configID: string;
+  setting: Common.Settings.Setting<boolean>;
+  title: Platform.UIString.LocalizedString;
+  description: Platform.UIString.LocalizedString;
+  supported: boolean;
+}
+
+export interface ViewInput {
+  layout: Layout;
+  modeSetting: Setting;
+  deviceTypeSetting: Setting;
+  categories: Category[];
+  startButtonLabel: Platform.UIString.LocalizedString;
+  startButtonEnabled: boolean;
+  unauditableExplanation: string|null;
+  warningText: string|null;
+  onStart: () => void;
+}
+
+export type View = (input: ViewInput, output: undefined, target: HTMLElement|DocumentFragment) => void;
+
+function renderLearnMoreLink(url: Platform.DevToolsPath.UrlString, style?: string): LitTemplate {
+  // clang-format off
+  return html`
+    <devtools-link
+      class="lighthouse-learn-more devtools-link"
+      style=${ifDefined(style)}
+      href=${url}
+      jslogcontext="learn-more"
+    >${i18nString(UIStrings.learnMore)}</devtools-link>`;
+  // clang-format on
+}
+
+function renderRuntimeSettingAsRadio(input: Setting): LitTemplate {
+  // clang-format off
+  return html`
+    <div class="lighthouse-form-section-label">
+      ${input.label}
+      ${input.learnMore ? renderLearnMoreLink(input.learnMore) : nothing}
+    </div>
+    ${widget(RadioSetting, {
+      options: input.options,
+      setting: input.setting,
+      description: input.description,
+      label: input.label,
+    })}`;
+  // clang-format on
+}
+
+function renderCategories(categories: Category[]): LitTemplate {
+  // clang-format off
+  return html`${categories.map(category => html`
+    <div class="vbox lighthouse-launcher-row">
+      <devtools-checkbox title=${category.description} data-lh-category=${category.configID}
+          ?disabled=${!category.supported} ?indeterminate=${!category.supported}
+          ${bindToSetting(category.setting)}>${category.title}</devtools-checkbox>
+    </div>`)}`;
+  // clang-format on
+}
+
+export const DEFAULT_VIEW: View = (input, _output, target) => {
+  const narrow = input.layout === Layout.NARROW;
   // clang-format off
   render(
     html`
+      <style>${lighthouseStartViewStyles}</style>
       <form class="lighthouse-start-view">
-        <header class="hbox">
+        <header class=${classMap({hbox: !narrow, vbox: narrow})}>
           <div class="lighthouse-logo"></div>
           <h1 class="lighthouse-title">
             ${i18nString(UIStrings.generateLighthouseReport)}
           </h1>
-          <div class="lighthouse-start-button-container"></div>
+          <div class="lighthouse-start-button-container">
+            <devtools-button
+              ?autofocus=${input.startButtonEnabled}
+              .variant=${Buttons.Button.Variant.PRIMARY}
+              .jslogContext=${'lighthouse.start'}
+              .disabled=${!input.startButtonEnabled}
+              @click=${input.onStart}
+            >${input.startButtonLabel}</devtools-button>
+          </div>
         </header>
-        <div
-          ${Directives.ref(e => {
-            output.helpText = e as HTMLElement;
-          })}
-          class="lighthouse-help-text hidden"
-        ></div>
-        <div class="lighthouse-options hbox">
+        <div class="lighthouse-help-text" ?hidden=${input.startButtonEnabled}>
+          ${input.unauditableExplanation ?? nothing}
+        </div>
+        <div class=${classMap({
+          'lighthouse-options': true,
+          hbox: true,
+          wide: input.layout === Layout.WIDE,
+          narrow,
+        })}>
           <div class="lighthouse-form-section">
-            <div
-              class="lighthouse-form-elements"
-              ${Directives.ref(e => {
-                output.modeFormElements = e as HTMLElement;
-              })}
-            ></div>
+            <div class="lighthouse-form-elements">
+              ${renderRuntimeSettingAsRadio(input.modeSetting)}
+            </div>
           </div>
           <div class="lighthouse-form-section">
-            <div
-              class="lighthouse-form-elements"
-              ${Directives.ref(e => {
-                output.deviceTypeFormElements = e as HTMLElement;
-              })}
-            ></div>
+            <div class="lighthouse-form-elements">
+              ${renderRuntimeSettingAsRadio(input.deviceTypeSetting)}
+            </div>
           </div>
           <div class="lighthouse-form-categories">
             <fieldset class="lighthouse-form-section lighthouse-form-categories-fieldset">
               <legend class="lighthouse-form-section-label">
                 ${i18nString(UIStrings.categories)}
               </legend>
-              <div
-                class="lighthouse-form-elements"
-                ${Directives.ref(e => {
-                  output.categoriesFormElements = e as HTMLElement;
-                })}
-              ></div>
+              <div class="lighthouse-form-elements">
+                ${renderCategories(input.categories)}
+              </div>
             </fieldset>
           </div>
         </div>
-        <div
-          ${Directives.ref(e => {
-            output.warningText = e as HTMLElement;
-          })}
-          class="lighthouse-warning-text hidden"
-        ></div>
+        <div class="lighthouse-warning-text" ?hidden=${!input.warningText}>
+          ${input.warningText ?? nothing}
+        </div>
       </form>
     `,
     target,
+    {container: {classes: ['vbox', 'flex-auto']}},
   );
   // clang-format on
 };
 
-export class StartView extends UI.Widget.Widget {
-  private controller: LighthouseController;
-  private panel: LighthousePanel;
-  readonly #settingsToolbar: UI.Toolbar.Toolbar;
-  private startButton!: Buttons.Button.Button;
-  private helpText?: Element;
-  private warningText?: Element;
-  private checkboxes: Array<{preset: LHModel.RunTypes.Preset, checkbox: UI.Toolbar.ToolbarCheckbox}> = [];
+function getRuntimeSetting(settingName: string): LHModel.RunTypes.RuntimeSetting {
+  const runtimeSetting = getRuntimeSettings().find(item => item.setting.name === settingName);
+  if (!runtimeSetting) {
+    throw new Error(`${settingName} is not a runtime setting`);
+  }
+  return runtimeSetting;
+}
 
-  changeFormMode?: (mode: string) => void;
+function getSetting(settingName: string, label: Platform.UIString.LocalizedString): Setting {
+  const runtimeSetting = getRuntimeSetting(settingName);
+  if (!runtimeSetting.options) {
+    throw new Error(`${settingName} is not a setting with options`);
+  }
+  return {
+    label,
+    setting: runtimeSetting.setting as Common.Settings.Setting<string>,
+    description: runtimeSetting.description(),
+    options: runtimeSetting.options,
+    learnMore: runtimeSetting.learnMore,
+  };
+}
 
-  constructor(controller: LighthouseController, panel: LighthousePanel) {
-    super({useShadowDom: true});
-    this.registerRequiredCSS(lighthouseStartViewStyles);
+function getCategory(preset: LHModel.RunTypes.Preset, mode: string): Category {
+  return {
+    configID: preset.configID,
+    setting: preset.setting,
+    title: preset.title(),
+    description: preset.description(),
+    supported: preset.supportedModes.includes(mode),
+  };
+}
 
-    this.controller = controller;
-    this.panel = panel;
-    this.#settingsToolbar = document.createElement('devtools-toolbar');
-    this.#settingsToolbar.classList.add('lighthouse-settings-toolbar');
-    this.render();
+export class StartView extends UI.Widget.Widget<ShadowRoot> {
+  readonly #controller: LighthouseController;
+  readonly #panel: LighthousePanel;
+  readonly #view: View;
+  readonly #settingsToolbar = document.createElement('devtools-toolbar');
+  readonly #onDropdownSettingChanged = (): void => this.#renderSettingsToolbar();
+  #layout = Layout.DEFAULT;
+  #startButtonEnabled = true;
+  #unauditableExplanation: string|null = null;
+  #warningText: string|null = null;
+
+  constructor(
+      element: HTMLElement|undefined,
+      controller: LighthouseController,
+      panel: LighthousePanel,
+      view?: View,
+  );
+  constructor(
+      controller: LighthouseController,
+      panel: LighthousePanel,
+      view?: View,
+      element?: HTMLElement,
+  );
+  constructor(
+      elementOrController: HTMLElement|LighthouseController|undefined,
+      controllerOrPanel: LighthouseController|LighthousePanel,
+      panelOrView?: LighthousePanel|View,
+      viewOrElement?: View|HTMLElement,
+  ) {
+    const isElementFirst = elementOrController === undefined || elementOrController instanceof HTMLElement;
+    const element = isElementFirst ? elementOrController : (viewOrElement as HTMLElement | undefined);
+    const controller = (isElementFirst ? controllerOrPanel : elementOrController) as LighthouseController;
+    const panel = (isElementFirst ? panelOrView : controllerOrPanel) as LighthousePanel;
+    const view = ((isElementFirst ? viewOrElement : panelOrView) as View | undefined) ?? DEFAULT_VIEW;
+    super(element, {useShadowDom: 'pure'});
+    this.#controller = controller;
+    this.#panel = panel;
+    this.#view = view;
+    this.#renderSettingsToolbar();
   }
 
-  private populateRuntimeSettingAsRadio(settingName: string, label: string, parentElement: Element): void {
-    const runtimeSetting = getRuntimeSettings().find(item => item.setting.name === settingName);
-    if (!runtimeSetting?.options) {
-      throw new Error(`${settingName} is not a setting with options`);
-    }
+  override performUpdate(): void {
+    const {mode} = this.#controller.getFlags();
 
-    const labelEl = document.createElement('div');
-    labelEl.classList.add('lighthouse-form-section-label');
-    labelEl.textContent = label;
-
-    if (runtimeSetting.learnMore) {
-      const link =
-          Link.create(runtimeSetting.learnMore, i18nString(UIStrings.learnMore), 'lighthouse-learn-more', 'learn-more');
-      labelEl.append(link);
-    }
-    parentElement.appendChild(labelEl);
-
-    const control = new RadioSetting(
-        runtimeSetting.options, runtimeSetting.setting as Common.Settings.Setting<string>,
-        runtimeSetting.description());
-    parentElement.appendChild(control.element);
-    UI.ARIAUtils.setLabel(control.element, label);
-  }
-
-  private populateRuntimeSettingAsToolbarCheckbox(settingName: string, toolbar: UI.Toolbar.Toolbar): void {
-    const runtimeSetting = getRuntimeSettings().find(item => item.setting.name === settingName);
-    if (!runtimeSetting?.title) {
-      throw new Error(`${settingName} is not a setting with a title`);
-    }
-
-    const control = new UI.Toolbar.ToolbarSettingCheckbox(runtimeSetting.setting as Common.Settings.Setting<boolean>,
-                                                          runtimeSetting.description(), runtimeSetting.title());
-    toolbar.appendToolbarItem(control);
-    if (runtimeSetting.learnMore) {
-      const link =
-          Link.create(runtimeSetting.learnMore, i18nString(UIStrings.learnMore), 'lighthouse-learn-more', 'learn-more');
-      link.style.margin = '5px';
-      control.element.appendChild(link);
-    }
-  }
-
-  private populateRuntimeSettingAsToolbarDropdown(settingName: string, toolbar: UI.Toolbar.Toolbar): void {
-    const runtimeSetting = getRuntimeSettings().find(item => item.setting.name === settingName);
-    if (!runtimeSetting?.title) {
-      throw new Error(`${settingName} is not a setting with a title`);
-    }
-
-    const options = runtimeSetting.options?.map(option => ({label: option.label(), value: option.value})) || [];
-
-    const control = new UI.Toolbar.ToolbarSettingComboBox(
-        options,
-        runtimeSetting.setting as Common.Settings.Setting<string>,
-        runtimeSetting.title(),
-    );
-    control.setTitle(runtimeSetting.description());
-    toolbar.appendToolbarItem(control);
-    if (runtimeSetting.learnMore) {
-      const link =
-          Link.create(runtimeSetting.learnMore, i18nString(UIStrings.learnMore), 'lighthouse-learn-more', 'learn-more');
-      link.style.marginLeft = '5px';
-      link.style.display = 'inline-flex';
-      link.style.height = 'revert';
-      toolbar.appendToolbarItem(new UI.Toolbar.ToolbarItem(link));
-    }
-  }
-
-  private populateFormControls(deviceTypeFormElements: Element, categoryFormElements: Element, mode?: string): void {
-    // Populate the device type
-    this.populateRuntimeSettingAsRadio('lighthouse.device-type', i18nString(UIStrings.device), deviceTypeFormElements);
-
-    // Populate the categories
-
-    this.checkboxes = [];
-    for (const preset of getPresets()) {
-      const checkbox = new UI.Toolbar.ToolbarSettingCheckbox(preset.setting, preset.description(), preset.title());
-      const row = categoryFormElements.createChild('div', 'vbox lighthouse-launcher-row');
-      row.appendChild(checkbox.element);
-      checkbox.element.setAttribute('data-lh-category', preset.configID);
-      this.checkboxes.push({preset, checkbox});
-      if (mode && !preset.supportedModes.includes(mode)) {
-        checkbox.setEnabled(false);
-        checkbox.setIndeterminate(true);
-      }
-    }
-  }
-
-  private render(): void {
-    this.populateRuntimeSettingAsToolbarCheckbox('lighthouse.clear-storage', this.#settingsToolbar);
-    this.populateRuntimeSettingAsToolbarCheckbox('lighthouse.enable-sampling', this.#settingsToolbar);
-    this.populateRuntimeSettingAsToolbarDropdown('lighthouse.throttling', this.#settingsToolbar);
-
-    const {mode} = this.controller.getFlags();
-
-    const output = {
-      helpText: undefined as HTMLElement | undefined,
-      warningText: undefined as HTMLElement | undefined,
-      modeFormElements: undefined as HTMLElement | undefined,
-      deviceTypeFormElements: undefined as HTMLElement | undefined,
-      categoriesFormElements: undefined as HTMLElement | undefined,
-    };
-
-    renderStartView(
-        {},
-        output,
-        this.contentElement,
-    );
-
-    this.helpText = output.helpText;
-    this.warningText = output.warningText;
-
-    const modeFormElements = output.modeFormElements;
-    const deviceTypeFormElements = output.deviceTypeFormElements;
-    const categoriesFormElements = output.categoriesFormElements;
-
-    if (!modeFormElements || !deviceTypeFormElements || !categoriesFormElements) {
-      throw new Error('Required elements not found in template');
-    }
-
-    this.populateRuntimeSettingAsRadio('lighthouse.mode', i18nString(UIStrings.mode), modeFormElements);
-    this.populateFormControls(deviceTypeFormElements, categoriesFormElements, mode);
-
-    this.refresh();
-  }
-
-  private populateStartButton(mode: string): void {
-    let buttonLabel: Platform.UIString.LocalizedString;
-    let callback: () => void;
-
+    let startButtonLabel: Platform.UIString.LocalizedString;
+    let onStart: () => void;
     if (mode === 'timespan') {
-      buttonLabel = i18nString(UIStrings.startTimespan);
-      callback = () => {
-        void this.panel.handleTimespanStart();
+      startButtonLabel = i18nString(UIStrings.startTimespan);
+      onStart = () => {
+        void this.#panel.handleTimespanStart();
       };
     } else if (mode === 'snapshot') {
-      buttonLabel = i18nString(UIStrings.analyzeSnapshot);
-      callback = () => {
-        void this.panel.handleCompleteRun();
+      startButtonLabel = i18nString(UIStrings.analyzeSnapshot);
+      onStart = () => {
+        void this.#panel.handleCompleteRun();
       };
     } else {
-      buttonLabel = i18nString(UIStrings.analyzeNavigation);
-      callback = () => {
-        void this.panel.handleCompleteRun();
+      startButtonLabel = i18nString(UIStrings.analyzeNavigation);
+      onStart = () => {
+        void this.#panel.handleCompleteRun();
       };
     }
 
-    const startButtonContainer = this.contentElement.querySelector('.lighthouse-start-button-container');
-    if (startButtonContainer) {
-      startButtonContainer.textContent = '';
-      this.startButton = UI.UIUtils.createTextButton(
-          buttonLabel, callback, {variant: Buttons.Button.Variant.PRIMARY, jslogContext: 'lighthouse.start'});
-      startButtonContainer.append(this.startButton);
-    }
+    const input: ViewInput = {
+      layout: this.#layout,
+      modeSetting: getSetting('lighthouse.mode', i18nString(UIStrings.mode)),
+      deviceTypeSetting: getSetting('lighthouse.device-type', i18nString(UIStrings.device)),
+      categories: getPresets().map(preset => getCategory(preset, mode)),
+      startButtonLabel,
+      startButtonEnabled: this.#startButtonEnabled,
+      unauditableExplanation: this.#unauditableExplanation,
+      warningText: this.#warningText,
+      onStart,
+    };
+    this.#view(input, undefined, this.contentElement);
   }
 
   refresh(): void {
-    const {mode} = this.controller.getFlags();
-    this.populateStartButton(mode);
-
-    for (const {checkbox, preset} of this.checkboxes) {
-      if (preset.supportedModes.includes(mode)) {
-        checkbox.setEnabled(true);
-        checkbox.setIndeterminate(false);
-      } else {
-        checkbox.setEnabled(false);
-        checkbox.setIndeterminate(true);
-      }
-    }
-
-    // Ensure the correct layout is used after refresh.
-    this.onResize();
+    this.requestUpdate();
   }
 
   override onResize(): void {
-    const useNarrowLayout = this.contentElement.offsetWidth < 500;
-    const useWideLayout = this.contentElement.offsetWidth > 800;
-    const headerEl = this.contentElement.querySelector('.lighthouse-start-view header');
-    const optionsEl = this.contentElement.querySelector('.lighthouse-options');
-    if (headerEl) {
-      headerEl.classList.toggle('hbox', !useNarrowLayout);
-      headerEl.classList.toggle('vbox', useNarrowLayout);
+    const width = this.element.offsetWidth;
+    const layout = width < 500 ? Layout.NARROW : width > 800 ? Layout.WIDE : Layout.DEFAULT;
+    if (this.#layout === layout) {
+      return;
     }
-    if (optionsEl) {
-      optionsEl.classList.toggle('wide', useWideLayout);
-      optionsEl.classList.toggle('narrow', useNarrowLayout);
-    }
-  }
-
-  focusStartButton(): void {
-    this.startButton.focus();
+    this.#layout = layout;
+    this.requestUpdate();
   }
 
   setStartButtonEnabled(isEnabled: boolean): void {
-    if (this.helpText) {
-      this.helpText.classList.toggle('hidden', isEnabled);
+    if (this.#startButtonEnabled === isEnabled) {
+      return;
     }
-
-    if (this.startButton) {
-      this.startButton.disabled = !isEnabled;
-    }
+    this.#startButtonEnabled = isEnabled;
+    this.requestUpdate();
   }
 
   setUnauditableExplanation(text: string|null): void {
-    if (this.helpText) {
-      this.helpText.textContent = text;
+    if (this.#unauditableExplanation === text) {
+      return;
     }
+    this.#unauditableExplanation = text;
+    this.requestUpdate();
   }
 
   setWarningText(text: string|null): void {
-    if (this.warningText) {
-      this.warningText.textContent = text;
-      this.warningText.classList.toggle('hidden', !text);
+    if (this.#warningText === text) {
+      return;
     }
+    this.#warningText = text;
+    this.requestUpdate();
   }
 
   override wasShown(): void {
     super.wasShown();
-    this.controller.recomputePageAuditability();
+    for (const settingName of TOOLBAR_DROPDOWN_SETTINGS) {
+      getRuntimeSetting(settingName).setting.addChangeListener(this.#onDropdownSettingChanged);
+    }
+    this.#renderSettingsToolbar();
+    this.requestUpdate();
+    this.#controller.recomputePageAuditability();
   }
 
-  settingsToolbar(): UI.Toolbar.Toolbar {
+  override willHide(): void {
+    for (const settingName of TOOLBAR_DROPDOWN_SETTINGS) {
+      getRuntimeSetting(settingName).setting.removeChangeListener(this.#onDropdownSettingChanged);
+    }
+    super.willHide();
+  }
+
+  #renderSettingsToolbar(): void {
+    renderSettingsToolbarInto(
+        {
+          checkboxes: TOOLBAR_CHECKBOX_SETTINGS.map(getToolbarCheckboxInput),
+          dropdowns: TOOLBAR_DROPDOWN_SETTINGS.map(getToolbarDropdownInput),
+        },
+        undefined,
+        this.#settingsToolbar,
+    );
+  }
+
+  settingsToolbar(): HTMLElement {
     return this.#settingsToolbar;
   }
 }
+
+export interface ToolbarCheckboxInput {
+  setting: Common.Settings.Setting<boolean>;
+  title: Platform.UIString.LocalizedString;
+  description: Platform.UIString.LocalizedString;
+  learnMore?: Platform.DevToolsPath.UrlString;
+}
+
+/**
+ * A string runtime setting that is rendered as a toolbar dropdown.
+ */
+export interface ToolbarDropdownInput {
+  name: string;
+  title: Platform.UIString.LocalizedString;
+  description: Platform.UIString.LocalizedString;
+  options: Array<{label: Platform.UIString.LocalizedString, value: string}>;
+  value: string;
+  learnMore?: Platform.DevToolsPath.UrlString;
+  onChange: (value: string) => void;
+}
+
+function renderToolbarCheckbox(input: ToolbarCheckboxInput): LitTemplate {
+  // clang-format off
+  return html`
+    <devtools-checkbox title=${input.description} ${bindToSetting(input.setting)}>
+      ${input.title}
+    </devtools-checkbox>
+    ${input.learnMore ? renderLearnMoreLink(input.learnMore, 'margin: 5px') : nothing}`;
+  // clang-format on
+}
+
+function renderToolbarDropdown(input: ToolbarDropdownInput): LitTemplate {
+  // clang-format off
+  return html`
+    <select
+      title=${input.description}
+      aria-label=${input.title}
+      jslog=${VisualLogging.dropDown().track({change: true}).context(input.name)}
+      @change=${(event: Event) => input.onChange((event.target as HTMLSelectElement).value)}
+    >
+      ${input.options.map(option => html`
+        <option
+          value=${option.value}
+          .selected=${option.value === input.value}
+          jslog=${VisualLogging.item(Platform.StringUtilities.toKebabCase(option.value)).track({click: true})}
+        >${option.label}</option>`)}
+    </select>
+    ${input.learnMore ?
+        renderLearnMoreLink(input.learnMore, 'margin-left: 5px; display: inline-flex; height: revert') : nothing}`;
+  // clang-format on
+}
+
+export function renderSettingsToolbarInto(
+    input: {checkboxes: readonly ToolbarCheckboxInput[], dropdowns: readonly ToolbarDropdownInput[]},
+    _output: undefined,
+    target: HTMLElement,
+    ): void {
+  render(
+      html`${input.checkboxes.map(renderToolbarCheckbox)}${input.dropdowns.map(renderToolbarDropdown)}`,
+      target,
+      {container: {classes: ['lighthouse-settings-toolbar']}},
+  );
+}
+
+export const TOOLBAR_CHECKBOX_SETTINGS: readonly string[] = ['lighthouse.clear-storage', 'lighthouse.enable-sampling'];
+export const TOOLBAR_DROPDOWN_SETTINGS: readonly string[] = ['lighthouse.throttling'];
+
+export function getToolbarCheckboxInput(settingName: string): ToolbarCheckboxInput {
+  const runtimeSetting = getRuntimeSetting(settingName);
+  if (!runtimeSetting.title) {
+    throw new Error(`${settingName} is not a setting with a title`);
+  }
+  return {
+    setting: runtimeSetting.setting as Common.Settings.Setting<boolean>,
+    title: runtimeSetting.title(),
+    description: runtimeSetting.description(),
+    learnMore: runtimeSetting.learnMore,
+  };
+}
+
+export function getToolbarDropdownInput(settingName: string): ToolbarDropdownInput {
+  const runtimeSetting = getRuntimeSetting(settingName);
+  if (!runtimeSetting.title) {
+    throw new Error(`${settingName} is not a setting with a title`);
+  }
+  const setting = runtimeSetting.setting as Common.Settings.Setting<string>;
+  return {
+    name: setting.name,
+    title: runtimeSetting.title(),
+    description: runtimeSetting.description(),
+    options: runtimeSetting.options?.map(option => ({label: option.label(), value: option.value})) ?? [],
+    value: setting.get(),
+    learnMore: runtimeSetting.learnMore,
+    onChange: (value: string) => setting.set(value),
+  };
+}
+
+export {getRuntimeSetting};

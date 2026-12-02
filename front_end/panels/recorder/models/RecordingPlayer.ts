@@ -13,6 +13,7 @@ import * as PuppeteerService from '../../../services/puppeteer/puppeteer.js';
 import * as PuppeteerReplay from '../../../third_party/puppeteer-replay/puppeteer-replay.js';
 import type * as puppeteer from '../../../third_party/puppeteer/puppeteer.js';
 
+import {isDevToolsUrl, NavigationGuard} from './NavigationGuard.js';
 import type {Step, UserFlow} from './Schema.js';
 
 export const enum PlayRecordingSpeed {
@@ -38,9 +39,8 @@ export const defaultTimeout = 5000;  // ms
 
 function isPageTarget(target: Protocol.Target.TargetInfo): boolean {
   // Treat DevTools targets as page targets too.
-  return (
-      Common.ParsedURL.schemeIs(target.url as Platform.DevToolsPath.UrlString, 'devtools:') || target.type === 'page' ||
-      target.type === 'background_page' || target.type === 'webview');
+  return (isDevToolsUrl(target.url as Platform.DevToolsPath.UrlString) || target.type === 'page' ||
+          target.type === 'background_page' || target.type === 'webview');
 }
 
 function checkNavigationUrl(url: Platform.DevToolsPath.UrlString): void {
@@ -89,6 +89,15 @@ export class RecordingPlayer extends Common.ObjectWrapper.ObjectWrapper<EventTyp
   static async connectPuppeteer(): Promise<{
     page: puppeteer.Page,
     browser: puppeteer.Browser,
+    connection: Pick<PuppeteerService.PuppeteerConnection.PuppeteerConnectionAdapter, 'blockPageInput'>,
+    /**
+     * The URL of the inspected page from Target.getTargetInfo. The browser
+     * process sends this value. Use it for security checks, and not
+     * `page.url()`: Puppeteer sets that value from CDP messages that the
+     * renderer writes (Page.frameNavigated, Page.navigatedWithinDocument and
+     * the Page.getFrameTree reply), and a compromised renderer can forge them.
+     */
+    targetUrl: Platform.DevToolsPath.UrlString,
   }> {
     const rootTarget = SDK.TargetManager.TargetManager.instance().rootTarget();
     if (!rootTarget) {
@@ -126,7 +135,13 @@ export class RecordingPlayer extends Common.ObjectWrapper.ObjectWrapper<EventTyp
       throw new Error('Expected root target to have a router');
     }
 
-    const mainTargetId = await childTargetManager.getParentTargetId();
+    // Get the target info before Puppeteer connects. If the command fails,
+    // there is no Puppeteer connection to disconnect.
+    const targetInfo = await childTargetManager.getTargetInfo();
+    if (!targetInfo) {
+      throw new Error('Could not get the target info of the primary page target');
+    }
+    const mainTargetId = targetInfo.targetId;
     const rootTargetId = await rootChildTargetManager.getParentTargetId();
     const {sessionId} = await rootTarget.targetAgent().invoke_attachToTarget({targetId: rootTargetId, flatten: true});
     const {page, browser, puppeteerConnection} =
@@ -162,7 +177,12 @@ export class RecordingPlayer extends Common.ObjectWrapper.ObjectWrapper<EventTyp
       );
     });
 
-    return {page, browser};
+    return {
+      page,
+      browser,
+      connection: puppeteerConnection,
+      targetUrl: targetInfo.url as Platform.DevToolsPath.UrlString,
+    };
   }
 
   static async disconnectPuppeteer(browser: puppeteer.Browser): Promise<void> {
@@ -187,9 +207,14 @@ export class RecordingPlayer extends Common.ObjectWrapper.ObjectWrapper<EventTyp
           await client.send('Emulation.setAutomationOverride', {enabled: false});
         }
       }
-      await browser.disconnect();
     } catch (err) {
       console.error('Error disconnecting Puppeteer', err.message);
+    } finally {
+      try {
+        await browser.disconnect();
+      } catch (err) {
+        console.error('Error disconnecting Puppeteer', err.message);
+      }
     }
   }
 
@@ -227,10 +252,20 @@ export class RecordingPlayer extends Common.ObjectWrapper.ObjectWrapper<EventTyp
   }
 
   async play(): Promise<void> {
-    const {page, browser} = await RecordingPlayer.connectPuppeteer();
+    const {page, browser, connection, targetUrl} = await RecordingPlayer.connectPuppeteer();
+    const isDevToolsTarget = isDevToolsUrl(targetUrl);
     this.aborted = false;
 
     const player = this;
+    const guard = new NavigationGuard(this.userFlow, targetUrl, () => {
+      // The step in progress must not send more input, because the page can
+      // be at an origin that is not in the recording.
+      if (guard.error) {
+        connection.blockPageInput(guard.error);
+      }
+      // Stop the runner and the waits for breakpoints and for the replay speed.
+      this.abort();
+    });
     class ExtensionWithBreak extends PuppeteerReplay.PuppeteerRunnerExtension {
       readonly #speed: PlayRecordingSpeed;
 
@@ -277,10 +312,13 @@ export class RecordingPlayer extends Common.ObjectWrapper.ObjectWrapper<EventTyp
           step: PuppeteerReplay.Schema.Step,
           flow: PuppeteerReplay.Schema.UserFlow,
           ): Promise<void> {
+        if (guard.error) {
+          return;
+        }
         // When replaying on a DevTools target we skip setViewport and navigate steps
         // because navigation and viewport changes are not supported there.
-        if (Common.ParsedURL.schemeIs(page?.url() as Platform.DevToolsPath.UrlString, 'devtools:') &&
-            (step.type === 'setViewport' || step.type === 'navigate')) {
+        // Note: the renderer controls `page.url()`, thus this check must not use it.
+        if (isDevToolsTarget && (step.type === 'setViewport' || step.type === 'navigate')) {
           return;
         }
         if (step.type === 'navigate') {
@@ -288,7 +326,23 @@ export class RecordingPlayer extends Common.ObjectWrapper.ObjectWrapper<EventTyp
         }
         // Focus the target in case it's not focused.
         await this.page.bringToFront();
-        await super.runStep(step, flow);
+        if ('target' in step && step.target && step.target !== 'main') {
+          // A popup opens without the guard. Enable the guard before the step
+          // sends input to the target.
+          const timeout = step.timeout || flow?.timeout || this.timeout;
+          await guard.guardStepTarget(this.browser, step.target, timeout);
+        }
+        // The guard can have an error, or the user can abort the replay, while
+        // the calls above are in progress. Do not start the step then.
+        if (guard.error || player.aborted) {
+          return;
+        }
+        // After an error of the guard, the Puppeteer connection rejects page
+        // input, but Puppeteer locators try again until the step timeout. Do
+        // not wait for the step in that case.
+        const stepPromise = super.runStep(step, flow);
+        stepPromise.catch(() => {});
+        await Promise.race([stepPromise, guard.errorOrDisposePromise]);
       }
     }
 
@@ -297,18 +351,32 @@ export class RecordingPlayer extends Common.ObjectWrapper.ObjectWrapper<EventTyp
       speed: this.speed,
     });
 
-    this.#runner = await PuppeteerReplay.createRunner(this.userFlow, extension);
     let error: Error|undefined;
 
     try {
-      await this.#runner.run();
+      // The guard checks the frames that the inspected page has now only if a
+      // step can send input to the page, or to a frame of the page, before
+      // the page navigates.
+      await guard.guardPage(page, /* checkExistingFrames= */ false);
+      this.#runner = await PuppeteerReplay.createRunner(this.userFlow, extension);
+      // `run()` resets the abort state of the runner.
+      if (!guard.error && !this.aborted) {
+        await this.#runner.run();
+      }
     } catch (err) {
       error = err;
-      console.error('Replay error', err.message);
     } finally {
+      await guard.dispose();
+      // A blocked navigation is the cause of the errors that follow it.
+      error = guard.error ?? error;
+      if (error) {
+        console.error('Replay error', error.message);
+      }
       await RecordingPlayer.disconnectPuppeteer(browser);
     }
-    if (this.aborted) {
+    if (guard.error) {
+      this.dispatchEventToListeners(Events.ERROR, guard.error);
+    } else if (this.aborted) {
       this.dispatchEventToListeners(Events.ABORT);
     } else if (error) {
       this.dispatchEventToListeners(Events.ERROR, error);

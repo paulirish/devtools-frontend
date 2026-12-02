@@ -2,7 +2,7 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-import * as Common from '../../core/common/common.js';
+import type * as Common from '../../core/common/common.js';
 import type * as Platform from '../../core/platform/platform.js';
 
 export interface SettingUIDescriptor {
@@ -42,6 +42,7 @@ export interface RegisteredSettingUI {
 }
 
 const registeredSettings = new Map<string, RegisteredSettingUI>();
+const orderValuesBySettingCategory = new Map<Common.SettingRegistration.SettingCategory, Set<number>>();
 
 export function register(
     settingDescriptor: Common.Settings.SettingDescriptor<unknown>,
@@ -51,37 +52,23 @@ export function register(
   if (registeredSettings.has(settingName)) {
     throw new Error(`Duplicate setting name '${settingName}'`);
   }
-  Common.SettingRegistration.registerCategoryOrder(settingUIDescriptor.category, settingUIDescriptor.order);
+  const {category, order} = settingUIDescriptor;
+  if (category && typeof order === 'number') {
+    let orderValues = orderValuesBySettingCategory.get(category);
+    if (!orderValues) {
+      orderValues = new Set();
+      orderValuesBySettingCategory.set(category, orderValues);
+    }
+    if (orderValues.has(order)) {
+      throw new Error(`Duplicate order value '${order}' for settings category '${category}'`);
+    }
+    orderValues.add(order);
+  }
   registeredSettings.set(settingName, {descriptor: settingDescriptor, uiDescriptor: settingUIDescriptor});
 }
 
 export function getRegisteredSettings(): readonly RegisteredSettingUI[] {
-  const combined = new Map<string, RegisteredSettingUI>();
-  for (const legacy of Common.SettingRegistration.getRegisteredSettings()) {
-    combined.set(legacy.settingName, {
-      descriptor: {
-        name: legacy.settingName,
-        type: legacy.settingType,
-        defaultValue: legacy.defaultValue,
-        storageType: legacy.storageType,
-      },
-      uiDescriptor: {
-        category: legacy.category,
-        order: legacy.order,
-        title: legacy.title,
-        tags: legacy.tags,
-        options: legacy.options,
-        reloadRequired: legacy.reloadRequired,
-        learnMore: legacy.learnMore,
-      },
-    });
-  }
-
-  for (const [name, registeredUI] of registeredSettings) {
-    combined.set(name, registeredUI);
-  }
-
-  return Array.from(combined.values());
+  return Array.from(registeredSettings.values());
 }
 
 export interface SimpleSettingOption {
@@ -134,8 +121,7 @@ export class SettingUI {
 }
 
 export function maybeResolve(settingDescriptor: Common.Settings.SettingDescriptor<unknown>): SettingUI|null {
-  const settingUI = registeredSettings.get(settingDescriptor.name) ??
-      getRegisteredSettings().find(registered => registered.descriptor.name === settingDescriptor.name);
+  const settingUI = registeredSettings.get(settingDescriptor.name);
   return settingUI ? new SettingUI(settingUI.uiDescriptor) : null;
 }
 
@@ -148,8 +134,6 @@ export function resolve(settingDescriptor: Common.Settings.SettingDescriptor<unk
 }
 
 export function resetSettings(): void {
-  for (const {uiDescriptor} of registeredSettings.values()) {
-    Common.SettingRegistration.removeCategoryOrder(uiDescriptor.category, uiDescriptor.order);
-  }
+  orderValuesBySettingCategory.clear();
   registeredSettings.clear();
 }

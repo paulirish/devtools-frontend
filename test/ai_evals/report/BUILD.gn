@@ -5,24 +5,26 @@
 import("../../../scripts/build/typescript/typescript.gni")
 
 node_ts_library("report") {
-  inputs = typescript_js_rouge_types_inputs
-
   sources = [
     "eval-logger.ts",
     "eval-task-recorder.ts",
-    "evaluators.ts",
     "gcs-upload.ts",
     "gemini.ts",
-    "instructions.ts",
+    "grading-judge.ts",
+    "grading-loader.ts",
     "report-helpers.ts",
+    "scorer.ts",
     "trajectory-builder.ts",
   ]
-  ts_deps = [ "../../conductor:implementation" ]
 }
 
 node_ts_library("unittests") {
   sources = [
+    "eval-logger.test.ts",
+    "eval-task-recorder.test.ts",
+    "grading-loader.test.ts",
     "report-helpers.test.ts",
+    "scorer.test.ts",
     "trajectory-builder.test.ts",
   ]
   ts_deps = [ ":report" ]

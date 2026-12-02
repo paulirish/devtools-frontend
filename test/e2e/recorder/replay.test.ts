@@ -6,6 +6,7 @@ import {assert} from 'chai';
 import type {Target} from 'puppeteer-core';
 
 import type {AssertedEventType, StepType} from '../../../front_end/panels/recorder/models/Schema.js';
+import {expectError} from '../../conductor/events.js';
 import {describe, it} from '../conductor/mocha-interface.js';
 import {
   clickSelectButtonItem,
@@ -581,6 +582,163 @@ describe('Recorder', function() {
       assert.isOk(frame, 'Frame that the target page navigated to is not found');
     });
 
+    it('should allow cross-origin iframes if the recording has no subframe steps',
+       async ({inspectedPage, devToolsPage}) => {
+         await setupRecorderWithScriptAndReplay(devToolsPage, inspectedPage, {
+           title: 'Test Recording',
+           steps: [
+             {
+               type: 'navigate' as StepType.Navigate,
+               url: `${inspectedPage.getResourcesPath()}/recorder/oopif.html`,
+             },
+             {
+               type: 'waitForExpression' as StepType.WaitForExpression,
+               target: 'main',
+               expression: 'document.querySelector("iframe") !== null',
+             },
+           ],
+         },
+                                                undefined);
+
+         // The origin of the iframe is not in the recording.
+         const frame = await inspectedPage.page.waitForFrame(
+             `${inspectedPage.getOopifResourcesPath()}/recorder/iframe1.html`,
+         );
+         assert.isOk(frame);
+         assert.isNull(await devToolsPage.$('.error'));
+       });
+
+    it('should block navigations to origins that are not in the recording', async ({inspectedPage, devToolsPage}) => {
+      const blockedUrl = `${inspectedPage.getOopifResourcesPath()}/recorder/recorder2.html`;
+      expectError(`Replay error Navigation to ${blockedUrl} is not allowed`);
+      await setupRecorderWithScriptAndReplay(devToolsPage, inspectedPage, {
+        title: 'Test Recording',
+        steps: [
+          {
+            type: 'navigate' as StepType.Navigate,
+            url: `${inspectedPage.getResourcesPath()}/recorder/recorder.html`,
+          },
+          {
+            // Puppeteer can evaluate the expression more than one time, thus
+            // the expression only adds a link. The click step starts the
+            // navigation one time.
+            type: 'waitForExpression' as StepType.WaitForExpression,
+            target: 'main',
+            expression: `(document.body.innerHTML = '<a id="blocked" href="${blockedUrl}">blocked</a>', true)`,
+          },
+          {
+            type: 'click' as StepType.Click,
+            target: 'main',
+            selectors: [['#blocked']],
+            offsetX: 1,
+            offsetY: 1,
+          },
+          {
+            // The page from the blocked origin contains this element. The step
+            // keeps the replay active until the navigation request is handled.
+            type: 'waitForElement' as StepType.WaitForElement,
+            target: 'main',
+            selectors: [['a[href="recorder.html"]']],
+            timeout: 2000,
+          },
+        ],
+      },
+                                             undefined);
+
+      // The aborted request replaces the document with the Chrome error page.
+      assert.notStrictEqual(inspectedPage.page.url(), blockedUrl);
+      assert.isNull(await inspectedPage.page.$('a[href="recorder.html"]'));
+      const error = await devToolsPage.waitFor('.error');
+      const message = await error.evaluate(el => el.textContent);
+      assert.include(message, `Navigation to ${blockedUrl} is not allowed`);
+    });
+
+    it('should block navigations in OOPIFs to origins that are not in the recording',
+       async ({inspectedPage, devToolsPage}) => {
+         const oopifUrl = `${inspectedPage.getOopifResourcesPath()}/recorder/iframe1.html`;
+         const blockedUrl = `${inspectedPage.getResourcesPath('devtools.blocked.test')}/recorder/iframe2.html`;
+         expectError(`Replay error Navigation to ${blockedUrl} is not allowed`);
+         await setupRecorderWithScriptAndReplay(devToolsPage, inspectedPage, {
+           title: 'Test Recording',
+           steps: [
+             {
+               type: 'navigate' as StepType.Navigate,
+               url: `${inspectedPage.getResourcesPath()}/recorder/oopif.html`,
+             },
+             {
+               // Puppeteer can evaluate the expression more than one time, thus
+               // the expression only adds a link.
+               type: 'waitForExpression' as StepType.WaitForExpression,
+               target: oopifUrl,
+               expression: `(document.body.innerHTML = '<a id="blocked" href="${blockedUrl}">blocked</a>', true)`,
+             },
+             {
+               type: 'click' as StepType.Click,
+               target: oopifUrl,
+               selectors: [['#blocked']],
+               offsetX: 1,
+               offsetY: 1,
+             },
+             {
+               // The step keeps the replay active until the navigation request is
+               // handled. No page has this element.
+               type: 'waitForElement' as StepType.WaitForElement,
+               target: 'main',
+               selectors: [['#not-in-the-page']],
+               timeout: 2000,
+             },
+           ],
+         },
+                                                undefined);
+
+         assert.isUndefined(inspectedPage.page.frames().find(frame => frame.url() === blockedUrl));
+         const error = await devToolsPage.waitFor('.error');
+         const message = await error.evaluate(el => el.textContent);
+         assert.include(message, `Navigation to ${blockedUrl} is not allowed`);
+       });
+
+    it('should block navigation back to the pre-replay origin when a navigate step runs first',
+       async ({inspectedPage, devToolsPage}) => {
+         // The inspected page starts on localhost. The recording navigates to
+         // devtools.oopif.test first, so localhost must not be allowed.
+         const blockedUrl = `${inspectedPage.getResourcesPath()}/recorder/recorder2.html`;
+         expectError(`Replay error Navigation to ${blockedUrl} is not allowed`);
+         await setupRecorderWithScriptAndReplay(devToolsPage, inspectedPage, {
+           title: 'Test Recording',
+           steps: [
+             {
+               type: 'navigate' as StepType.Navigate,
+               url: `${inspectedPage.getOopifResourcesPath()}/recorder/recorder.html`,
+             },
+             {
+               type: 'waitForExpression' as StepType.WaitForExpression,
+               target: 'main',
+               expression: `(document.body.innerHTML = '<a id="blocked" href="${blockedUrl}">blocked</a>', true)`,
+             },
+             {
+               type: 'click' as StepType.Click,
+               target: 'main',
+               selectors: [['#blocked']],
+               offsetX: 1,
+               offsetY: 1,
+             },
+             {
+               type: 'waitForElement' as StepType.WaitForElement,
+               target: 'main',
+               selectors: [['a[href="recorder.html"]']],
+               timeout: 2000,
+             },
+           ],
+         },
+                                                undefined);
+
+         assert.notStrictEqual(inspectedPage.page.url(), blockedUrl);
+         assert.isNull(await inspectedPage.page.$('a[href="recorder.html"]'));
+         const error = await devToolsPage.waitFor('.error');
+         const message = await error.evaluate(el => el.textContent);
+         assert.include(message, `Navigation to ${blockedUrl} is not allowed`);
+       });
+
     it('should replay when clicked on slow replay', async ({inspectedPage, devToolsPage}) => {
       await setupRecorderWithScript(devToolsPage, inspectedPage, {
         title: 'Test Recording',
@@ -665,4 +823,153 @@ describe('Recorder', function() {
     },
                                            undefined);
   });
+
+  it('should not go back to the page from before the replay with history.back()',
+     async ({inspectedPage, devToolsPage}) => {
+       // The inspected page starts on localhost, and the recording does not
+       // contain this origin. Chrome can restore such a page from the
+       // back/forward cache without a request.
+       const pageBeforeReplay = `${inspectedPage.getResourcesPath()}/recorder/recorder.html`;
+       expectError(/Replay error/);
+       await setupRecorderWithScriptAndReplay(devToolsPage, inspectedPage, {
+         title: 'Test Recording',
+         steps: [
+           {
+             type: 'navigate' as StepType.Navigate,
+             url: `${inspectedPage.getOopifResourcesPath()}/recorder/recorder.html`,
+           },
+           {
+             type: 'waitForExpression' as StepType.WaitForExpression,
+             target: 'main',
+             expression: '(history.back(), true)',
+           },
+           {
+             // The page from before the replay contains this element.
+             type: 'waitForElement' as StepType.WaitForElement,
+             target: 'main',
+             selectors: [['a[href="recorder2.html"]']],
+             timeout: 2000,
+           },
+         ],
+       },
+                                              undefined);
+
+       assert.notStrictEqual(inspectedPage.page.url(), pageBeforeReplay);
+       assert.isNull(await inspectedPage.page.$('a[href="recorder2.html"]'));
+     });
+
+  it('should block a navigation to an unrecorded origin after the activation of a prerender from before the replay',
+     async ({inspectedPage, devToolsPage}) => {
+       const blockedUrl = `${inspectedPage.getOopifResourcesPath()}/recorder/recorder2.html`;
+       expectError(`Replay error Navigation to ${blockedUrl} is not allowed`);
+       // The inspected page starts the prerender before the replay starts.
+       await setupRecorderWithScriptAndReplay(devToolsPage, inspectedPage, {
+         title: 'Test Recording',
+         steps: [
+           {
+             type: 'click' as StepType.Click,
+             selectors: ['a'],
+             offsetX: 1,
+             offsetY: 1,
+             assertedEvents: [
+               {
+                 type: 'navigation' as AssertedEventType.Navigation,
+                 url: `${inspectedPage.getResourcesPath()}/recorder/prerendered.html`,
+               },
+             ],
+           },
+           {
+             // The page is the prerendered page after the activation.
+             type: 'waitForExpression' as StepType.WaitForExpression,
+             expression: 'document.querySelector("div")?.innerText === "true"',
+           },
+           {
+             type: 'waitForExpression' as StepType.WaitForExpression,
+             target: 'main',
+             expression: `(document.body.innerHTML = '<a id="blocked" href="${blockedUrl}">blocked</a>', true)`,
+           },
+           {
+             type: 'click' as StepType.Click,
+             target: 'main',
+             selectors: [['#blocked']],
+             offsetX: 1,
+             offsetY: 1,
+           },
+           {
+             // The page from the blocked origin contains this element. The step
+             // keeps the replay active until the navigation request is handled.
+             type: 'waitForElement' as StepType.WaitForElement,
+             target: 'main',
+             selectors: [['a[href="recorder.html"]']],
+             timeout: 2000,
+           },
+         ],
+       },
+                                              'recorder/prerender.html');
+
+       assert.notStrictEqual(inspectedPage.page.url(), blockedUrl);
+       assert.isNull(await inspectedPage.page.$('a[href="recorder.html"]'));
+       const error = await devToolsPage.waitFor('.error');
+       const message = await error.evaluate(el => el.textContent);
+       assert.include(message, `Navigation to ${blockedUrl} is not allowed`);
+     });
+
+  it('should block a navigation to an unrecorded origin after a prerender activation',
+     async ({inspectedPage, devToolsPage}) => {
+       const blockedUrl = `${inspectedPage.getOopifResourcesPath()}/recorder/recorder2.html`;
+       expectError(`Replay error Navigation to ${blockedUrl} is not allowed`);
+       await setupRecorderWithScriptAndReplay(devToolsPage, inspectedPage, {
+         title: 'Test Recording',
+         steps: [
+           {
+             type: 'navigate' as StepType.Navigate,
+             url: `${inspectedPage.getResourcesPath()}/recorder/prerender.html`,
+           },
+           {
+             type: 'click' as StepType.Click,
+             selectors: ['a'],
+             offsetX: 1,
+             offsetY: 1,
+             assertedEvents: [
+               {
+                 type: 'navigation' as AssertedEventType.Navigation,
+                 url: `${inspectedPage.getResourcesPath()}/recorder/prerendered.html`,
+               },
+             ],
+           },
+           {
+             // The page is the prerendered page after the activation.
+             type: 'waitForExpression' as StepType.WaitForExpression,
+             expression: 'document.querySelector("div")?.innerText === "true"',
+           },
+           {
+             type: 'waitForExpression' as StepType.WaitForExpression,
+             target: 'main',
+             expression: `(document.body.innerHTML = '<a id="blocked" href="${blockedUrl}">blocked</a>', true)`,
+           },
+           {
+             type: 'click' as StepType.Click,
+             target: 'main',
+             selectors: [['#blocked']],
+             offsetX: 1,
+             offsetY: 1,
+           },
+           {
+             // The page from the blocked origin contains this element. The step
+             // keeps the replay active until the navigation request is handled.
+             type: 'waitForElement' as StepType.WaitForElement,
+             target: 'main',
+             selectors: [['a[href="recorder.html"]']],
+             timeout: 2000,
+           },
+         ],
+       },
+                                              undefined);
+
+       assert.notStrictEqual(inspectedPage.page.url(), blockedUrl);
+       assert.isNull(await inspectedPage.page.$('a[href="recorder.html"]'));
+       const error = await devToolsPage.waitFor('.error');
+       const message = await error.evaluate(el => el.textContent);
+       assert.include(message, `Navigation to ${blockedUrl} is not allowed`);
+     });
 });

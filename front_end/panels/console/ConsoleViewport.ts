@@ -1,13 +1,16 @@
 // Copyright 2013 The Chromium Authors
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
-/* eslint-disable @devtools/no-imperative-dom-api */
 
 import * as Platform from '../../core/platform/platform.js';
+import {assertNotNullOrUndefined} from '../../core/platform/platform.js';
 import * as Components from '../../ui/legacy/components/utils/utils.js';
 import * as UI from '../../ui/legacy/legacy.js';
+import {Directives, html, render} from '../../ui/lit/lit.js';
 
 import {ConsoleViewMessage, getMessageForElement} from './ConsoleViewMessage.js';
+
+const {ref, repeat, styleMap} = Directives;
 
 interface SelectionModel {
   item: number;
@@ -15,12 +18,155 @@ interface SelectionModel {
   offset: number;
 }
 
+export interface CopyResult {
+  // The plain text to put on the clipboard. Not set if the selection was already copied with styles.
+  plainText?: string;
+}
+
+export type SelectionEndpoint = {
+  node: Node,
+  offset: number,
+}|{
+  gap: Gap,
+  atEnd: boolean,
+};
+
+export interface ViewInput {
+  topGapHeight: number;
+  bottomGapHeight: number;
+  // Whether the content element is temporarily stretched while the rendered items are swapped.
+  expandContent: boolean;
+  contentTabIndex: number;
+  items: readonly ConsoleViewportElement[];
+  onScroll: () => void;
+  // Returns null if the browser should handle the copy.
+  onCopy: () => CopyResult | null;
+  // Returns the text to drag, or null if the browser should handle the drag.
+  onDragStart: () => string | null;
+  onFocusIn: (targetItemIndex: number, isContainerTarget: boolean, relatedTargetOutside: boolean) => void;
+  onFocusOut: (relatedTargetOutside: boolean) => void;
+  // Returns whether the key was handled.
+  onKeyDown: (key: string, shiftKey: boolean) => boolean;
+}
+
+export type Gap = 'top'|'bottom';
+
+export interface ViewOutput {
+  observeContent?: (observer: MutationObserver, options: MutationObserverInit) => void;
+  focusContent?: () => void;
+  hasContentFocus?: () => boolean;
+  isContentActiveElement?: () => boolean;
+  rangeIntersectsGap?: (range: Range, gap: Gap) => boolean;
+  setSelectionBaseAndExtent?: (selection: Selection, anchor: SelectionEndpoint, head: SelectionEndpoint) => void;
+}
+
+export type View = (input: ViewInput, output: ViewOutput, target: HTMLElement) => void;
+
+const EXPANDED_CONTENT_HEIGHT = '10000000px';
+
+export const DEFAULT_VIEW: View = (input, output, target) => {
+  // The gap elements contain a ZERO WIDTH NO-BREAK SPACE (U+FEFF): text content is needed for the range
+  // intersection checks in updateSelectionModel, and this character doesn't add any height to the layout overflow.
+  //
+  // The items are keyed by their elements, so that the elements which stay in the viewport are never moved
+  // (moving them would reset focus and selection).
+  //
+  // The template must stay the same across renders: the owner of the viewport appends its own children
+  // (e.g. the console prompt) to the target after the rendered content.
+  const gaps = new Map<Gap, HTMLElement>();
+  let contentElement: HTMLElement|undefined;
+  const setGap = (gap: Gap, element: Element|undefined): void => {
+    if (element instanceof HTMLElement) {
+      gaps.set(gap, element);
+    } else {
+      gaps.delete(gap);
+    }
+  };
+  const isOutsideContent = (element: Element|null): boolean =>
+      element !== null && (!contentElement || !element.isSelfOrDescendant(contentElement));
+  const onCopy = (event: Event): void => {
+    const result = input.onCopy();
+    if (!result) {
+      return;
+    }
+    event.preventDefault();
+    if (result.plainText !== undefined) {
+      (event as ClipboardEvent).clipboardData?.setData('text/plain', result.plainText);
+    }
+  };
+  const onDragStart = (event: Event): void => {
+    const text = input.onDragStart();
+    const {dataTransfer} = event as DragEvent;
+    if (text && dataTransfer) {
+      dataTransfer.clearData();
+      dataTransfer.setData('text/plain', text);
+      dataTransfer.effectAllowed = 'copy';
+    }
+  };
+  const onKeyDown = (event: KeyboardEvent): void => {
+    if (input.onKeyDown(event.key, event.shiftKey)) {
+      event.consume(true);
+    }
+  };
+  // clang-format off
+  render(html`
+    <div style=${styleMap({height: `${input.topGapHeight}px`, color: 'transparent'})} aria-hidden="true"
+         ${ref(e => setGap('top', e))}>&#xFEFF;</div>
+    <div tabindex=${input.contentTabIndex}
+         style=${styleMap({height: input.expandContent ? EXPANDED_CONTENT_HEIGHT : undefined})}
+         @focusin=${(event: FocusEvent) => {
+           const eventTarget = event.target as Node | null;
+           const itemIndex = input.items.findIndex(item => item.element().isSelfOrAncestor(eventTarget));
+           input.onFocusIn(itemIndex, eventTarget === contentElement,
+                           isOutsideContent(event.relatedTarget as Element | null));
+         }}
+         @focusout=${(event: FocusEvent) => input.onFocusOut(isOutsideContent(event.relatedTarget as Element | null))}
+         @keydown=${onKeyDown}
+         ${ref(e => { contentElement = e instanceof HTMLElement ? e : undefined; })}>
+      ${repeat(input.items, item => item, item => item.element())}
+    </div>
+    <div style=${styleMap({height: `${input.bottomGapHeight}px`, color: 'transparent'})} aria-hidden="true"
+         ${ref(e => setGap('bottom', e))}>&#xFEFF;</div>
+    <div style="display: contents"></div>`,
+    target, {
+      container: {
+        attributes: {style: 'overflow: auto'},
+        listeners: {scroll: input.onScroll, copy: onCopy, dragstart: onDragStart},
+      },
+    });
+  // clang-format on
+  output.observeContent = (observer, options) => {
+    assertNotNullOrUndefined(contentElement);
+    observer.observe(contentElement, options);
+  };
+  output.focusContent = () => {
+    contentElement?.focus();
+  };
+  output.hasContentFocus = () => Boolean(contentElement?.hasFocus());
+  output.isContentActiveElement = () =>
+      Boolean(contentElement && contentElement === UI.DOMUtilities.deepActiveElement(contentElement.ownerDocument));
+  output.rangeIntersectsGap = (range, gap) => {
+    const element = gaps.get(gap);
+    return Boolean(element && range.intersectsNode(element));
+  };
+  output.setSelectionBaseAndExtent = (selection, anchor, head) => {
+    const resolve = (point: SelectionEndpoint): {node: Node, offset: number} => {
+      if ('node' in point) {
+        return point;
+      }
+      const element = gaps.get(point.gap);
+      assertNotNullOrUndefined(element);
+      return {node: element, offset: point.atEnd ? element.childNodes.length : 0};
+    };
+    const a = resolve(anchor);
+    const h = resolve(head);
+    selection.setBaseAndExtent(a.node, a.offset, h.node, h.offset);
+  };
+};
+
 export class ConsoleViewport {
   element: HTMLElement;
-  private topGapElement: HTMLElement;
   private topGapElementActive: boolean;
-  #contentElement: HTMLElement;
-  private bottomGapElement: HTMLElement;
   private bottomGapElementActive: boolean;
   private provider: ConsoleViewportProvider;
   private virtualSelectedIndex: number;
@@ -41,37 +187,32 @@ export class ConsoleViewport {
   private selectionIsBackward: boolean;
   private lastSelectedElement?: HTMLElement|null;
   private cachedProviderElements?: Array<ConsoleViewportElement|null>;
+  readonly #view: View;
+  readonly #output: ViewOutput = {};
+  readonly #callbacks: Pick<ViewInput, 'onScroll'|'onCopy'|'onDragStart'|'onFocusIn'|'onFocusOut'|'onKeyDown'>;
+  #topGapHeight = 0;
+  #bottomGapHeight = 0;
+  #expandContent = false;
+  #contentTabIndex = -1;
+  #rendering = false;
+  #renderRequested = false;
 
-  constructor(provider: ConsoleViewportProvider) {
+  constructor(provider: ConsoleViewportProvider, view: View = DEFAULT_VIEW) {
     this.element = document.createElement('div');
-    this.element.style.overflow = 'auto';
-    this.topGapElement = this.element.createChild('div');
-    this.topGapElement.style.height = '0px';
-    this.topGapElement.style.color = 'transparent';
     this.topGapElementActive = false;
-    this.#contentElement = this.element.createChild('div');
-    this.bottomGapElement = this.element.createChild('div');
-    this.bottomGapElement.style.height = '0px';
-    this.bottomGapElement.style.color = 'transparent';
     this.bottomGapElementActive = false;
-
-    // Text content needed for range intersection checks in updateSelectionModel.
-    // Use Unicode ZERO WIDTH NO-BREAK SPACE, which avoids contributing any height to the element's layout overflow.
-    this.topGapElement.textContent = '\uFEFF';
-    this.bottomGapElement.textContent = '\uFEFF';
-
-    UI.ARIAUtils.setHidden(this.topGapElement, true);
-    UI.ARIAUtils.setHidden(this.bottomGapElement, true);
+    this.#view = view;
+    this.#callbacks = {
+      onScroll: this.onScroll.bind(this),
+      onCopy: this.onCopy.bind(this),
+      onDragStart: this.onDragStart.bind(this),
+      onFocusIn: this.onFocusIn.bind(this),
+      onFocusOut: this.onFocusOut.bind(this),
+      onKeyDown: this.onKeyDown.bind(this),
+    };
 
     this.provider = provider;
-    this.element.addEventListener('scroll', this.onScroll.bind(this), false);
-    this.element.addEventListener('copy', (this.onCopy.bind(this) as EventListener), false);
-    this.element.addEventListener('dragstart', (this.onDragStart.bind(this) as (arg0: Event) => unknown), false);
-    this.#contentElement.addEventListener('focusin', (this.onFocusIn.bind(this) as EventListener), false);
-    this.#contentElement.addEventListener('focusout', (this.onFocusOut.bind(this) as EventListener), false);
-    this.#contentElement.addEventListener('keydown', (this.onKeyDown.bind(this) as EventListener), false);
     this.virtualSelectedIndex = -1;
-    this.#contentElement.tabIndex = -1;
 
     this.firstActiveIndex = -1;
     this.lastActiveIndex = -1;
@@ -89,6 +230,41 @@ export class ConsoleViewport {
     this.observerConfig = {childList: true, subtree: true};
     this.#stickToBottom = false;
     this.selectionIsBackward = false;
+
+    // Render synchronously, so that the content element is available right away.
+    this.#render();
+  }
+
+  #render(): void {
+    // Focus changes caused by the DOM updates may request another render before this one is finished.
+    if (this.#rendering) {
+      this.#renderRequested = true;
+      return;
+    }
+    this.#rendering = true;
+    try {
+      do {
+        this.#renderRequested = false;
+        const input: ViewInput = {
+          topGapHeight: this.#topGapHeight,
+          bottomGapHeight: this.#bottomGapHeight,
+          expandContent: this.#expandContent,
+          contentTabIndex: this.#contentTabIndex,
+          items: [...this.renderedItems],
+          ...this.#callbacks,
+        };
+        this.#view(input, this.#output, this.element);
+      } while (this.#renderRequested);
+    } finally {
+      this.#rendering = false;
+    }
+  }
+
+  #setContentTabIndex(tabIndex: number): void {
+    if (this.#contentTabIndex !== tabIndex) {
+      this.#contentTabIndex = tabIndex;
+      this.#render();
+    }
   }
 
   stickToBottom(): boolean {
@@ -98,7 +274,7 @@ export class ConsoleViewport {
   setStickToBottom(value: boolean): void {
     this.#stickToBottom = value;
     if (this.#stickToBottom) {
-      this.observer.observe(this.#contentElement, this.observerConfig);
+      this.#output.observeContent?.(this.observer, this.observerConfig);
     } else {
       this.observer.disconnect();
     }
@@ -114,35 +290,30 @@ export class ConsoleViewport {
     this.muteCopyHandler = false;
   }
 
-  private onCopy(event: ClipboardEvent): void {
+  private onCopy(): CopyResult|null {
     if (this.muteCopyHandler) {
-      return;
+      return null;
     }
 
     const text = this.selectedText();
     if (!text) {
-      return;
+      return null;
     }
-
-    event.preventDefault();
 
     if (this.selectionContainsTable()) {
       this.copyWithStyles();
-    } else if (event.clipboardData) {
-      event.clipboardData.setData('text/plain', text);
+      return {};
     }
+    return {plainText: text};
   }
 
-  private onFocusIn(event: FocusEvent): void {
-    const renderedIndex =
-        this.renderedItems.findIndex(item => item.element().isSelfOrAncestor((event.target as Node | null)));
-    if (renderedIndex !== -1) {
-      this.virtualSelectedIndex = this.firstActiveIndex + renderedIndex;
+  private onFocusIn(targetItemIndex: number, isContainerTarget: boolean, relatedTargetOutside: boolean): void {
+    if (targetItemIndex !== -1) {
+      this.virtualSelectedIndex = this.firstActiveIndex + targetItemIndex;
     }
     let focusLastChild = false;
     // Make default selection when moving from external (e.g. prompt) to the container.
-    if (this.virtualSelectedIndex === -1 && this.isOutsideViewport((event.relatedTarget as Element | null)) &&
-        event.target === this.#contentElement && this.itemCount) {
+    if (this.virtualSelectedIndex === -1 && relatedTargetOutside && isContainerTarget && this.itemCount) {
       focusLastChild = true;
       this.virtualSelectedIndex = this.itemCount - 1;
 
@@ -153,49 +324,36 @@ export class ConsoleViewport {
     this.updateFocusedItem(focusLastChild);
   }
 
-  private onFocusOut(event: FocusEvent): void {
-    if (this.isOutsideViewport((event.relatedTarget as Element | null))) {
+  private onFocusOut(relatedTargetOutside: boolean): void {
+    if (relatedTargetOutside) {
       this.virtualSelectedIndex = -1;
     }
     this.updateFocusedItem();
   }
 
-  private isOutsideViewport(element: Element|null): boolean {
-    return element !== null && !element.isSelfOrDescendant(this.#contentElement);
+  private onDragStart(): string|null {
+    return this.selectedText() || null;
   }
 
-  private onDragStart(event: DragEvent): boolean {
-    const text = this.selectedText();
-    if (!text) {
+  private onKeyDown(key: string, shiftKey: boolean): boolean {
+    if (UI.UIUtils.isEditing() || !this.itemCount || shiftKey) {
       return false;
     }
-    if (event.dataTransfer) {
-      event.dataTransfer.clearData();
-      event.dataTransfer.setData('text/plain', text);
-      event.dataTransfer.effectAllowed = 'copy';
-    }
-    return true;
-  }
-
-  private onKeyDown(event: KeyboardEvent): void {
-    if (UI.UIUtils.isEditing() || !this.itemCount || event.shiftKey) {
-      return;
-    }
     let isArrowUp = false;
-    switch (event.key) {
+    switch (key) {
       case 'ArrowUp':
         if (this.virtualSelectedIndex > 0) {
           isArrowUp = true;
           this.virtualSelectedIndex--;
         } else {
-          return;
+          return false;
         }
         break;
       case 'ArrowDown':
         if (this.virtualSelectedIndex < this.itemCount - 1) {
           this.virtualSelectedIndex++;
         } else {
-          return;
+          return false;
         }
         break;
       case 'Home':
@@ -205,17 +363,17 @@ export class ConsoleViewport {
         this.virtualSelectedIndex = this.itemCount - 1;
         break;
       default:
-        return;
+        return false;
     }
-    event.consume(true);
     this.scrollItemIntoView(this.virtualSelectedIndex);
     this.updateFocusedItem(isArrowUp);
+    return true;
   }
 
   private updateFocusedItem(focusLastChild?: boolean): void {
     const selectedElement = this.renderedElementAt(this.virtualSelectedIndex);
     const changed = this.lastSelectedElement !== selectedElement;
-    const containerHasFocus = this.#contentElement === UI.DOMUtilities.deepActiveElement(this.element.ownerDocument);
+    const containerHasFocus = this.#output.isContentActiveElement?.() ?? false;
     if (this.lastSelectedElement && changed) {
       this.lastSelectedElement.classList.remove('console-selected');
     }
@@ -233,16 +391,22 @@ export class ConsoleViewport {
         selectedElement.focus({preventScroll: true});
       }
     }
-    if (this.itemCount && !this.#contentElement.hasFocus()) {
-      this.#contentElement.tabIndex = 0;
+    if (this.itemCount && !(this.#output.hasContentFocus?.() ?? false)) {
+      this.#setContentTabIndex(0);
     } else {
-      this.#contentElement.tabIndex = -1;
+      this.#setContentTabIndex(-1);
     }
     this.lastSelectedElement = selectedElement;
   }
 
   contentElement(): Element {
-    return this.#contentElement;
+    assertNotNullOrUndefined(this.element.children[1]);
+    return this.element.children[1];
+  }
+
+  footerElement(): HTMLElement {
+    assertNotNullOrUndefined(this.element.children[3]);
+    return this.element.children[3] as HTMLElement;
   }
 
   invalidate(): void {
@@ -345,8 +509,8 @@ export class ConsoleViewport {
         hasVisibleSelection = true;
       }
     }
-    const topOverlap = range.intersectsNode(this.topGapElement) && this.topGapElementActive;
-    const bottomOverlap = range.intersectsNode(this.bottomGapElement) && this.bottomGapElementActive;
+    const topOverlap = Boolean(this.#output.rangeIntersectsGap?.(range, 'top')) && this.topGapElementActive;
+    const bottomOverlap = Boolean(this.#output.rangeIntersectsGap?.(range, 'bottom')) && this.bottomGapElementActive;
     if (!topOverlap && !bottomOverlap && !hasVisibleSelection) {
       this.headSelection = null;
       this.anchorSelection = null;
@@ -396,22 +560,17 @@ export class ConsoleViewport {
       return;
     }
 
-    const clampSelection = (selection: SelectionModel, isSelectionBackwards: boolean): {
-      element: Node,
-      offset: number,
-    } => {
+    const clampSelection = (selection: SelectionModel, isSelectionBackwards: boolean): SelectionEndpoint => {
       if (this.firstActiveIndex <= selection.item && selection.item <= this.lastActiveIndex) {
-        return {element: selection.node, offset: selection.offset};
+        return {node: selection.node, offset: selection.offset};
       }
 
-      const element = selection.item < this.firstActiveIndex ? this.topGapElement : this.bottomGapElement;
-      return {element, offset: isSelectionBackwards ? 1 : 0};
+      return {gap: selection.item < this.firstActiveIndex ? 'top' : 'bottom', atEnd: isSelectionBackwards};
     };
 
-    const {element: anchorElement, offset: anchorOffset} =
-        clampSelection(this.anchorSelection, Boolean(this.selectionIsBackward));
-    const {element: headElement, offset: headOffset} = clampSelection(this.headSelection, !this.selectionIsBackward);
-    selection.setBaseAndExtent(anchorElement, anchorOffset, headElement, headOffset);
+    const anchor = clampSelection(this.anchorSelection, Boolean(this.selectionIsBackward));
+    const head = clampSelection(this.headSelection, !this.selectionIsBackward);
+    this.#output.setSelectionBaseAndExtent?.(selection, anchor, head);
   }
 
   private selectionContainsTable(): boolean {
@@ -436,7 +595,7 @@ export class ConsoleViewport {
     this.observer.disconnect();
     this.#refresh();
     if (this.#stickToBottom) {
-      this.observer.observe(this.#contentElement, this.observerConfig);
+      this.#output.observeContent?.(this.observer, this.observerConfig);
     }
   }
 
@@ -450,11 +609,11 @@ export class ConsoleViewport {
         this.renderedItems[i].willHide();
       }
       this.renderedItems = [];
-      this.#contentElement.removeChildren();
-      this.topGapElement.style.height = '0px';
-      this.bottomGapElement.style.height = '0px';
+      this.#topGapHeight = 0;
+      this.#bottomGapHeight = 0;
       this.firstActiveIndex = -1;
       this.lastActiveIndex = -1;
+      this.#render();
       this.updateFocusedItem();
       return;
     }
@@ -489,15 +648,16 @@ export class ConsoleViewport {
         this.cumulativeHeights[this.cumulativeHeights.length - 1] - this.cumulativeHeights[this.lastActiveIndex];
 
     function prepare(this: ConsoleViewport): void {
-      this.topGapElement.style.height = topGapHeight + 'px';
-      this.bottomGapElement.style.height = bottomGapHeight + 'px';
+      this.#topGapHeight = topGapHeight;
+      this.#bottomGapHeight = bottomGapHeight;
       this.topGapElementActive = Boolean(topGapHeight);
       this.bottomGapElementActive = Boolean(bottomGapHeight);
-      this.#contentElement.style.setProperty('height', '10000000px');
+      this.#expandContent = true;
     }
 
     this.partialViewportUpdate(prepare.bind(this));
-    this.#contentElement.style.removeProperty('height');
+    this.#expandContent = false;
+    this.#render();
     // Should be the last call in the method as it might force layout.
     if (shouldRestoreSelection) {
       this.restoreSelection(selection);
@@ -524,30 +684,23 @@ export class ConsoleViewport {
     let hadFocus = false;
     for (let i = 0; i < willBeHidden.length; ++i) {
       hadFocus = hadFocus || willBeHidden[i].element().hasFocus();
-      willBeHidden[i].element().remove();
     }
 
     const wasShown = [];
-    let anchor: (ChildNode|null) = this.#contentElement.firstChild;
     for (const viewportElement of itemsToRender) {
-      const element = viewportElement.element();
-      if (element !== anchor) {
-        const shouldCallWasShown = !element.parentElement;
-        if (shouldCallWasShown) {
-          wasShown.push(viewportElement);
-        }
-        this.#contentElement.insertBefore(element, anchor);
-      } else {
-        anchor = anchor.nextSibling;
+      const shouldCallWasShown = !viewportElement.element().parentElement;
+      if (shouldCallWasShown) {
+        wasShown.push(viewportElement);
       }
     }
+    this.renderedItems = Array.from(itemsToRender);
+    this.#render();
     for (let i = 0; i < wasShown.length; ++i) {
       wasShown[i].wasShown();
     }
-    this.renderedItems = Array.from(itemsToRender);
 
     if (hadFocus) {
-      this.#contentElement.focus();
+      this.#output.focusContent?.();
     }
     this.updateFocusedItem();
   }
@@ -661,7 +814,7 @@ export class ConsoleViewport {
     return chars + offset;
   }
 
-  private onScroll(_event: Event): void {
+  private onScroll(): void {
     this.refresh();
   }
 

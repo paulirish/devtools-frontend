@@ -94,7 +94,6 @@ devtools_ui_module("network") {
     "../../services/tracing:bundle",
     "../../ui/components/adorners:bundle",
     "../../ui/components/buttons:bundle",
-    "../../ui/components/input:bundle",
     "../../ui/components/lists:bundle",
     "../../ui/components/render_coordinator:bundle",
     "../../ui/components/tooltips:bundle",
@@ -105,7 +104,6 @@ devtools_ui_module("network") {
     "../../ui/legacy/components/data_grid:bundle",
     "../../ui/legacy/components/object_ui:bundle",
     "../../ui/legacy/components/perf_ui:bundle",
-    "../../ui/legacy/components/settings_ui:bundle",
     "../../ui/legacy/components/source_frame:bundle",
     "../../ui/legacy/components/utils:bundle",
     "../../ui/legacy/theme_support:bundle",
@@ -120,6 +118,7 @@ devtools_ui_module("network") {
     ":css_files",
     "../../ui/legacy/components/data_grid:css_files",
     "../../ui/legacy/components/object_ui:css_files",
+    "./components:css_files",
   ]
 }
 
@@ -179,6 +178,7 @@ devtools_ui_module("unittests") {
     "NetworkDataGridNode.test.ts",
     "NetworkItemView.test.ts",
     "NetworkLogView.test.ts",
+    "NetworkLogViewColumns.test.ts",
     "NetworkManageCustomHeadersView.test.ts",
     "NetworkOverview.test.ts",
     "NetworkPanel.test.ts",
@@ -209,6 +209,7 @@ devtools_ui_module("unittests") {
     "../../core/sdk:bundle",
     "../../core/text_utils:bundle",
     "../../generated",
+    "../../models/bindings:bundle",
     "../../models/har:bundle",
     "../../models/logs:bundle",
     "../../models/network_time_calculator:bundle",
@@ -223,12 +224,14 @@ devtools_ui_module("unittests") {
     "../../ui/legacy/components/object_ui:bundle",
     "../../ui/legacy/components/perf_ui:bundle",
     "../../ui/legacy/components/source_frame:bundle",
+    "../../ui/legacy/components/utils:bundle",
     "../../ui/lit:bundle",
     "../../ui/settings:bundle",
     "../linear_memory_inspector/components:bundle",
     "../search:bundle",
     "../utils:bundle",
-    "./components:bundle",
     "./forward:bundle",
   ]
+
+  deps = [ ":css_files" ]
 }

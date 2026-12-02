@@ -187,9 +187,49 @@ const UIStrings = {
 const str_ = i18n.i18n.registerUIStrings('panels/sensors/SensorsView.ts', UIStrings);
 const i18nString = i18n.i18n.getLocalizedString.bind(undefined, str_);
 const {classMap, live, styleMap} = Directives;
+const {widget} = UI.Widget;
 
 function selectInputContent(event: Event): void {
   (event.currentTarget as HTMLInputElement).select();
+}
+
+/** Reports the name and the value of the input that dispatched `event`, if the value is valid. */
+function applyValidInput(event: Event, onChange: (name: string, value: string) => void): void {
+  const input = event.currentTarget as HTMLInputElement;
+  if (input.checkValidity()) {
+    onChange(input.name, input.value.trim());
+  }
+}
+
+/**
+ * Applies the value of the input that dispatched `event` on Enter. For number inputs the value is
+ * also adjusted with the up/down keys, in steps that are scaled by `multiplier`.
+ */
+function stepOrApplyInput(event: KeyboardEvent, onChange: (name: string, value: string) => void, multiplier = 1): void {
+  const input = event.currentTarget as HTMLInputElement;
+  if (event.key === 'Enter' && !event.isComposing) {
+    applyValidInput(event, onChange);
+    event.preventDefault();
+    return;
+  }
+
+  if (input.type !== 'number') {
+    return;
+  }
+
+  const value = UI.UIUtils.modifiedFloatNumber(parseFloat(input.value), event, multiplier);
+  if (value === null) {
+    return;
+  }
+  const prevValue = input.value;
+  input.value = String(value);
+  if (input.checkValidity()) {
+    onChange(input.name, input.value.trim());
+  } else {
+    // If ArrowUp/ArrowDown adjusts the value out of bounds, we reset it.
+    input.value = prevValue;
+  }
+  event.preventDefault();
 }
 
 /** Maps the position of a mouse event to a point on a virtual sphere around the center of `stage`. */
@@ -234,9 +274,8 @@ interface LocationViewInput {
   /** Tooltip of the latitude and longitude inputs, which names the platform's modifier key. */
   modifierKeyMessage: string;
   onManageLocations: () => void;
-  onLocationSelectChange: (event: Event) => void;
-  onLocationChange: (event: Event) => void;
-  onLocationKeyDown: (event: KeyboardEvent) => void;
+  onLocationSelectChange: (value: string) => void;
+  onLocationFieldChange: (name: string, value: string) => void;
 }
 
 interface OrientationViewInput {
@@ -244,9 +283,8 @@ interface OrientationViewInput {
   orientationOverrideEnabled: boolean;
   selectedOrientation: string;
   animateOrientation: boolean;
-  onOrientationSelectChange: (event: Event) => void;
-  onOrientationChange: (event: Event) => void;
-  onOrientationKeyDown: (event: KeyboardEvent) => void;
+  onOrientationSelectChange: (value: string) => void;
+  onOrientationFieldChange: (name: string, value: string) => void;
   onOrientationReset: () => void;
   /** @returns whether the drag should start. */
   onStageDragStart: (mouseDownVector: Geometry.Vector) => boolean;
@@ -256,8 +294,6 @@ interface OrientationViewInput {
 interface ViewInput extends LocationViewInput, OrientationViewInput {
   touchSetting: Common.Settings.Setting<unknown>;
   idleDetectionSetting: Common.Settings.Setting<unknown>;
-  hardwareConcurrencyCheckbox: HTMLElement;
-  hardwareConcurrencyDetails: HTMLElement[];
   cpuPressureSetting: Common.Settings.Setting<unknown>;
   cpuPerformanceSetting: Common.Settings.Setting<unknown>;
   cpuPerformanceNoOverrideLabel: string;
@@ -275,7 +311,7 @@ function renderLocationSection(input: LocationViewInput, output: ViewOutput): Te
     <div class="geo-fields">
       <select
         id="location-select"
-        @change=${input.onLocationSelectChange}
+        @change=${(event: Event) => input.onLocationSelectChange((event.currentTarget as HTMLSelectElement).value)}
         jslog=${VisualLogging.dropDown().track({change: true})}
       >
         <option value=${NonPresetOptions.NoOverride} .selected=${live(input.selectedLocationIndex === 0)} jslog=${VisualLogging.item('no-override')}>${i18nString(UIStrings.noOverride)}</option>
@@ -316,8 +352,8 @@ function renderLocationSection(input: LocationViewInput, output: ViewOutput): Te
             title=${input.modifierKeyMessage}
             jslog=${VisualLogging.textField('latitude').track({change: true})}
             ${Directives.ref((el: Element | undefined) => { output.focusLatitudeInput = el ? () => (el as HTMLInputElement).focus() : undefined; })}
-            @change=${input.onLocationChange}
-            @keydown=${input.onLocationKeyDown}
+            @change=${(event: Event) => applyValidInput(event, input.onLocationFieldChange)}
+            @keydown=${(event: KeyboardEvent) => stepOrApplyInput(event, input.onLocationFieldChange, 0.1)}
             @focus=${selectInputContent}
           >
           <label class="latlong-title" for="latitude-input">${i18nString(UIStrings.latitude)}</label>
@@ -335,8 +371,8 @@ function renderLocationSection(input: LocationViewInput, output: ViewOutput): Te
             name="longitude"
             title=${input.modifierKeyMessage}
             jslog=${VisualLogging.textField('longitude').track({change: true})}
-            @change=${input.onLocationChange}
-            @keydown=${input.onLocationKeyDown}
+            @change=${(event: Event) => applyValidInput(event, input.onLocationFieldChange)}
+            @keydown=${(event: KeyboardEvent) => stepOrApplyInput(event, input.onLocationFieldChange, 0.1)}
             @focus=${selectInputContent}
           >
           <label class="latlong-title" for="longitude-input">${i18nString(UIStrings.longitude)}</label>
@@ -349,8 +385,8 @@ function renderLocationSection(input: LocationViewInput, output: ViewOutput): Te
             .value=${input.location.timezoneId}
             name="timezone"
             jslog=${VisualLogging.textField('timezone').track({change: true})}
-            @change=${input.onLocationChange}
-            @keydown=${input.onLocationKeyDown}
+            @change=${(event: Event) => applyValidInput(event, input.onLocationFieldChange)}
+            @keydown=${(event: KeyboardEvent) => stepOrApplyInput(event, input.onLocationFieldChange)}
             @focus=${selectInputContent}
           >
           <label class="timezone-title" for="timezone-input">${i18nString(UIStrings.timezoneId)}</label>
@@ -364,8 +400,8 @@ function renderLocationSection(input: LocationViewInput, output: ViewOutput): Te
             .value=${input.location.locale}
             name="locale"
             jslog=${VisualLogging.textField('locale').track({change: true})}
-            @change=${input.onLocationChange}
-            @keydown=${input.onLocationKeyDown}
+            @change=${(event: Event) => applyValidInput(event, input.onLocationFieldChange)}
+            @keydown=${(event: KeyboardEvent) => stepOrApplyInput(event, input.onLocationFieldChange)}
             @focus=${selectInputContent}
           >
           <label class="locale-title" for="locale-input">${i18nString(UIStrings.locale)}</label>
@@ -381,8 +417,8 @@ function renderLocationSection(input: LocationViewInput, output: ViewOutput): Te
             .value=${String(input.location.accuracy || SDK.EmulationModel.Location.DEFAULT_ACCURACY)}
             name="accuracy"
             jslog=${VisualLogging.textField('accuracy').track({change: true})}
-            @change=${input.onLocationChange}
-            @keydown=${input.onLocationKeyDown}
+            @change=${(event: Event) => applyValidInput(event, input.onLocationFieldChange)}
+            @keydown=${(event: KeyboardEvent) => stepOrApplyInput(event, input.onLocationFieldChange)}
             @focus=${selectInputContent}
           >
           <label class="accuracy-title" for="accuracy-input">${i18nString(UIStrings.accuracy)}</label>
@@ -428,7 +464,7 @@ function renderDeviceOrientationSection(input: OrientationViewInput, output: Vie
         <div class="orientation-fields">
           <select
             id="orientation-select"
-            @change=${input.onOrientationSelectChange}
+            @change=${(event: Event) => input.onOrientationSelectChange((event.currentTarget as HTMLSelectElement).value)}
             jslog=${VisualLogging.dropDown().track({change: true})}
           >
             <option value=${orientationOffOption.orientation} .selected=${live(input.selectedOrientation === orientationOffOption.orientation)} jslog=${VisualLogging.item(orientationOffOption.jslogContext)}>${orientationOffOption.title}</option>
@@ -458,8 +494,8 @@ function renderDeviceOrientationSection(input: OrientationViewInput, output: Vie
                   .value=${roundAngle(input.orientation.alpha)}
                   name="alpha"
                   ${Directives.ref((el: Element | undefined) => { output.focusAlphaInput = el ? () => (el as HTMLInputElement).focus() : undefined; })}
-                  @change=${input.onOrientationChange}
-                  @keydown=${input.onOrientationKeyDown}
+                  @change=${(event: Event) => applyValidInput(event, input.onOrientationFieldChange)}
+                  @keydown=${(event: KeyboardEvent) => stepOrApplyInput(event, input.onOrientationFieldChange)}
                   @focus=${selectInputContent}
                 >
                 <label for="alpha-input">${i18nString(UIStrings.alpha)}</label>
@@ -475,8 +511,8 @@ function renderDeviceOrientationSection(input: OrientationViewInput, output: Vie
                   required
                   .value=${roundAngle(input.orientation.beta)}
                   name="beta"
-                  @change=${input.onOrientationChange}
-                  @keydown=${input.onOrientationKeyDown}
+                  @change=${(event: Event) => applyValidInput(event, input.onOrientationFieldChange)}
+                  @keydown=${(event: KeyboardEvent) => stepOrApplyInput(event, input.onOrientationFieldChange)}
                   @focus=${selectInputContent}
                 >
                 <label for="beta-input">${i18nString(UIStrings.beta)}</label>
@@ -492,8 +528,8 @@ function renderDeviceOrientationSection(input: OrientationViewInput, output: Vie
                   required
                   .value=${roundAngle(input.orientation.gamma)}
                   name="gamma"
-                  @change=${input.onOrientationChange}
-                  @keydown=${input.onOrientationKeyDown}
+                  @change=${(event: Event) => applyValidInput(event, input.onOrientationFieldChange)}
+                  @keydown=${(event: KeyboardEvent) => stepOrApplyInput(event, input.onOrientationFieldChange)}
                   @focus=${selectInputContent}
                 >
                 <label for="gamma-input">${i18nString(UIStrings.gamma)}</label>
@@ -559,10 +595,7 @@ const DEFAULT_VIEW = (input: ViewInput, output: ViewOutput, target: HTMLElement|
             input.idleDetectionSetting, i18nString(UIStrings.forcesSelectedIdleStateEmulation))}
       </div>
       <div class="panel-section-separator"></div>
-      <div class="concurrency-section">
-        ${input.hardwareConcurrencyCheckbox}
-        <div class="concurrency-details">${input.hardwareConcurrencyDetails}</div>
-      </div>
+      ${widget(MobileThrottling.ThrottlingManager.HardwareConcurrencySelector)}
       <div class="panel-section-separator"></div>
       <div class="pressure-section">
         ${SettingsUI.SettingsUI.renderControlForSetting(
@@ -584,6 +617,12 @@ const DEFAULT_VIEW = (input: ViewInput, output: ViewOutput, target: HTMLElement|
 type View = typeof DEFAULT_VIEW;
 
 export class SensorsView extends UI.Widget.VBox<ShadowRoot> {
+  static override readonly INJECT: readonly[typeof Common.Settings.Settings,
+                                            typeof SDK.TargetManager.TargetManager,
+                                            typeof SDK.CPUThrottlingManager.CPUThrottlingManager,
+  ] = [Common.Settings.Settings, SDK.TargetManager.TargetManager, SDK.CPUThrottlingManager.CPUThrottlingManager] as
+      const;
+
   readonly #view: View;
   readonly #output: ViewOutput = {};
   readonly #locationSetting: Common.Settings.Setting<string>;
@@ -594,49 +633,46 @@ export class SensorsView extends UI.Widget.VBox<ShadowRoot> {
   readonly #customLocationsSetting: Common.Settings.Setting<LocationDescription[]>;
   #timezoneError = '';
   #localeError = '';
-  private readonly deviceOrientationSetting: Common.Settings.Setting<string>;
-  private deviceOrientation: SDK.EmulationModel.DeviceOrientation;
-  private deviceOrientationOverrideEnabled: boolean;
+  readonly #deviceOrientationSetting: Common.Settings.Setting<string>;
+  #deviceOrientation: SDK.EmulationModel.DeviceOrientation;
+  #deviceOrientationOverrideEnabled: boolean;
   #selectedOrientation: string = NonPresetOptions.NoOverride;
   #animateOrientation = false;
-  private boxMatrix?: DOMMatrix;
-  private mouseDownVector?: Geometry.Vector|null;
-  private originalBoxMatrix?: DOMMatrix;
+  // The input to focus after the next update. Set when a custom location or orientation is selected.
+  #inputToFocus?: 'latitude'|'alpha';
+  #boxMatrix?: DOMMatrix;
+  #mouseDownVector?: Geometry.Vector|null;
+  #originalBoxMatrix?: DOMMatrix;
+  readonly #settings: Common.Settings.Settings;
+  readonly #targetManager: SDK.TargetManager.TargetManager;
   readonly #cpuThrottlingManager: SDK.CPUThrottlingManager.CPUThrottlingManager;
-  readonly #hardwareConcurrencyCheckbox: HTMLElement;
-  readonly #hardwareConcurrencyDetails: HTMLElement[];
 
-  constructor(element?: HTMLElement, view: View = DEFAULT_VIEW) {
+  constructor(element: HTMLElement|undefined,
+              [settings, targetManager, cpuThrottlingManager]: UI.Widget.WidgetDependencies<typeof SensorsView>,
+              view: View = DEFAULT_VIEW) {
     super(element, {useShadowDom: 'pure'});
     this.#view = view;
+    this.#settings = settings;
+    this.#targetManager = targetManager;
+    this.#cpuThrottlingManager = cpuThrottlingManager;
 
-    this.#cpuThrottlingManager = SDK.CPUThrottlingManager.CPUThrottlingManager.instance();
-
-    this.#locationSetting = Common.Settings.Settings.instance().createSetting('emulation.location-override', '');
+    this.#locationSetting = settings.createSetting('emulation.location-override', '');
     this.#location = SDK.EmulationModel.Location.parseSetting(this.#locationSetting.get());
     this.#locationOverrideEnabled = false;
 
-    this.#customLocationsSetting = Common.Settings.Settings.instance().resolve(
-        SettingUIRegistration.EmulationSettings.emulationLocationsSettingDescriptor);
-    this.#customLocationsSetting.addChangeListener(() => this.performUpdate());
+    this.#customLocationsSetting =
+        settings.resolve(SettingUIRegistration.EmulationSettings.emulationLocationsSettingDescriptor);
 
-    this.deviceOrientationSetting =
-        Common.Settings.Settings.instance().createSetting('emulation.device-orientation-override', '');
-    this.deviceOrientation = SDK.EmulationModel.DeviceOrientation.parseSetting(this.deviceOrientationSetting.get());
-    this.deviceOrientationOverrideEnabled = false;
+    this.#deviceOrientationSetting = settings.createSetting('emulation.device-orientation-override', '');
+    this.#deviceOrientation = SDK.EmulationModel.DeviceOrientation.parseSetting(this.#deviceOrientationSetting.get());
+    this.#deviceOrientationOverrideEnabled = false;
 
-    const {checkbox, numericInput, reset, warning} =
-        MobileThrottling.ThrottlingManager.throttlingManager().createHardwareConcurrencySelector();
-    this.#hardwareConcurrencyCheckbox = checkbox;
-    this.#hardwareConcurrencyDetails = [numericInput.element, reset.element, warning.element];
-
-    this.setBoxOrientation(false);
-    this.performUpdate();
+    this.#setBoxOrientation(false);
   }
 
   override performUpdate(): void {
     const customLocations = this.#customLocationsSetting.get();
-    const locationInput: LocationViewInput = {
+    const input: ViewInput = {
       location: this.#location,
       locationOverrideEnabled: this.#locationOverrideEnabled,
       customLocations,
@@ -647,34 +683,32 @@ export class SensorsView extends UI.Widget.VBox<ShadowRoot> {
           i18nString(UIStrings.adjustWithMousewheelOrUpdownKeys, {PH1: Host.Platform.isMac() ? '\u2318' : 'Ctrl'}),
       onManageLocations: () => Common.Revealer.reveal(this.#customLocationsSetting),
       onLocationSelectChange: this.#locationSelectChanged.bind(this),
-      onLocationChange: this.#onLocationChange.bind(this),
-      onLocationKeyDown: this.#onLocationKeyDown.bind(this),
-    };
-    const orientationInput: OrientationViewInput = {
-      orientation: this.deviceOrientation,
-      orientationOverrideEnabled: this.deviceOrientationOverrideEnabled,
+      onLocationFieldChange: this.#applyLocationUserInput.bind(this),
+      orientation: this.#deviceOrientation,
+      orientationOverrideEnabled: this.#deviceOrientationOverrideEnabled,
       selectedOrientation: this.#selectedOrientation,
       animateOrientation: this.#animateOrientation,
-      onOrientationSelectChange: this.orientationSelectChanged.bind(this),
-      onOrientationChange: this.#onOrientationChange.bind(this),
-      onOrientationKeyDown: this.#onOrientationKeyDown.bind(this),
-      onOrientationReset: this.resetDeviceOrientation.bind(this),
-      onStageDragStart: this.onBoxDragStart.bind(this),
-      onStageDrag: this.onBoxDrag.bind(this),
-    };
-    const input: ViewInput = {
-      ...locationInput,
-      ...orientationInput,
-      touchSetting: Common.Settings.Settings.instance().resolve(SDK.SDKSettings.touchSettingDescriptor),
-      idleDetectionSetting: Common.Settings.Settings.instance().resolve(SDK.SDKSettings.idleDetectionSettingDescriptor),
-      hardwareConcurrencyCheckbox: this.#hardwareConcurrencyCheckbox,
-      hardwareConcurrencyDetails: this.#hardwareConcurrencyDetails,
-      cpuPressureSetting: Common.Settings.Settings.instance().resolve(SDK.SDKSettings.cpuPressureSettingDescriptor),
-      cpuPerformanceSetting:
-          Common.Settings.Settings.instance().resolve(SDK.SDKSettings.cpuPerformanceSettingDescriptor),
+      onOrientationSelectChange: this.#orientationSelectChanged.bind(this),
+      onOrientationFieldChange: this.#applyDeviceOrientationUserInput.bind(this),
+      onOrientationReset: this.#resetDeviceOrientation.bind(this),
+      onStageDragStart: this.#onBoxDragStart.bind(this),
+      onStageDrag: this.#onBoxDrag.bind(this),
+      touchSetting: this.#settings.resolve(SDK.SDKSettings.touchSettingDescriptor),
+      idleDetectionSetting: this.#settings.resolve(SDK.SDKSettings.idleDetectionSettingDescriptor),
+      cpuPressureSetting: this.#settings.resolve(SDK.SDKSettings.cpuPressureSettingDescriptor),
+      cpuPerformanceSetting: this.#settings.resolve(SDK.SDKSettings.cpuPerformanceSettingDescriptor),
       cpuPerformanceNoOverrideLabel: this.#cpuPerformanceNoOverrideLabel(),
     };
     this.#view(input, this.#output, this.contentElement);
+
+    if (this.isShowing()) {
+      if (this.#inputToFocus === 'latitude') {
+        this.#output.focusLatitudeInput?.();
+      } else if (this.#inputToFocus === 'alpha') {
+        this.#output.focusAlphaInput?.();
+      }
+    }
+    this.#inputToFocus = undefined;
   }
 
   /** @returns the index of the selected option of the location select. */
@@ -700,11 +734,11 @@ export class SensorsView extends UI.Widget.VBox<ShadowRoot> {
     return selectedIndex;
   }
 
-  #locationSelectChanged(event: Event): void {
+  #locationSelectChanged(value: string): void {
     this.#timezoneError = '';
     this.#localeError = '';
-    const value = (event.currentTarget as HTMLSelectElement).value;
     this.#customLocationSelected = value === NonPresetOptions.Custom;
+    this.#inputToFocus = value === NonPresetOptions.Custom ? 'latitude' : undefined;
     if (value === NonPresetOptions.NoOverride) {
       this.#locationOverrideEnabled = false;
       this.#location = SDK.EmulationModel.Location.parseSetting('');
@@ -722,51 +756,11 @@ export class SensorsView extends UI.Widget.VBox<ShadowRoot> {
           coordinates.accuracy || SDK.EmulationModel.Location.DEFAULT_ACCURACY, false);
     }
 
-    this.applyLocation();
-    this.performUpdate();
-    if (value === NonPresetOptions.Custom) {
-      this.#output.focusLatitudeInput?.();
-    }
+    this.#applyLocation();
+    this.requestUpdate();
   }
 
-  #onLocationChange(event: Event): void {
-    const input = event.currentTarget as HTMLInputElement;
-    if (input.checkValidity()) {
-      this.applyLocationUserInput(input);
-    }
-  }
-
-  #onLocationKeyDown(event: KeyboardEvent): void {
-    const input = event.currentTarget as HTMLInputElement;
-    if (event.key === 'Enter') {
-      if (input.checkValidity()) {
-        this.applyLocationUserInput(input);
-      }
-      event.preventDefault();
-      return;
-    }
-
-    if (input.type !== 'number') {
-      return;
-    }
-
-    const multiplier = input.name === 'accuracy' ? 1 : 0.1;
-    const value = UI.UIUtils.modifiedFloatNumber(parseFloat(input.value), event, multiplier);
-    if (value === null) {
-      return;
-    }
-    const prevValue = input.value;
-    input.value = String(value);
-    if (input.checkValidity()) {
-      this.applyLocationUserInput(input);
-    } else {
-      // If ArrowUp/ArrowDown adjusts the value out of bounds, we reset it.
-      input.value = prevValue;
-    }
-    event.preventDefault();
-  }
-
-  private applyLocationUserInput(input: HTMLInputElement): void {
+  #applyLocationUserInput(name: string, value: string): void {
     // Only the changed input is read, the other values are taken from the current location.
     const {latitude, longitude, timezoneId: timezone, locale, accuracy} = this.#location;
     const values = {
@@ -775,7 +769,7 @@ export class SensorsView extends UI.Widget.VBox<ShadowRoot> {
       timezone,
       locale,
       accuracy: String(accuracy),
-      [input.name]: input.value.trim(),
+      [name]: value,
     };
     const location = SDK.EmulationModel.Location.parseUserInput(values.latitude, values.longitude, values.timezone,
                                                                 values.locale, values.accuracy);
@@ -788,17 +782,17 @@ export class SensorsView extends UI.Widget.VBox<ShadowRoot> {
 
     this.#customLocationSelected = true;
     this.#location = location;
-    this.applyLocation();
-    this.performUpdate();
+    this.#applyLocation();
+    this.requestUpdate();
   }
 
-  private applyLocation(): void {
+  #applyLocation(): void {
     if (this.#locationOverrideEnabled) {
       this.#locationSetting.set(this.#location.toSetting());
     } else {
       this.#locationSetting.set('');
     }
-    for (const emulationModel of SDK.TargetManager.TargetManager.instance().models(SDK.EmulationModel.EmulationModel)) {
+    for (const emulationModel of this.#targetManager.models(SDK.EmulationModel.EmulationModel)) {
       emulationModel.emulateLocation(this.#locationOverrideEnabled ? this.#location : null).catch(err => {
         switch (err.type) {
           case 'emulation-set-timezone': {
@@ -810,7 +804,7 @@ export class SensorsView extends UI.Widget.VBox<ShadowRoot> {
             break;
           }
         }
-        this.performUpdate();
+        this.requestUpdate();
       });
     }
   }
@@ -818,28 +812,29 @@ export class SensorsView extends UI.Widget.VBox<ShadowRoot> {
   override wasShown(): void {
     super.wasShown();
     this.#cpuThrottlingManager.addEventListener(SDK.CPUThrottlingManager.Events.CPU_PERFORMANCE_TIER_CHANGED,
-                                                this.#updateCPUPerformanceNoOverrideLabel, this);
-    this.#cpuThrottlingManager.addEventListener(SDK.CPUThrottlingManager.Events.RATE_CHANGED,
-                                                this.#updateCPUPerformanceNoOverrideLabel, this);
-    this.#updateCPUPerformanceNoOverrideLabel();
+                                                this.requestUpdate, this);
+    this.#cpuThrottlingManager.addEventListener(SDK.CPUThrottlingManager.Events.RATE_CHANGED, this.requestUpdate, this);
+    this.#customLocationsSetting.addChangeListener(this.requestUpdate, this);
+    this.requestUpdate();
   }
 
   override willHide(): void {
     super.willHide();
+    this.#customLocationsSetting.removeChangeListener(this.requestUpdate, this);
     this.#cpuThrottlingManager.removeEventListener(SDK.CPUThrottlingManager.Events.CPU_PERFORMANCE_TIER_CHANGED,
-                                                   this.#updateCPUPerformanceNoOverrideLabel, this);
-    this.#cpuThrottlingManager.removeEventListener(SDK.CPUThrottlingManager.Events.RATE_CHANGED,
-                                                   this.#updateCPUPerformanceNoOverrideLabel, this);
-  }
-
-  #updateCPUPerformanceNoOverrideLabel(): void {
-    this.performUpdate();
+                                                   this.requestUpdate, this);
+    this.#cpuThrottlingManager.removeEventListener(SDK.CPUThrottlingManager.Events.RATE_CHANGED, this.requestUpdate,
+                                                   this);
+    // A pending update is cancelled when the widget is detached. Don't focus when it is shown again.
+    this.#inputToFocus = undefined;
   }
 
   #cpuPerformanceNoOverrideLabel(): string {
     // Helper function to retrieve the tier labels (i18n) from the settings.
     const options =
-        SettingUIRegistration.SettingUIRegistration.resolve(SDK.SDKSettings.cpuPerformanceSettingDescriptor).options;
+        SettingUIRegistration.SettingUIRegistration.maybeResolve(SDK.SDKSettings.cpuPerformanceSettingDescriptor)
+            ?.options ??
+        [];
     const getOptionTitle = (value: string): string => {
       const opt = options.find(o => o.value === value);
       if (!opt) {
@@ -860,100 +855,68 @@ export class SensorsView extends UI.Widget.VBox<ShadowRoot> {
     return getOptionTitle('no-override') || 'No override';
   }
 
-  private orientationSelectChanged(event: Event): void {
-    const value = (event.currentTarget as HTMLSelectElement).value;
+  #orientationSelectChanged(value: string): void {
     this.#selectedOrientation = value;
-    this.deviceOrientationOverrideEnabled = value !== NonPresetOptions.NoOverride;
-    this.performUpdate();
+    this.#inputToFocus = value === NonPresetOptions.Custom ? 'alpha' : undefined;
+    this.#deviceOrientationOverrideEnabled = value !== NonPresetOptions.NoOverride;
 
+    // Setting the device orientation schedules an update of the view.
     if (value === NonPresetOptions.NoOverride) {
-      this.applyDeviceOrientation();
+      this.#applyDeviceOrientation();
+      this.requestUpdate();
     } else if (value === NonPresetOptions.Custom) {
-      this.resetDeviceOrientation();
-      this.#output.focusAlphaInput?.();
+      this.#resetDeviceOrientation();
     } else {
       const parsedValue = JSON.parse(value);
-      this.deviceOrientation = new SDK.EmulationModel.DeviceOrientation(parsedValue[0], parsedValue[1], parsedValue[2]);
-      this.setDeviceOrientation(this.deviceOrientation, DeviceOrientationModificationSource.SELECT_PRESET);
+      this.#deviceOrientation =
+          new SDK.EmulationModel.DeviceOrientation(parsedValue[0], parsedValue[1], parsedValue[2]);
+      this.#setDeviceOrientation(this.#deviceOrientation, DeviceOrientationModificationSource.SELECT_PRESET);
     }
   }
 
-  private applyDeviceOrientation(): void {
-    if (this.deviceOrientationOverrideEnabled) {
-      this.deviceOrientationSetting.set(this.deviceOrientation.toSetting());
+  #applyDeviceOrientation(): void {
+    if (this.#deviceOrientationOverrideEnabled) {
+      this.#deviceOrientationSetting.set(this.#deviceOrientation.toSetting());
     }
-    for (const emulationModel of SDK.TargetManager.TargetManager.instance().models(SDK.EmulationModel.EmulationModel)) {
-      void emulationModel.emulateDeviceOrientation(
-          this.deviceOrientationOverrideEnabled ? this.deviceOrientation : null);
+    for (const emulationModel of this.#targetManager.models(SDK.EmulationModel.EmulationModel)) {
+      void emulationModel.emulateDeviceOrientation(this.#deviceOrientationOverrideEnabled ? this.#deviceOrientation :
+                                                                                            null);
     }
   }
 
-  private applyDeviceOrientationUserInput(input: HTMLInputElement): void {
-    const {alpha, beta, gamma} = this.deviceOrientation;
-    const values = {alpha: String(alpha), beta: String(beta), gamma: String(gamma), [input.name]: input.value.trim()};
+  #applyDeviceOrientationUserInput(name: string, value: string): void {
+    const {alpha, beta, gamma} = this.#deviceOrientation;
+    const values = {alpha: String(alpha), beta: String(beta), gamma: String(gamma), [name]: value};
     this.#selectedOrientation = NonPresetOptions.Custom;
-    this.setDeviceOrientation(
+    this.#setDeviceOrientation(
         SDK.EmulationModel.DeviceOrientation.parseUserInput(values.alpha, values.beta, values.gamma),
         DeviceOrientationModificationSource.USER_INPUT);
   }
 
-  private resetDeviceOrientation(): void {
+  #resetDeviceOrientation(): void {
     this.#selectedOrientation = '[0, 90, 0]';
-    this.setDeviceOrientation(
-        new SDK.EmulationModel.DeviceOrientation(0, 90, 0), DeviceOrientationModificationSource.RESET_BUTTON);
+    this.#setDeviceOrientation(new SDK.EmulationModel.DeviceOrientation(0, 90, 0),
+                               DeviceOrientationModificationSource.RESET_BUTTON);
   }
 
-  private setDeviceOrientation(
-      deviceOrientation: SDK.EmulationModel.DeviceOrientation|null,
-      modificationSource: DeviceOrientationModificationSource): void {
+  #setDeviceOrientation(deviceOrientation: SDK.EmulationModel.DeviceOrientation|null,
+                        modificationSource: DeviceOrientationModificationSource): void {
     if (!deviceOrientation) {
       return;
     }
 
     const animate = modificationSource !== DeviceOrientationModificationSource.USER_DRAG;
-    this.deviceOrientation = deviceOrientation;
-    this.setBoxOrientation(animate);
-    this.applyDeviceOrientation();
-    this.performUpdate();
+    this.#deviceOrientation = deviceOrientation;
+    this.#setBoxOrientation(animate);
+    this.#applyDeviceOrientation();
+    this.requestUpdate();
 
     UI.ARIAUtils.LiveAnnouncer.alert(i18nString(
         UIStrings.deviceOrientationSetToAlphaSBeta,
         {PH1: deviceOrientation.alpha, PH2: deviceOrientation.beta, PH3: deviceOrientation.gamma}));
   }
 
-  #onOrientationChange(event: Event): void {
-    const input = event.currentTarget as HTMLInputElement;
-    if (input.checkValidity()) {
-      this.applyDeviceOrientationUserInput(input);
-    }
-  }
-
-  #onOrientationKeyDown(event: KeyboardEvent): void {
-    const input = event.currentTarget as HTMLInputElement;
-    if (event.key === 'Enter') {
-      if (input.checkValidity()) {
-        this.applyDeviceOrientationUserInput(input);
-      }
-      event.preventDefault();
-      return;
-    }
-
-    const value = UI.UIUtils.modifiedFloatNumber(parseFloat(input.value), event, 1);
-    if (value === null) {
-      return;
-    }
-    const prevValue = input.value;
-    input.value = String(value);
-    if (input.checkValidity()) {
-      this.applyDeviceOrientationUserInput(input);
-    } else {
-      // If ArrowUp/ArrowDown adjusts the value out of bounds, we reset it.
-      input.value = prevValue;
-    }
-    event.preventDefault();
-  }
-
-  private setBoxOrientation(animate: boolean): void {
+  #setBoxOrientation(animate: boolean): void {
     this.#animateOrientation = animate;
 
     // It is important to explain the multiple conversions happening here. A
@@ -973,68 +936,68 @@ export class SensorsView extends UI.Widget.VBox<ShadowRoot> {
     //    the X axis in the CSS coordinate space (i.e. when all angles are 0 we
     //    cannot see its screen in DevTools).
     //
-    // |this.boxMatrix| is set in the Device Orientation coordinate space
+    // |this.#boxMatrix| is set in the Device Orientation coordinate space
     // because it represents the phone model we show users and also because the
     // calculations in Geometry.EulerAngles assume this coordinate space (so
     // we apply the rotations in the Z-X'-Y'' order).
     // The CSS transforms, on the other hand, are done in the CSS coordinate
     // space, so we need to convert 2) to 1) while keeping 3) in mind. We can
     // cover 3) by swapping the Y and Z axes, and 2) by inverting the X axis.
-    const {alpha, beta, gamma} = this.deviceOrientation;
-    this.boxMatrix = new DOMMatrixReadOnly().rotate(0, 0, alpha).rotate(beta, 0, 0).rotate(0, gamma, 0);
+    const {alpha, beta, gamma} = this.#deviceOrientation;
+    this.#boxMatrix = new DOMMatrixReadOnly().rotate(0, 0, alpha).rotate(beta, 0, 0).rotate(0, gamma, 0);
   }
 
-  private onBoxDrag(mouseMoveVector: Geometry.Vector, shiftKey: boolean): void {
-    if (!this.mouseDownVector) {
+  #onBoxDrag(mouseMoveVector: Geometry.Vector, shiftKey: boolean): void {
+    if (!this.#mouseDownVector) {
       return;
     }
 
     let axis, angle;
     if (shiftKey) {
       axis = new Geometry.Vector(0, 0, 1);
-      angle = (mouseMoveVector.x - this.mouseDownVector.x) * ShiftDragOrientationSpeed;
+      angle = (mouseMoveVector.x - this.#mouseDownVector.x) * ShiftDragOrientationSpeed;
     } else {
-      axis = Geometry.crossProduct(this.mouseDownVector, mouseMoveVector);
-      angle = Geometry.calculateAngle(this.mouseDownVector, mouseMoveVector);
+      axis = Geometry.crossProduct(this.#mouseDownVector, mouseMoveVector);
+      angle = Geometry.calculateAngle(this.#mouseDownVector, mouseMoveVector);
     }
 
-    // See the comment in setBoxOrientation() for a longer explanation about
+    // See the comment in #setBoxOrientation() for a longer explanation about
     // the CSS coordinate space, the Device Orientation coordinate space and
     // the conversions we make. |axis| and |angle| are in the CSS coordinate
-    // space, while |this.originalBoxMatrix| is rotated and in the Device
+    // space, while |this.#originalBoxMatrix| is rotated and in the Device
     // Orientation coordinate space, which is why we swap Y and Z and invert X.
     const currentMatrix =
-        new DOMMatrixReadOnly().rotateAxisAngle(-axis.x, axis.z, axis.y, angle).multiply(this.originalBoxMatrix);
+        new DOMMatrixReadOnly().rotateAxisAngle(-axis.x, axis.z, axis.y, angle).multiply(this.#originalBoxMatrix);
 
     const eulerAngles = Geometry.EulerAngles.fromDeviceOrientationRotationMatrix(currentMatrix);
     const newOrientation =
         new SDK.EmulationModel.DeviceOrientation(eulerAngles.alpha, eulerAngles.beta, eulerAngles.gamma);
     this.#selectedOrientation = NonPresetOptions.Custom;
-    this.setDeviceOrientation(newOrientation, DeviceOrientationModificationSource.USER_DRAG);
+    this.#setDeviceOrientation(newOrientation, DeviceOrientationModificationSource.USER_DRAG);
   }
 
-  private onBoxDragStart(mouseDownVector: Geometry.Vector): boolean {
-    if (!this.deviceOrientationOverrideEnabled) {
+  #onBoxDragStart(mouseDownVector: Geometry.Vector): boolean {
+    if (!this.#deviceOrientationOverrideEnabled) {
       return false;
     }
 
-    this.mouseDownVector = mouseDownVector;
-    this.originalBoxMatrix = this.boxMatrix;
+    this.#mouseDownVector = mouseDownVector;
+    this.#originalBoxMatrix = this.#boxMatrix;
     return true;
   }
 }
 
-export const enum DeviceOrientationModificationSource {
+const enum DeviceOrientationModificationSource {
   USER_INPUT = 'userInput',
   USER_DRAG = 'userDrag',
   RESET_BUTTON = 'resetButton',
   SELECT_PRESET = 'selectPreset',
 }
 
-export const NonPresetOptions = {
+const NonPresetOptions = {
   NoOverride: 'noOverride',
   Custom: 'custom',
   Unavailable: 'unavailable',
 };
 
-export const ShiftDragOrientationSpeed = 16;
+const ShiftDragOrientationSpeed = 16;

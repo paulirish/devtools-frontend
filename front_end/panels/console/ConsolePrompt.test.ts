@@ -10,11 +10,13 @@ import * as Common from '../../core/common/common.js';
 import * as Host from '../../core/host/host.js';
 import * as SDK from '../../core/sdk/sdk.js';
 import type * as Protocol from '../../generated/protocol.js';
-import {renderElementIntoDOM} from '../../testing/DOMHelpers.js';
+import {raf, renderElementIntoDOM} from '../../testing/DOMHelpers.js';
 import {createTarget, describeWithEnvironment, registerNoopActions} from '../../testing/EnvironmentHelpers.js';
+import {expectCall} from '../../testing/ExpectStubCall.js';
 import {dispatchEvent} from '../../testing/MockConnection.js';
 import * as TextEditor from '../../ui/components/text_editor/text_editor.js';
 import * as UI from '../../ui/legacy/legacy.js';
+import * as Settings from '../../ui/settings/settings.js';
 
 import * as Console from './console.js';
 
@@ -37,6 +39,7 @@ describeWithEnvironment('ConsoleContextSelector', () => {
         .resolves(Host.AidaClient.AidaAccessPreconditions.AVAILABLE);
     registerNoopActions(['console.clear', 'console.clear.history', 'console.create-pin']);
 
+    Common.Settings.Settings.instance().resolve(Settings.ConsoleSettings.consoleEagerEvalSettingDescriptor).set(false);
     consolePrompt = new Console.ConsolePrompt.ConsolePrompt();
     editor = consolePrompt.element.querySelector('devtools-text-editor')!;
     setCodeMirrorContent('foo');
@@ -89,8 +92,9 @@ describeWithEnvironment('ConsoleContextSelector', () => {
   }
 
   it('evaluates on enter', async () => {
+    const evaluated = expectCall(evaluateOnTarget);
     dispatchKeydown('Enter');
-    await new Promise(resolve => setTimeout(resolve, 0));
+    await evaluated;
 
     sinon.assert.calledOnce(evaluateOnTarget);
     const args = evaluateOnTarget.firstCall.args[0];
@@ -106,8 +110,9 @@ describeWithEnvironment('ConsoleContextSelector', () => {
 
   it('evaluates object literal on enter', async () => {
     setCodeMirrorContent('{a: 1, b: 2}');
+    const evaluated = expectCall(evaluateOnTarget);
     dispatchKeydown('Enter');
-    await new Promise(resolve => setTimeout(resolve, 0));
+    await evaluated;
 
     sinon.assert.calledOnce(evaluateOnTarget);
     const args = evaluateOnTarget.firstCall.args[0];
@@ -121,37 +126,66 @@ describeWithEnvironment('ConsoleContextSelector', () => {
     assert.strictEqual(messages[0].messageText, '{a: 1, b: 2}');
   });
 
-  it('allows user to enable pasting by typing \'allow pasting\'', async () => {
-    const setting = Common.Settings.Settings.instance().createSetting(
-        'disable-self-xss-warning', false, Common.Settings.SettingStorageType.SYNCED);
-    assert.isFalse(setting.get());
+  for (const {label, input} of [{label: 'unquoted phrase', input: 'allow pasting'},
+                                {label: 'double-quoted phrase', input: '"allow pasting"'},
+                                {label: 'single-quoted phrase', input: '\'allow pasting\''},
+                                {label: 'curly-quoted phrase', input: '“allow pasting”'},
+  ]) {
+    it(`allows pasting for ${label}`, async () => {
+      const setting = Common.Settings.Settings.instance().createSetting('disable-self-xss-warning', false,
+                                                                        Common.Settings.SettingStorageType.SYNCED);
+      setting.set(false);
 
-    consolePrompt.showSelfXssWarning();
-    dispatchKeydown('Enter');
-    await new Promise(resolve => setTimeout(resolve, 0));
-    assert.isFalse(setting.get());
+      consolePrompt.showSelfXssWarning();
+      setCodeMirrorContent(input);
+      dispatchKeydown('Enter');
+      await raf();
 
-    consolePrompt.showSelfXssWarning();
-    setCodeMirrorContent('allow pasting');
-    dispatchKeydown('Enter');
-    await new Promise(resolve => setTimeout(resolve, 0));
-    assert.isTrue(setting.get());
-  });
+      assert.isTrue(setting.get());
+      sinon.assert.notCalled(evaluateOnTarget);
+    });
+  }
+
+  for (const {label,
+              input,
+              evaluates} of [{label: 'arbitrary expression', input: 'foo', evaluates: true},
+                             {label: 'partial quoted phrase', input: '"allow"', evaluates: true},
+                             {label: 'empty input', input: '', evaluates: false},
+                             {label: 'unclosed single-quoted phrase', input: '\'allow pasting', evaluates: true},
+  ]) {
+    it(`rejects ${label} when confirming self-XSS warning`, async () => {
+      const setting = Common.Settings.Settings.instance().createSetting('disable-self-xss-warning', false,
+                                                                        Common.Settings.SettingStorageType.SYNCED);
+      setting.set(false);
+
+      consolePrompt.showSelfXssWarning();
+      setCodeMirrorContent(input);
+      const evaluated = evaluates ? expectCall(evaluateOnTarget) : raf();
+      dispatchKeydown('Enter');
+      await evaluated;
+
+      assert.isFalse(setting.get());
+    });
+  }
 
   it('does not evaluate incomplete expression', async () => {
     compileScript.resolves(compileScriptResponse('SyntaxError: Unexpected end of input'));
 
+    // An incomplete expression gets a new line instead of being evaluated.
+    const newLineInserted = consolePrompt.once(Console.ConsolePrompt.Events.TEXT_CHANGED);
     dispatchKeydown('Enter');
-    await new Promise(resolve => setTimeout(resolve, 0));
+    await newLineInserted;
 
+    assert.strictEqual(editor.state.doc.toString(), 'foo\n');
     sinon.assert.notCalled(evaluateOnTarget);
   });
 
   it('evaluate incomplete expression if forced', async () => {
     compileScript.resolves(compileScriptResponse('SyntaxError: Unexpected end of input'));
 
+    const evaluated = expectCall(evaluateOnTarget);
     dispatchKeydown('Ctrl-Enter');
-    await new Promise(resolve => setTimeout(resolve, 0));
+    await evaluated;
 
     sinon.assert.called(evaluateOnTarget);
   });
@@ -163,10 +197,12 @@ describeWithEnvironment('ConsoleContextSelector', () => {
 
     sinon.stub(anotherTarget.runtimeAgent(), 'invoke_compileScript').resolves(compileScriptResponse());
 
+    // When the context changes, the prompt gets a new line instead of evaluating.
+    const newLineInserted = consolePrompt.once(Console.ConsolePrompt.Events.TEXT_CHANGED);
     dispatchKeydown('Enter');
 
     UI.Context.Context.instance().setFlavor(SDK.RuntimeModel.ExecutionContext, anotherTargetContext);
-    await new Promise(resolve => setTimeout(resolve, 0));
+    await newLineInserted;
 
     sinon.assert.notCalled(evaluateOnAnotherTarget);
     sinon.assert.notCalled(evaluateOnTarget);
@@ -176,23 +212,19 @@ describeWithEnvironment('ConsoleContextSelector', () => {
     const stub = sinon.stub(TextEditor.TextEditorHistory.TextEditorHistory.prototype, 'moveHistory');
     // Verify that ArrowUp with repeat does not move history.
     dispatchKeydown('ArrowUp', {repeat: true});
-    await new Promise(resolve => setTimeout(resolve, 0));
     sinon.assert.notCalled(stub);
 
     // Verify that ArrowUp does move history.
     dispatchKeydown('ArrowUp');
-    await new Promise(resolve => setTimeout(resolve, 0));
     sinon.assert.calledOnceWithExactly(stub, TextEditor.TextEditorHistory.Direction.BACKWARD);
     stub.resetHistory();
 
     // Verify that ArrowDown with repeat does not move history.
     dispatchKeydown('ArrowDown', {repeat: true});
-    await new Promise(resolve => setTimeout(resolve, 0));
     sinon.assert.notCalled(stub);
 
     // Verify that ArrowDown does move history.
     dispatchKeydown('ArrowDown');
-    await new Promise(resolve => setTimeout(resolve, 0));
     sinon.assert.calledOnceWithExactly(stub, TextEditor.TextEditorHistory.Direction.FORWARD);
   });
 
@@ -226,5 +258,28 @@ describeWithEnvironment('ConsoleContextSelector', () => {
     consolePrompt.performUpdate();
 
     assert.strictEqual(consolePrompt.text(), 'inspect(document.body)');
+  });
+
+  it('disposes previous AiCodeCompletionProvider when aiCodeCompletionConfig changes', () => {
+    const firstProvider = sinon.createStubInstance(TextEditor.AiCodeCompletionProvider.AiCodeCompletionProvider);
+    firstProvider.extension.returns([]);
+    const secondProvider = sinon.createStubInstance(TextEditor.AiCodeCompletionProvider.AiCodeCompletionProvider);
+    secondProvider.extension.returns([]);
+    const createInstanceStub =
+        sinon.stub(TextEditor.AiCodeCompletionProvider.AiCodeCompletionProvider, 'createInstance');
+    createInstanceStub.onFirstCall().returns(firstProvider);
+    createInstanceStub.onSecondCall().returns(secondProvider);
+
+    const configA = {} as TextEditor.AiCodeCompletionProvider.AiCodeCompletionConfig;
+    const configB = {} as TextEditor.AiCodeCompletionProvider.AiCodeCompletionConfig;
+    consolePrompt.aiCodeCompletionConfig = configA;
+    sinon.assert.notCalled(firstProvider.dispose);
+
+    consolePrompt.aiCodeCompletionConfig = configB;
+    sinon.assert.calledOnce(firstProvider.dispose);
+    sinon.assert.notCalled(secondProvider.dispose);
+
+    consolePrompt.aiCodeCompletionConfig = undefined;
+    sinon.assert.calledOnce(secondProvider.dispose);
   });
 });

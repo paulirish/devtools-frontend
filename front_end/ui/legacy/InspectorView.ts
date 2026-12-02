@@ -1,7 +1,6 @@
 // Copyright 2011 The Chromium Authors
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
-/* eslint-disable @devtools/no-imperative-dom-api */
 
 import * as Common from '../../core/common/common.js';
 import * as Host from '../../core/host/host.js';
@@ -22,20 +21,21 @@ import type {ContextMenu} from './ContextMenu.js';
 import {Dialog} from './Dialog.js';
 import {DockController, DockState, Events as DockControllerEvents} from './DockController.js';
 import {GlassPane} from './GlassPane.js';
-import {Infobar, Type as InfobarType} from './Infobar.js';
+import {Infobar, type InfobarAction, Type as InfobarType} from './Infobar.js';
 import {InspectorDrawerView} from './InspectorDrawerView.js';
 import {KeyboardShortcut} from './KeyboardShortcut.js';
 import type {Panel} from './Panel.js';
-import {type ShowMode, SplitWidget} from './SplitWidget.js';
+import {type SettingForOrientation, ShowMode, SplitWidget} from './SplitWidget.js';
 import {StatusBarWidget} from './StatusBar.js';
 import {type EventData, Events as TabbedPaneEvents, type TabbedPane, type TabbedPaneTabDelegate} from './TabbedPane.js';
 import {Tooltip} from './Tooltip.js';
 import {UIUserMetrics} from './UIUserMetrics.js';
-import type {TabbedViewLocation, View, ViewLocation, ViewLocationResolver} from './View.js';
+import type {TabbedViewLocation, View as TabbedView, ViewLocation, ViewLocationResolver} from './View.js';
 import {ViewManager} from './ViewManager.js';
-import {VBox, type Widget, widget, WidgetFocusRestorer} from './Widget.js';
+import {VBox, type Widget, widget, WidgetFocusRestorer, widgetRef} from './Widget.js';
 
-const {html} = Lit;
+const {Directives, html, nothing, render} = Lit;
+const {repeat} = Directives;
 
 const UIStrings = {
   /**
@@ -148,70 +148,145 @@ interface ScrollState {
   scrollLeft: number;
 }
 
+interface DrawerSplitViewStateSetting {
+  vertical?: Partial<SettingForOrientation>;
+  horizontal?: Partial<SettingForOrientation>;
+}
+
+export interface InfobarSpec {
+  key: string;
+  type: InfobarType;
+  text: string;
+  actions: InfobarAction[];
+  disableSetting: Common.Settings.Setting<boolean>|null;
+  jslogContext: string;
+  onClose: () => void;
+}
+
+export interface ViewInput {
+  infobars: readonly InfobarSpec[];
+  isVerticalSplit: boolean;
+  isDrawerOpen: boolean;
+  statusBarVisible: boolean;
+  onDrawerOpenChanged: (isOpen: boolean) => void;
+}
+
+export interface ViewOutput {
+  attachSplitPanels?: (mainWidget: Widget, attachDrawer: (splitWidget: SplitWidget) => void) => void;
+}
+
+export type View = (input: ViewInput, output: ViewOutput, target: HTMLElement) => void;
+
+export const DEFAULT_VIEW: View = (input, output, target) => {
+  let drawerSplitWidget: SplitWidget|undefined;
+  // clang-format off
+  render(html`
+    ${input.infobars.length > 0 ? html`
+      <div class="flex-none">
+        ${repeat(input.infobars, bar => bar.key, bar => widget(Infobar, {
+          type: bar.type,
+          text: bar.text,
+          actions: bar.actions,
+          disableSetting: bar.disableSetting,
+          jslogContext: bar.jslogContext,
+          onClose: bar.onClose,
+        }))}
+      </div>
+    ` : nothing}
+    <devtools-split-view
+        autofocus
+        direction=${input.isVerticalSplit ? 'column' : 'row'}
+        sidebar-position="second"
+        name="inspector.drawer-split-view-state"
+        sidebar-initial-size="200"
+        show=${input.isDrawerOpen ? 'both' : 'main'}
+        @change=${(e: Event) => {
+          if (e.target === e.currentTarget && e instanceof CustomEvent) {
+            input.onDrawerOpenChanged(e.detail !== ShowMode.ONLY_MAIN);
+          }
+        }}
+        ${widgetRef(SplitWidget, splitWidget => {
+          drawerSplitWidget = splitWidget;
+        })}>
+    </devtools-split-view>
+    ${input.statusBarVisible ? html`
+      <devtools-widget class="flex-none" ${widget(StatusBarWidget)}></devtools-widget>
+    ` : nothing}
+  `, target);
+  // clang-format on
+  output.attachSplitPanels = (mainWidget: Widget, attachDrawer: (splitWidget: SplitWidget) => void): void => {
+    if (!drawerSplitWidget) {
+      return;
+    }
+    if (drawerSplitWidget.mainWidget() !== mainWidget) {
+      drawerSplitWidget.setMainWidget(mainWidget);
+      drawerSplitWidget.setDefaultFocusedChild(mainWidget);
+    }
+    attachDrawer(drawerSplitWidget);
+  };
+};
+
 export class InspectorView extends VBox implements ViewLocationResolver {
-  private readonly drawerOrientationByDockSetting: Common.Settings.Setting<DrawerOrientationByDockMode>;
-  private readonly drawerSplitWidget: SplitWidget;
+  readonly #view: View;
+  readonly #drawerOrientationByDockSetting: Common.Settings.Setting<DrawerOrientationByDockMode>;
+  readonly #drawerSplitViewStateSetting: Common.Settings.Setting<DrawerSplitViewStateSetting>;
   readonly #drawerView: InspectorDrawerView;
-  private readonly tabDelegate: InspectorViewTabDelegate;
-  private readonly drawerTabbedLocation: TabbedViewLocation;
-  private drawerTabbedPane: TabbedPane;
-  private infoBarDiv!: HTMLDivElement|null;
-  private readonly tabbedLocation: TabbedViewLocation;
+  readonly #tabDelegate: InspectorViewTabDelegate;
+  readonly #tabbedLocation: TabbedViewLocation;
   readonly tabbedPane: TabbedPane;
-  private readonly keyDownBound: (event: KeyboardEvent) => void;
-  private currentPanelLocked?: boolean;
-  private focusRestorer?: WidgetFocusRestorer|null;
+  readonly #keyDownBound: (event: KeyboardEvent) => void;
+  #isVerticalSplit: boolean;
+  #drawerShowMode: ShowMode;
+  #infobars: InfobarSpec[] = [];
+  #statusBarVisible = false;
+  #needsUpdate = true;
+  #updatingDrawerState = false;
+  #currentPanelLocked?: boolean;
+  #focusRestorer?: WidgetFocusRestorer|null;
   #mainPanelAtDrawerFocus: string|null = null;
-  private ownerSplitWidget?: SplitWidget;
-  private reloadRequiredInfobar?: Infobar;
-  #chromeRestartRequiredInfobar?: Infobar;
-  #debuggedTabReloadRequiredInfobar?: Infobar;
-  #selectOverrideFolderInfobar?: Infobar;
   #resizeObserver: ResizeObserver;
   #drawerShowModeBeforeDockSideChange: ShowMode|null = null;
   #drawerMinimizedBeforeDockSideChange: boolean|null = null;
-  #statusBarContainer?: HTMLDivElement;
 
-  constructor(element?: HTMLElement) {
+  constructor(element?: HTMLElement, view: View = DEFAULT_VIEW) {
     super(element);
+    this.#view = view;
     GlassPane.setContainer(this.element);
     this.setMinimumSize(MIN_INSPECTOR_WIDTH_HORIZONTAL_DRAWER, MIN_INSPECTOR_HEIGHT);
 
     // DevTools sidebar is a vertical split of main tab bar panels and a drawer.
-    this.drawerOrientationByDockSetting =
+    this.#drawerOrientationByDockSetting =
         Common.Settings.Settings.instance().createSetting('inspector.drawer-orientation-by-dock-mode', {
           [DockMode.BOTTOM]: DrawerOrientation.UNSET,
           [DockMode.SIDE]: DrawerOrientation.UNSET,
           [DockMode.UNDOCKED]: DrawerOrientation.UNSET,
         });
+    this.#drawerSplitViewStateSetting = Common.Settings.Settings.instance().createSetting<DrawerSplitViewStateSetting>(
+        'inspector.drawer-split-view-state', {});
     const initialOrientation = this.#getOrientationForDockMode();
-    const isVertical = initialOrientation === DrawerOrientation.VERTICAL;
-    this.drawerSplitWidget = new SplitWidget(isVertical, true, 'inspector.drawer-split-view-state', 200, 200);
-    this.drawerSplitWidget.hideSidebar();
-    this.drawerSplitWidget.enableShowModeSaving();
-    this.drawerSplitWidget.show(this.element);
+    this.#isVerticalSplit = initialOrientation === DrawerOrientation.VERTICAL;
+    this.#drawerShowMode = this.#readSavedDrawerShowMode(this.#isVerticalSplit) ?? ShowMode.ONLY_MAIN;
 
-    this.tabDelegate = new InspectorViewTabDelegate();
+    this.#tabDelegate = new InspectorViewTabDelegate();
 
     // Create drawer tabbed pane.
     this.#drawerView = new InspectorDrawerView({
-      splitWidget: this.drawerSplitWidget,
       revealDrawer: this.showDrawer.bind(this, {
         focus: false,
         hasTargetDrawer: true,
       }),
-      isVisible: () => this.drawerSplitWidget.sidebarIsShowing() && !this.drawerSplitWidget.isSidebarMinimized(),
+      isVisible: () => Boolean(this.#drawerView?.isVisibleForEvents()),
       drawerLabel: i18nString(UIStrings.drawer),
       onToggleMinimized: this.toggleDrawerMinimized.bind(this),
       onHide: this.closeDrawer.bind(this),
       onToggleOrientation: this.toggleDrawerOrientation.bind(this),
       onExpandFromMinimized: this.#expandDrawerFromInteraction.bind(this),
       onMinimizeFromTabInteraction: this.minimizeDrawer.bind(this),
-      onTabSelected: this.tabSelected.bind(this),
+      onTabSelected: this.#tabSelected.bind(this),
       isConsoleOpenInMainAndDrawer: tabId => tabId === 'console-view' && this.tabbedPane.selectedTabId === 'console',
-      tabDelegate: this.tabDelegate,
+      tabDelegate: this.#tabDelegate,
       enableOrientationToggle: Boolean(Root.Runtime.hostConfig.devToolsFlexibleLayout?.verticalDrawerEnabled),
-      isVertical,
+      isVertical: this.#isVerticalSplit,
       verticalExpandedMinimumWidth: MIN_VERTICAL_DRAWER_WIDTH,
       minimumSizes: {
         inspectorWidthWhenVertical: MIN_INSPECTOR_WIDTH_VERTICAL_DRAWER,
@@ -220,55 +295,12 @@ export class InspectorView extends VBox implements ViewLocationResolver {
       },
       setInspectorMinimumSize: this.setMinimumSize.bind(this),
     });
-    this.drawerTabbedLocation = this.#drawerView.tabbedLocation;
-    this.drawerTabbedPane = this.#drawerView.tabbedPane;
 
     // Create main area tabbed pane.
-    this.tabbedLocation = ViewManager.instance().createTabbedLocation(
-        Host.InspectorFrontendHost.InspectorFrontendHostInstance.bringToFront.bind(
-            Host.InspectorFrontendHost.InspectorFrontendHostInstance),
-        'panel', true, true, {
-          defaultTab: Root.Runtime.Runtime.queryParam('panel'),
-          plusButton: {jslogContext: 'plus-button-panel'},
-        });
+    this.#tabbedLocation = this.#createMainTabbedLocation();
+    this.tabbedPane = this.#tabbedLocation.tabbedPane();
 
-    this.tabbedPane = this.tabbedLocation.tabbedPane();
-    this.tabbedPane.setMinimumSize(MIN_MAIN_PANEL_WIDTH, 0);
-    this.tabbedPane.element.classList.add('main-tabbed-pane');
-    // The 'Inspect element' and 'Device mode' buttons in the tabs toolbar takes longer to load than
-    // the tabs themselves, so a space equal to the buttons' total width is preemptively allocated
-    // to prevent to prevent a shift in the tab layout. Note that when DevTools cannot be docked,
-    // the Device mode button is not added and so the allocated space is smaller.
-    const allocatedSpace = Root.Runtime.conditions.canDock() ? '69px' : '41px';
-    this.tabbedPane.leftToolbar().style.minWidth = allocatedSpace;
-    this.tabbedPane.addEventListener(
-        TabbedPaneEvents.TabSelected,
-        (event: Common.EventTarget.EventTargetEvent<EventData>) => this.tabSelected(event.data.tabId), this);
-    const selectedTab = this.tabbedPane.selectedTabId;
-    if (selectedTab) {
-      UIUserMetrics.instance().panelShown(selectedTab, true);
-    }
-    this.tabbedPane.setAccessibleName(i18nString(UIStrings.panels));
-    this.tabbedPane.setTabDelegate(this.tabDelegate);
-
-    const mainHeaderElement = this.tabbedPane.headerElement();
-    ARIAUtils.markAsNavigation(mainHeaderElement);
-    ARIAUtils.setLabel(mainHeaderElement, i18nString(UIStrings.mainToolbar));
-    mainHeaderElement.setAttribute('jslog', `${VisualLogging.toolbar('main').track({
-                                     drag: true,
-                                     keydown: 'ArrowUp|ArrowLeft|ArrowDown|ArrowRight|Enter|Space',
-                                   })}`);
-
-    // Store the initial selected panel for use in launch histograms
-    UIUserMetrics.instance().setLaunchPanel(this.tabbedPane.selectedTabId);
-
-    if (Host.InspectorFrontendHost.isUnderTest()) {
-      this.tabbedPane.setAutoSelectFirstItemOnShow(false);
-    }
-    this.drawerSplitWidget.setMainWidget(this.tabbedPane);
-    this.drawerSplitWidget.setDefaultFocusedChild(this.tabbedPane);
-
-    this.keyDownBound = this.keyDown.bind(this);
+    this.#keyDownBound = this.#keyDown.bind(this);
     Host.InspectorFrontendHost.InspectorFrontendHostInstance.events.addEventListener(
         Host.InspectorFrontendHostAPI.Events.ShowPanel, showPanel.bind(this));
 
@@ -277,28 +309,114 @@ export class InspectorView extends VBox implements ViewLocationResolver {
     }
 
     if (shouldShowLocaleInfobar()) {
-      const infobar = createLocaleInfobar();
-      infobar.setParentView(this);
-      this.attachInfobar(infobar);
+      this.#infobars.push(createLocaleInfobarSpec(() => this.#removeInfobar('locale-mismatch')));
     }
     this.#resizeObserver = new ResizeObserver(this.#observedResize.bind(this));
-    DockController.instance().addEventListener(
-        DockControllerEvents.BEFORE_DOCK_SIDE_CHANGED, this.#rememberDrawerStateBeforeDockSideChange, this);
-    DockController.instance().addEventListener(
-        DockControllerEvents.DOCK_SIDE_CHANGED, this.#applyDrawerOrientationForDockSide, this);
-    DockController.instance().addEventListener(
-        DockControllerEvents.AFTER_DOCK_SIDE_CHANGED, this.#restoreDrawerStateAfterDockSideChange, this);
+    DockController.instance().addEventListener(DockControllerEvents.BEFORE_DOCK_SIDE_CHANGED,
+                                               this.#rememberDrawerStateBeforeDockSideChange, this);
+    DockController.instance().addEventListener(DockControllerEvents.DOCK_SIDE_CHANGED,
+                                               this.#applyDrawerOrientationForDockSide, this);
+    DockController.instance().addEventListener(DockControllerEvents.AFTER_DOCK_SIDE_CHANGED,
+                                               this.#restoreDrawerStateAfterDockSideChange, this);
 
-    this.#drawerView.restoreMinimizedStateFromSettings();
+    this.#runWithDrawerStateUpdate(() => {
+      // Restore minimized state before syncing non-ONLY_MAIN showMode so applyState(..., false)
+      // does not clear the persisted 'inspector.drawer-minimized' local setting at startup.
+      this.#drawerView.restoreMinimizedStateFromSettings();
+      if (this.#drawerView.isMinimized()) {
+        this.#drawerShowMode = this.#drawerView.showMode();
+        this.#saveDrawerShowMode(this.#drawerShowMode);
+      } else if (this.#drawerShowMode !== ShowMode.ONLY_MAIN) {
+        this.#drawerView.applyState(this.#drawerShowMode, false);
+      }
+    });
+    this.performUpdate();
+  }
+
+  #runWithDrawerStateUpdate(fn: () => void): void {
+    const wasUpdating = this.#updatingDrawerState;
+    this.#updatingDrawerState = true;
+    try {
+      fn();
+    } finally {
+      this.#updatingDrawerState = wasUpdating;
+    }
+  }
+
+  override requestUpdate(): void {
+    this.#needsUpdate = true;
+    super.requestUpdate();
+  }
+
+  override performUpdate(): void {
+    this.#needsUpdate = false;
+    const input: ViewInput = {
+      infobars: this.#infobars,
+      isVerticalSplit: this.#isVerticalSplit,
+      isDrawerOpen: this.#drawerShowMode !== ShowMode.ONLY_MAIN,
+      statusBarVisible: this.#statusBarVisible,
+      onDrawerOpenChanged: this.#onDrawerOpenChanged,
+    };
+    const output: ViewOutput = {};
+    this.#view(input, output, this.contentElement);
+    this.#runWithDrawerStateUpdate(() => {
+      output.attachSplitPanels?.(this.tabbedPane, splitWidget => this.#drawerView.attachSplitWidget(splitWidget));
+    });
+  }
+
+  #createMainTabbedLocation(): TabbedViewLocation {
+    const tabbedLocation = ViewManager.instance().createTabbedLocation(
+        Host.InspectorFrontendHost.InspectorFrontendHostInstance.bringToFront.bind(
+            Host.InspectorFrontendHost.InspectorFrontendHostInstance),
+        'panel', true, true, {
+          defaultTab: Root.Runtime.Runtime.queryParam('panel'),
+          plusButton: {jslogContext: 'plus-button-panel'},
+        });
+
+    const tabbedPane = tabbedLocation.tabbedPane();
+    tabbedPane.setMinimumSize(MIN_MAIN_PANEL_WIDTH, 0);
+    tabbedPane.element.classList.add('main-tabbed-pane');
+    // The 'Inspect element' and 'Device mode' buttons in the tabs toolbar takes longer to load than
+    // the tabs themselves, so a space equal to the buttons' total width is preemptively allocated
+    // to prevent to prevent a shift in the tab layout. Note that when DevTools cannot be docked,
+    // the Device mode button is not added and so the allocated space is smaller.
+    const allocatedSpace = Root.Runtime.conditions.canDock() ? '69px' : '41px';
+    tabbedPane.leftToolbar().style.minWidth = allocatedSpace;
+    tabbedPane.addEventListener(
+        TabbedPaneEvents.TabSelected,
+        (event: Common.EventTarget.EventTargetEvent<EventData>) => this.#tabSelected(event.data.tabId), this);
+    const selectedTab = tabbedPane.selectedTabId;
+    if (selectedTab) {
+      UIUserMetrics.instance().panelShown(selectedTab, true);
+    }
+    tabbedPane.setAccessibleName(i18nString(UIStrings.panels));
+    tabbedPane.setTabDelegate(this.#tabDelegate);
+
+    const mainHeaderElement = tabbedPane.headerElement();
+    ARIAUtils.markAsNavigation(mainHeaderElement);
+    ARIAUtils.setLabel(mainHeaderElement, i18nString(UIStrings.mainToolbar));
+    mainHeaderElement.setAttribute('jslog', `${VisualLogging.toolbar('main').track({
+                                     drag: true,
+                                     keydown: 'ArrowUp|ArrowLeft|ArrowDown|ArrowRight|Enter|Space',
+                                   })}`);
+
+    // Store the initial selected panel for use in launch histograms
+    UIUserMetrics.instance().setLaunchPanel(tabbedPane.selectedTabId);
+
+    if (Host.InspectorFrontendHost.isUnderTest()) {
+      tabbedPane.setAutoSelectFirstItemOnShow(false);
+    }
+    return tabbedLocation;
   }
 
   static instance(opts: {
     forceNew?: boolean|null,
     element?: HTMLElement,
+    view?: View,
   }|undefined = {forceNew: null}): InspectorView {
-    const {forceNew, element} = opts;
+    const {forceNew, element, view} = opts;
     if (!inspectorViewInstance || forceNew) {
-      inspectorViewInstance = new InspectorView(element);
+      inspectorViewInstance = new InspectorView(element, view);
     }
 
     return inspectorViewInstance;
@@ -335,7 +453,7 @@ export class InspectorView extends VBox implements ViewLocationResolver {
 
   #getOrientationForDockMode(): Omit<DrawerOrientation, DrawerOrientation.UNSET> {
     const dockMode = this.#getDockMode();
-    const orientationSetting = this.drawerOrientationByDockSetting.get();
+    const orientationSetting = this.#drawerOrientationByDockSetting.get();
 
     let orientation = orientationSetting[dockMode];
     if (orientation === DrawerOrientation.UNSET) {
@@ -345,18 +463,62 @@ export class InspectorView extends VBox implements ViewLocationResolver {
     return orientation;
   }
 
+  #drawerOrientationKey(isVertical = this.#isVerticalSplit): 'vertical'|'horizontal' {
+    return isVertical ? 'vertical' : 'horizontal';
+  }
+
+  #readSavedDrawerShowMode(isVertical: boolean): ShowMode|undefined {
+    return this.#drawerSplitViewStateSetting.get()[this.#drawerOrientationKey(isVertical)]?.showMode;
+  }
+
+  #saveDrawerShowMode(showMode: ShowMode): void {
+    const key = this.#drawerOrientationKey();
+    const state = this.#drawerSplitViewStateSetting.get();
+    this.#drawerSplitViewStateSetting.set({
+      ...state,
+      [key]: {
+        ...state[key],
+        showMode,
+      },
+    });
+  }
+
+  #setDrawerShowMode(showMode: ShowMode): void {
+    if (this.#drawerShowMode === showMode) {
+      return;
+    }
+    this.#drawerShowMode = showMode;
+    this.#saveDrawerShowMode(showMode);
+    this.requestUpdate();
+  }
+
+  readonly #onDrawerOpenChanged = (isOpen: boolean): void => {
+    if (this.#updatingDrawerState) {
+      return;
+    }
+    this.#applyDrawerState(isOpen ? ShowMode.BOTH : ShowMode.ONLY_MAIN, this.isDrawerMinimized());
+  };
+
   #applyDrawerOrientation(orientation: Omit<DrawerOrientation, DrawerOrientation.UNSET>): void {
     const shouldBeVertical = orientation === DrawerOrientation.VERTICAL;
-    const isVertical = this.#drawerView.isVertical();
-    if (shouldBeVertical === isVertical) {
+    if (shouldBeVertical === this.#isVerticalSplit && shouldBeVertical === this.#drawerView.isVertical()) {
       return;
     }
 
-    this.#drawerView.setVertical(shouldBeVertical);
+    this.#isVerticalSplit = shouldBeVertical;
+    this.#runWithDrawerStateUpdate(() => {
+      this.#drawerView.setVertical(shouldBeVertical);
+    });
+    this.#drawerShowMode = this.#drawerView.showMode();
+    this.#saveDrawerShowMode(this.#drawerShowMode);
+    this.requestUpdate();
   }
 
   #applyDrawerState(showMode: ShowMode, minimized: boolean): void {
-    this.#drawerView.applyState(showMode, minimized);
+    this.#runWithDrawerStateUpdate(() => {
+      this.#drawerView.applyState(showMode, minimized);
+    });
+    this.#setDrawerShowMode(this.#drawerView.showMode());
   }
 
   #observedResize(): void {
@@ -376,20 +538,23 @@ export class InspectorView extends VBox implements ViewLocationResolver {
 
   override wasShown(): void {
     super.wasShown();
+    if (this.#needsUpdate) {
+      this.requestUpdate();
+    }
     this.#resizeObserver.observe(this.element);
     this.#observedResize();
-    this.element.ownerDocument.addEventListener('keydown', this.keyDownBound, false);
+    this.element.ownerDocument.addEventListener('keydown', this.#keyDownBound, false);
     this.#applyDrawerOrientationForDockSide();
   }
 
   override willHide(): void {
     super.willHide();
     this.#resizeObserver.unobserve(this.element);
-    this.element.ownerDocument.removeEventListener('keydown', this.keyDownBound, false);
+    this.element.ownerDocument.removeEventListener('keydown', this.#keyDownBound, false);
   }
 
   #rememberDrawerStateBeforeDockSideChange(): void {
-    this.#drawerShowModeBeforeDockSideChange = this.drawerSplitWidget.showMode();
+    this.#drawerShowModeBeforeDockSideChange = this.#drawerView.showMode();
     this.#drawerMinimizedBeforeDockSideChange = this.isDrawerMinimized();
   }
 
@@ -408,10 +573,10 @@ export class InspectorView extends VBox implements ViewLocationResolver {
 
   resolveLocation(locationName: string): ViewLocation|null {
     if (locationName === 'drawer-view') {
-      return this.drawerTabbedLocation;
+      return this.#drawerView.tabbedLocation;
     }
     if (locationName === 'panel') {
-      return this.tabbedLocation;
+      return this.#tabbedLocation;
     }
     return null;
   }
@@ -423,8 +588,8 @@ export class InspectorView extends VBox implements ViewLocationResolver {
     ]);
   }
 
-  addPanel(view: View): void {
-    this.tabbedLocation.appendView(view);
+  addPanel(view: TabbedView): void {
+    this.#tabbedLocation.appendView(view);
   }
 
   hasPanel(panelName: string): boolean {
@@ -440,14 +605,14 @@ export class InspectorView extends VBox implements ViewLocationResolver {
   }
 
   onSuspendStateChanged(allTargetsSuspended: boolean): void {
-    this.currentPanelLocked = allTargetsSuspended;
-    this.tabbedPane.setCurrentTabLocked(this.currentPanelLocked);
-    this.tabbedPane.leftToolbar().setEnabled(!this.currentPanelLocked);
-    this.tabbedPane.rightToolbar().setEnabled(!this.currentPanelLocked);
+    this.#currentPanelLocked = allTargetsSuspended;
+    this.tabbedPane.setCurrentTabLocked(this.#currentPanelLocked);
+    this.tabbedPane.leftToolbar().setEnabled(!this.#currentPanelLocked);
+    this.tabbedPane.rightToolbar().setEnabled(!this.#currentPanelLocked);
   }
 
   canSelectPanel(panelName: string): boolean {
-    return !this.currentPanelLocked || this.tabbedPane.selectedTabId === panelName;
+    return !this.#currentPanelLocked || this.tabbedPane.selectedTabId === panelName;
   }
 
   async showPanel(panelName: string): Promise<void> {
@@ -456,7 +621,7 @@ export class InspectorView extends VBox implements ViewLocationResolver {
 
   setPanelWarnings(tabId: string, warnings: string[]): void {
     // Find the tabbed location where the panel lives
-    const tabbedPane = this.getTabbedPaneForTabId(tabId);
+    const tabbedPane = this.#getTabbedPaneForTabId(tabId);
     if (tabbedPane) {
       let icon: Icon|null = null;
       if (warnings.length !== 0) {
@@ -469,15 +634,15 @@ export class InspectorView extends VBox implements ViewLocationResolver {
     }
   }
 
-  private getTabbedPaneForTabId(tabId: string): TabbedPane|null {
+  #getTabbedPaneForTabId(tabId: string): TabbedPane|null {
     // Tab exists in the main panel
     if (this.tabbedPane.hasTab(tabId)) {
       return this.tabbedPane;
     }
 
     // Tab exists in the drawer
-    if (this.drawerTabbedPane.hasTab(tabId)) {
-      return this.drawerTabbedPane;
+    if (this.#drawerView.tabbedPane.hasTab(tabId)) {
+      return this.#drawerView.tabbedPane;
     }
 
     // Tab is not open
@@ -492,7 +657,7 @@ export class InspectorView extends VBox implements ViewLocationResolver {
     // Both checks are needed: during an animated hide, drawerVisible()
     // (tabbedPane.isShowing()) remains true until the animation completes and
     // the widget is detached, but sidebarIsShowing() turns false synchronously.
-    if (this.#drawerView.drawerVisible() && this.drawerSplitWidget.sidebarIsShowing()) {
+    if (this.#drawerView.drawerVisible() && this.#drawerView.sidebarIsShowing()) {
       // Only expand a minimized drawer when the user explicitly requested
       // focus (e.g. keyboard shortcut or direct action). Programmatic calls
       // (like tab switches) should not auto-expand.
@@ -503,12 +668,15 @@ export class InspectorView extends VBox implements ViewLocationResolver {
       return;
     }
     this.#applyDrawerOrientationForDockSide();
-    this.#drawerView.show(hasTargetDrawer);
+    this.#runWithDrawerStateUpdate(() => {
+      this.#drawerView.show(hasTargetDrawer);
+    });
+    this.#setDrawerShowMode(this.#drawerView.showMode());
     if (focus) {
-      this.focusRestorer = new WidgetFocusRestorer(this.drawerTabbedPane);
+      this.#focusRestorer = new WidgetFocusRestorer(this.#drawerView.tabbedPane);
       this.#mainPanelAtDrawerFocus = this.tabbedPane.selectedTabId;
     } else {
-      this.focusRestorer = null;
+      this.#focusRestorer = null;
       this.#mainPanelAtDrawerFocus = null;
     }
     ARIAUtils.LiveAnnouncer.alert(i18nString(UIStrings.drawerShown));
@@ -522,7 +690,7 @@ export class InspectorView extends VBox implements ViewLocationResolver {
     if (!this.#drawerView.drawerVisible()) {
       return;
     }
-    this.focusRestorer = null;
+    this.#focusRestorer = null;
     this.#mainPanelAtDrawerFocus = null;
     this.setDrawerMinimized(true);
     ARIAUtils.LiveAnnouncer.alert(i18nString(UIStrings.drawerMinimized));
@@ -534,23 +702,26 @@ export class InspectorView extends VBox implements ViewLocationResolver {
     }
     // Preserve main panel scroll positions across the drawer layout change.
     const scrollState = this.#captureMainPanelScrollState();
-    if (this.focusRestorer && this.#mainPanelAtDrawerFocus === this.tabbedPane.selectedTabId) {
-      this.focusRestorer.restore();
+    if (this.#focusRestorer && this.#mainPanelAtDrawerFocus === this.tabbedPane.selectedTabId) {
+      this.#focusRestorer.restore();
     }
-    this.focusRestorer = null;
+    this.#focusRestorer = null;
     this.#mainPanelAtDrawerFocus = null;
-    this.#drawerView.hide();
+    this.#runWithDrawerStateUpdate(() => {
+      this.#drawerView.hide();
+    });
+    this.#setDrawerShowMode(this.#drawerView.showMode());
     this.#restoreMainPanelScrollState(scrollState);
     ARIAUtils.LiveAnnouncer.alert(i18nString(UIStrings.drawerHidden));
   }
 
   toggleDrawerOrientation({force}: {force?: Omit<DrawerOrientation, DrawerOrientation.UNSET>} = {}): void {
-    if (!this.drawerTabbedPane.isShowing()) {
+    if (!this.#drawerView.drawerVisible()) {
       return;
     }
 
     const dockMode = this.#getDockMode();
-    const currentSettings = this.drawerOrientationByDockSetting.get();
+    const currentSettings = this.#drawerOrientationByDockSetting.get();
 
     let newOrientation: Omit<DrawerOrientation, DrawerOrientation.UNSET>;
     if (force) {
@@ -562,13 +733,13 @@ export class InspectorView extends VBox implements ViewLocationResolver {
     }
 
     currentSettings[dockMode] = newOrientation as DrawerOrientation;
-    this.drawerOrientationByDockSetting.set(currentSettings);
+    this.#drawerOrientationByDockSetting.set(currentSettings);
 
     this.#applyDrawerOrientation(newOrientation);
   }
 
   isUserExplicitlyUpdatedDrawerOrientation(): boolean {
-    const orientationSetting = this.drawerOrientationByDockSetting.get();
+    const orientationSetting = this.#drawerOrientationByDockSetting.get();
     const dockMode = this.#getDockMode();
     return orientationSetting[dockMode] !== DrawerOrientation.UNSET;
   }
@@ -576,7 +747,9 @@ export class InspectorView extends VBox implements ViewLocationResolver {
   setDrawerMinimized(minimized: boolean): void {
     // Preserve main panel scroll positions across the drawer layout change.
     const scrollState = this.#captureMainPanelScrollState();
-    this.#drawerView.setMinimized(minimized);
+    this.#runWithDrawerStateUpdate(() => {
+      this.#drawerView.setMinimized(minimized);
+    });
     this.#restoreMainPanelScrollState(scrollState);
   }
 
@@ -655,7 +828,7 @@ export class InspectorView extends VBox implements ViewLocationResolver {
       return;
     }
     const minimized = this.isDrawerMinimized();
-    if (minimized && this.drawerTabbedPane.selectedTabId === 'console-view' &&
+    if (minimized && this.#drawerView.tabbedPane.selectedTabId === 'console-view' &&
         this.tabbedPane.selectedTabId === 'console') {
       return;
     }
@@ -676,7 +849,7 @@ export class InspectorView extends VBox implements ViewLocationResolver {
     ARIAUtils.LiveAnnouncer.alert(i18nString(UIStrings.drawerExpanded));
   }
 
-  private keyDown(event: KeyboardEvent): void {
+  #keyDown(event: KeyboardEvent): void {
     if (!KeyboardShortcut.eventHasCtrlEquivalentKey(event) || event.altKey || event.shiftKey) {
       return;
     }
@@ -695,7 +868,7 @@ export class InspectorView extends VBox implements ViewLocationResolver {
       if (panelIndex !== -1) {
         const panelName = this.tabbedPane.tabIds()[panelIndex];
         if (panelName) {
-          if (!Dialog.hasInstance() && !this.currentPanelLocked) {
+          if (!Dialog.hasInstance() && !this.#currentPanelLocked) {
             void this.showPanel(panelName);
             void VisualLogging.logKeyDown(null, event, `panel-by-index-${panelName}`);
           }
@@ -717,18 +890,11 @@ export class InspectorView extends VBox implements ViewLocationResolver {
     this.tabbedPane.headerResized();
   }
 
-  private tabSelected(tabId: string): void {
+  #tabSelected(tabId: string): void {
     UIUserMetrics.instance().panelShown(tabId, false);
   }
 
-  setOwnerSplit(splitWidget: SplitWidget): void {
-    this.ownerSplitWidget = splitWidget;
-  }
-
   ownerSplit(): SplitWidget|null {
-    if (this.ownerSplitWidget) {
-      return this.ownerSplitWidget;
-    }
     const parent = this.parentWidget();
     return parent instanceof SplitWidget ? parent : null;
   }
@@ -741,28 +907,49 @@ export class InspectorView extends VBox implements ViewLocationResolver {
     this.ownerSplit()?.setSidebarMinimized(false);
   }
 
+  #hasInfobar(key: string): boolean {
+    return this.#infobars.some(bar => bar.key === key);
+  }
+
+  #addInfobar(spec: InfobarSpec): void {
+    this.#infobars = [...this.#infobars, spec];
+    this.requestUpdate();
+  }
+
+  #removeInfobar(key: string): void {
+    if (!this.#hasInfobar(key)) {
+      return;
+    }
+    this.#infobars = this.#infobars.filter(bar => bar.key !== key);
+    if (key === 'debugged-tab-reload-required') {
+      SDK.TargetManager.TargetManager.instance().removeModelListener(SDK.ResourceTreeModel.ResourceTreeModel,
+                                                                     SDK.ResourceTreeModel.Events.PrimaryPageChanged,
+                                                                     this.removeDebuggedTabReloadRequiredWarning, this);
+    }
+    this.requestUpdate();
+  }
+
   displayDebuggedTabReloadRequiredWarning(message: string): void {
-    if (!this.#debuggedTabReloadRequiredInfobar) {
-      const infobar = new Infobar(
-          InfobarType.INFO, message,
-          [
-            {
-              text: i18nString(UIStrings.reloadDebuggedTab),
-              delegate: () => {
-                reloadDebuggedTab();
-                this.removeDebuggedTabReloadRequiredWarning();
-              },
-              dismiss: false,
-              buttonVariant: Buttons.Button.Variant.PRIMARY,
-              jslogContext: 'main.debug-reload',
+    if (!this.#hasInfobar('debugged-tab-reload-required')) {
+      this.#addInfobar({
+        key: 'debugged-tab-reload-required',
+        type: InfobarType.INFO,
+        text: message,
+        actions: [
+          {
+            text: i18nString(UIStrings.reloadDebuggedTab),
+            delegate: () => {
+              reloadDebuggedTab();
+              this.removeDebuggedTabReloadRequiredWarning();
             },
-          ],
-          undefined, 'reload-required');
-      infobar.setParentView(this);
-      this.attachInfobar(infobar);
-      this.#debuggedTabReloadRequiredInfobar = infobar;
-      infobar.setCloseCallback(() => {
-        this.#debuggedTabReloadRequiredInfobar = undefined;
+            dismiss: false,
+            buttonVariant: Buttons.Button.Variant.PRIMARY,
+            jslogContext: 'main.debug-reload',
+          },
+        ],
+        disableSetting: null,
+        jslogContext: 'reload-required',
+        onClose: () => this.#removeInfobar('debugged-tab-reload-required'),
       });
 
       SDK.TargetManager.TargetManager.instance().addModelListener(
@@ -772,113 +959,87 @@ export class InspectorView extends VBox implements ViewLocationResolver {
   }
 
   removeDebuggedTabReloadRequiredWarning(): void {
-    if (this.#debuggedTabReloadRequiredInfobar) {
-      this.#debuggedTabReloadRequiredInfobar.dispose();
-      SDK.TargetManager.TargetManager.instance().removeModelListener(
-          SDK.ResourceTreeModel.ResourceTreeModel, SDK.ResourceTreeModel.Events.PrimaryPageChanged,
-          this.removeDebuggedTabReloadRequiredWarning, this);
-    }
+    this.#removeInfobar('debugged-tab-reload-required');
   }
 
   displayReloadRequiredWarning(message: string): void {
-    if (!this.reloadRequiredInfobar && !this.#chromeRestartRequiredInfobar) {
-      const infobar = new Infobar(
-          InfobarType.INFO, message,
-          [
-            {
-              text: i18nString(UIStrings.reloadDevtools),
-              delegate: () => reloadDevTools(),
-              dismiss: false,
-              buttonVariant: Buttons.Button.Variant.PRIMARY,
-              jslogContext: 'main.debug-reload',
-            },
-          ],
-          undefined, 'reload-required');
-      infobar.setParentView(this);
-      this.attachInfobar(infobar);
-      this.reloadRequiredInfobar = infobar;
-      infobar.setCloseCallback(() => {
-        this.reloadRequiredInfobar = undefined;
+    if (!this.#hasInfobar('reload-required') && !this.#hasInfobar('chrome-restart-required')) {
+      this.#addInfobar({
+        key: 'reload-required',
+        type: InfobarType.INFO,
+        text: message,
+        actions: [
+          {
+            text: i18nString(UIStrings.reloadDevtools),
+            delegate: () => reloadDevTools(),
+            dismiss: false,
+            buttonVariant: Buttons.Button.Variant.PRIMARY,
+            jslogContext: 'main.debug-reload',
+          },
+        ],
+        disableSetting: null,
+        jslogContext: 'reload-required',
+        onClose: () => this.#removeInfobar('reload-required'),
       });
     }
   }
 
   displayChromeRestartRequiredWarning(message: string): void {
-    if (this.reloadRequiredInfobar) {
-      this.reloadRequiredInfobar.dispose();
-    }
-    if (!this.#chromeRestartRequiredInfobar) {
-      const infobar = new Infobar(
-          InfobarType.INFO, message,
-          [
-            {
-              text: i18nString(UIStrings.restartChrome),
-              delegate: () => {
-                if (confirm(i18nString(UIStrings.areYouSureYouWantToRestartChrome))) {
-                  Host.InspectorFrontendHost.InspectorFrontendHostInstance.requestRestart();
-                }
-              },
-              dismiss: false,
-              buttonVariant: Buttons.Button.Variant.PRIMARY,
-              jslogContext: 'main.chrome-restart-chrome',
+    this.#removeInfobar('reload-required');
+    if (!this.#hasInfobar('chrome-restart-required')) {
+      this.#addInfobar({
+        key: 'chrome-restart-required',
+        type: InfobarType.INFO,
+        text: message,
+        actions: [
+          {
+            text: i18nString(UIStrings.restartChrome),
+            delegate: () => {
+              if (confirm(i18nString(UIStrings.areYouSureYouWantToRestartChrome))) {
+                Host.InspectorFrontendHost.InspectorFrontendHostInstance.requestRestart();
+              }
             },
-          ],
-          undefined, 'reload-required');
-      infobar.setParentView(this);
-      this.attachInfobar(infobar);
-      this.#chromeRestartRequiredInfobar = infobar;
-      infobar.setCloseCallback(() => {
-        this.#chromeRestartRequiredInfobar = undefined;
+            dismiss: false,
+            buttonVariant: Buttons.Button.Variant.PRIMARY,
+            jslogContext: 'main.chrome-restart-chrome',
+          },
+        ],
+        disableSetting: null,
+        jslogContext: 'reload-required',
+        onClose: () => this.#removeInfobar('chrome-restart-required'),
       });
     }
   }
 
   displaySelectOverrideFolderInfobar(callback: () => void): void {
-    if (!this.#selectOverrideFolderInfobar) {
-      const infobar = new Infobar(
-          InfobarType.INFO, i18nString(UIStrings.selectOverrideFolder),
-          [
-            {
-              text: i18nString(UIStrings.selectFolder),
-              delegate: () => callback(),
-              dismiss: true,
-              buttonVariant: Buttons.Button.Variant.TONAL,
-              jslogContext: 'select-folder',
-            },
-          ],
-          undefined, 'select-override-folder');
-      infobar.setParentView(this);
-      this.attachInfobar(infobar);
-      this.#selectOverrideFolderInfobar = infobar;
-      infobar.setCloseCallback(() => {
-        this.#selectOverrideFolderInfobar = undefined;
+    if (!this.#hasInfobar('select-override-folder')) {
+      this.#addInfobar({
+        key: 'select-override-folder',
+        type: InfobarType.INFO,
+        text: i18nString(UIStrings.selectOverrideFolder),
+        actions: [
+          {
+            text: i18nString(UIStrings.selectFolder),
+            delegate: () => callback(),
+            dismiss: true,
+            buttonVariant: Buttons.Button.Variant.TONAL,
+            jslogContext: 'select-folder',
+          },
+        ],
+        disableSetting: null,
+        jslogContext: 'select-override-folder',
+        onClose: () => this.#removeInfobar('select-override-folder'),
       });
     }
   }
 
   renderStatusBar(visible = true): void {
-    if (!this.#statusBarContainer) {
-      this.#statusBarContainer = document.createElement('div');
-      this.#statusBarContainer.style.display = 'contents';
-      this.element.appendChild(this.#statusBarContainer);
+    if (this.#statusBarVisible === visible) {
+      return;
     }
-    // eslint-disable-next-line @devtools/no-lit-render-outside-of-view
-    Lit.render(
-        visible ? html`<devtools-widget class="flex-none" ${widget(StatusBarWidget)}></devtools-widget>` : Lit.nothing,
-        this.#statusBarContainer);
-  }
-
-  private createInfoBarDiv(): void {
-    if (!this.infoBarDiv) {
-      this.infoBarDiv = document.createElement('div');
-      this.infoBarDiv.classList.add('flex-none');
-      this.contentElement.insertBefore(this.infoBarDiv, this.contentElement.firstChild);
-    }
-  }
-
-  private attachInfobar(infobar: Infobar): void {
-    this.createInfoBarDiv();
-    this.infoBarDiv?.appendChild(infobar.element);
+    this.#statusBarVisible = visible;
+    this.requestUpdate();
+    void this.updateComplete.then(() => this.doResize());
   }
 }
 
@@ -893,7 +1054,8 @@ function shouldShowLocaleInfobar(): boolean {
 
   // If the language setting is different than 'en-US', the user already
   // used the setting before, so don't show the toolbar.
-  const languageSettingValue = Common.Settings.Settings.instance().moduleSetting<string>('language').get();
+  const languageSettingValue =
+      Common.Settings.Settings.instance().resolve(SettingsUI.MainSettings.languageSettingDescriptor).get();
   if (languageSettingValue !== 'en-US') {
     return false;
   }
@@ -904,43 +1066,50 @@ function shouldShowLocaleInfobar(): boolean {
       i18n.DevToolsLocale.DevToolsLocale.instance().languageIsSupportedByDevTools(navigator.language);
 }
 
-function createLocaleInfobar(): Infobar {
+function createLocaleInfobarSpec(onDismiss: () => void): InfobarSpec {
   const devtoolsLocale = i18n.DevToolsLocale.DevToolsLocale.instance();
   const closestSupportedLocale = devtoolsLocale.lookupClosestDevToolsLocale(navigator.language);
   const locale = new Intl.Locale(closestSupportedLocale);
   const closestSupportedLanguageInCurrentLocale =
       new Intl.DisplayNames([devtoolsLocale.locale], {type: 'language'}).of(locale.language || 'en') || 'English';
 
-  const languageSetting = Common.Settings.Settings.instance().moduleSetting<string>('language');
-  const infobar = new Infobar(
-      InfobarType.INFO, i18nString(UIStrings.devToolsLanguageMissmatch, {PH1: closestSupportedLanguageInCurrentLocale}),
-      [
-        {
-          text: i18nString(UIStrings.setToBrowserLanguage),
-          delegate: () => {
-            languageSetting.set('browserLanguage');
-            getDisableLocaleInfoBarSetting().set(true);
-            reloadDevTools();
-          },
-          dismiss: true,
-          jslogContext: 'set-to-browser-language',
+  const languageSetting =
+      Common.Settings.Settings.instance().resolve(SettingsUI.MainSettings.languageSettingDescriptor);
+  return {
+    key: 'locale-mismatch',
+    type: InfobarType.INFO,
+    text: i18nString(UIStrings.devToolsLanguageMissmatch, {PH1: closestSupportedLanguageInCurrentLocale}),
+    actions: [
+      {
+        text: i18nString(UIStrings.setToBrowserLanguage),
+        delegate: () => {
+          languageSetting.set('browserLanguage');
+          getDisableLocaleInfoBarSetting().set(true);
+          reloadDevTools();
         },
-        {
-          text: i18nString(UIStrings.setToSpecificLanguage, {PH1: closestSupportedLanguageInCurrentLocale}),
-          delegate: () => {
-            languageSetting.set(closestSupportedLocale);
-            getDisableLocaleInfoBarSetting().set(true);
-            reloadDevTools();
-          },
-          dismiss: true,
-          jslogContext: 'set-to-specific-language',
+        dismiss: true,
+        jslogContext: 'set-to-browser-language',
+      },
+      {
+        text: i18nString(UIStrings.setToSpecificLanguage, {PH1: closestSupportedLanguageInCurrentLocale}),
+        delegate: () => {
+          languageSetting.set(closestSupportedLocale);
+          getDisableLocaleInfoBarSetting().set(true);
+          reloadDevTools();
         },
-      ],
-      getDisableLocaleInfoBarSetting(), 'language-mismatch');
-  // Closing the infobar with the close button or Esc also answers it, so that
-  // we notify users only once.
-  infobar.setCloseCallback(() => getDisableLocaleInfoBarSetting().set(true));
-  return infobar;
+        dismiss: true,
+        jslogContext: 'set-to-specific-language',
+      },
+    ],
+    disableSetting: getDisableLocaleInfoBarSetting(),
+    jslogContext: 'language-mismatch',
+    // Closing the infobar with the close button or Esc also answers it, so that
+    // we notify users only once.
+    onClose: () => {
+      getDisableLocaleInfoBarSetting().set(true);
+      onDismiss();
+    },
+  };
 }
 
 function reloadDevTools(): void {

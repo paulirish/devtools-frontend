@@ -8,7 +8,7 @@ import sinon from 'sinon';
 
 import type * as Common from '../../core/common/common.js';
 import * as SDK from '../../core/sdk/sdk.js';
-import {renderElementIntoDOM} from '../../testing/DOMHelpers.js';
+import {doubleRaf, renderElementIntoDOM} from '../../testing/DOMHelpers.js';
 import {createTarget, describeWithEnvironment} from '../../testing/EnvironmentHelpers.js';
 import {expectCall} from '../../testing/ExpectStubCall.js';
 import {createViewFunctionStub} from '../../testing/ViewFunctionHelpers.js';
@@ -42,6 +42,7 @@ describeWithEnvironment('PerformanceMonitor', () => {
   });
 
   it('starts polling when shown and stops when hidden', async () => {
+    const clock = sinon.useFakeTimers({toFake: ['setInterval', 'clearInterval']});
     const getMetrics = sinon.stub(target.performanceAgent(), 'invoke_getMetrics');
     const view = createViewFunctionStub(PerformanceMonitor.PerformanceMonitor.PerformanceMonitorImpl);
     performanceMonitor = new PerformanceMonitor.PerformanceMonitor.PerformanceMonitorImpl(10, view);
@@ -54,21 +55,26 @@ describeWithEnvironment('PerformanceMonitor', () => {
     renderElementIntoDOM(performanceMonitor);
 
     // Starts polling when shown.
-    await expectCall(getMetrics, {fakeFn: () => Promise.resolve({metrics: [], getError: () => undefined})});
+    const polled = expectCall(getMetrics, {fakeFn: () => Promise.resolve({metrics: [], getError: () => undefined})});
+    await clock.tickAsync(10);
+    await polled;
     sinon.assert.calledOnce(modelEnableSpy);
 
     performanceMonitor.detach();
 
     // Stops polling when hidden.
     getMetrics.resetHistory();
-    await new Promise(resolve => setTimeout(resolve, 20));
+    await clock.tickAsync(20);
     sinon.assert.notCalled(getMetrics);
     sinon.assert.calledOnce(modelDisableSpy);
 
     renderElementIntoDOM(performanceMonitor);
 
     // Resumes polling when shown again.
-    await expectCall(getMetrics, {fakeFn: () => Promise.resolve({metrics: [], getError: () => undefined})});
+    const polledAgain =
+        expectCall(getMetrics, {fakeFn: () => Promise.resolve({metrics: [], getError: () => undefined})});
+    await clock.tickAsync(10);
+    await polledAgain;
     sinon.assert.calledTwice(modelEnableSpy);
   });
 
@@ -133,6 +139,19 @@ describeWithEnvironment('PerformanceMonitor', () => {
 
     performanceMonitor.detach();
     assert.strictEqual(countUpdatesOnThemeChange(), 0);
+  });
+
+  it('populates chart and indicator colors on initial show', async () => {
+    performanceMonitor = new PerformanceMonitor.PerformanceMonitor.PerformanceMonitorImpl();
+    renderElementIntoDOM(performanceMonitor);
+    await doubleRaf();
+
+    const indicatorValues = performanceMonitor.contentElement.querySelectorAll<HTMLElement>('.perfmon-indicator-value');
+    assert.isNotEmpty(indicatorValues);
+    for (const indicatorValue of indicatorValues) {
+      assert.isNotEmpty(indicatorValue.style.color,
+                        'Expected metric indicator to have a non-empty color on initial show');
+    }
   });
 });
 

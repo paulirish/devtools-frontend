@@ -1,8 +1,6 @@
 // Copyright 2021 The Chromium Authors
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
-/* eslint-disable @devtools/no-imperative-dom-api */
-/* eslint-disable @devtools/no-lit-render-outside-of-view */
 
 /*
  * Copyright (C) 2013 Google Inc. All rights reserved.
@@ -51,13 +49,20 @@ import * as Workspace from '../../models/workspace/workspace.js';
 import * as TraceBounds from '../../services/trace_bounds/trace_bounds.js';
 import * as Tracing from '../../services/tracing/tracing.js';
 import * as CodeHighlighter from '../../ui/components/code_highlighter/code_highlighter.js';
-import * as uiI18n from '../../ui/i18n/i18n.js';
 import * as PerfUI from '../../ui/legacy/components/perf_ui/perf_ui.js';
 import imagePreviewStyles from '../../ui/legacy/components/utils/imagePreview.css.js';
 import * as LegacyComponents from '../../ui/legacy/components/utils/utils.js';
 import * as UI from '../../ui/legacy/legacy.js';
 import * as ThemeSupport from '../../ui/legacy/theme_support/theme_support.js';
-import {html, render} from '../../ui/lit/lit.js';
+import {
+  Directives,
+  html,
+  i18nTemplate,
+  type LitTemplate,
+  nothing,
+  render,
+  type TemplateResult,
+} from '../../ui/lit/lit.js';
 import * as SettingUIRegistration from '../../ui/settings/settings.js';
 import * as VisualLogging from '../../ui/visual_logging/visual_logging.js';
 import * as PanelsCommon from '../common/common.js';
@@ -72,11 +77,6 @@ import {selectionFromEvent} from './TimelineSelection.js';
 import * as Utils from './utils/utils.js';
 
 const UIStrings = {
-  /**
-   * @description Format string that only contains a single placeholder value.
-   * @example {100ms (at 200ms)} PH1
-   */
-  emptyPlaceholder: '{PH1}',  // eslint-disable-line @devtools/l10n-uistrings-text-style
   /**
    * @description Label for the timestamp field in the details view of the Performance panel.
    */
@@ -501,6 +501,9 @@ const UIStrings = {
 const str_ = i18n.i18n.registerUIStrings('panels/timeline/TimelineUIUtils.ts', UIStrings);
 const i18nString = i18n.i18n.getLocalizedString.bind(undefined, str_);
 
+const {classMap, styleMap, until} = Directives;
+const {widget} = UI.Widget;
+
 /** Look for scheme:// plus text and exclude any punctuation at the end. **/
 export const URL_REGEX: RegExp = /(?:[a-zA-Z][a-zA-Z0-9+.-]{2,}:\/\/)[^\s"]{2,}[^\s"'\)\}\],:;.!?]/u;
 const ALWAYS_LINKIFIED_SCHEMES = new Set(['http', 'https']);
@@ -687,8 +690,8 @@ export class TimelineUIUtils {
 
   static async buildDetailsNodeForTraceEvent(event: Trace.Types.Events.Event, target: SDK.Target.Target|null,
                                              linkifier: LegacyComponents.Linkifier.Linkifier, isFreshOrEnhanced = false,
-                                             parsedTrace: Trace.TraceModel.ParsedTrace): Promise<Node|null> {
-    let details: HTMLElement|HTMLSpanElement|(Element | null)|Text|null = null;
+                                             parsedTrace: Trace.TraceModel.ParsedTrace): Promise<LitTemplate|null> {
+    let details: LitTemplate|null = null;
     let detailsText;
     // TODO(40287735): update this code with type-safe data checks.
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -696,6 +699,9 @@ export class TimelineUIUtils {
     // TODO(40287735): update this code with type-safe data checks.
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const unsafeEventData = unsafeEventArgs?.data as Record<string, any>;
+    // The Linkifier is a legacy rendering engine that produces DOM elements;
+    // they are embedded into the returned templates as-is.
+    const linkifiedTemplate = (element: Element|null): LitTemplate|null => element ? html`${element}` : null;
 
     switch (event.name) {
       case Trace.Types.Events.Name.PAINT_IMAGE:
@@ -714,22 +720,18 @@ export class TimelineUIUtils {
             tabStop: true,
             showColumnNumber: false,
           };
-          details = LegacyComponents.Linkifier.Linkifier.linkifyURL(url, options);
+          details = linkifiedTemplate(LegacyComponents.Linkifier.Linkifier.linkifyURL(url, options));
         }
         break;
       }
 
       case Trace.Types.Events.Name.FUNCTION_CALL: {
-        details = document.createElement('span');
-
         // FunctionCall events have an args.data that could be a CallFrame, if all the details are present, so we check for that.
         const callFrame = Trace.Helpers.Trace.getZeroIndexedStackTraceInEventPayload(event)?.at(0);
-        if (Trace.Types.Events.isFunctionCall(event) && callFrame) {
-          UI.UIUtils.createTextChild(
-              details,
-              TimelineUIUtils.frameDisplayName(
-                  {...callFrame, scriptId: String(callFrame.scriptId) as Protocol.Runtime.ScriptId}));
-        }
+        const functionName = Trace.Types.Events.isFunctionCall(event) && callFrame ?
+            TimelineUIUtils.frameDisplayName(
+                {...callFrame, scriptId: String(callFrame.scriptId) as Protocol.Runtime.ScriptId}) :
+            nothing;
         const location = this.linkifyLocation({
           scriptId: unsafeEventData['scriptId'],
           url: unsafeEventData['url'],
@@ -740,16 +742,13 @@ export class TimelineUIUtils {
           linkifier,
           omitOrigin: true,
         });
-        if (location) {
-          UI.UIUtils.createTextChild(details, ' @ ');
-          details.appendChild(location);
-        }
+        details = html`<span>${functionName}${location ? html` @ ${location}` : nothing}</span>`;
         break;
       }
 
       case Trace.Types.Events.Name.COMPILE_MODULE:
       case Trace.Types.Events.Name.CACHE_MODULE: {
-        details = this.linkifyLocation({
+        details = linkifiedTemplate(this.linkifyLocation({
           scriptId: null,
           url: unsafeEventArgs['fileName'],
           lineNumber: 0,
@@ -757,7 +756,7 @@ export class TimelineUIUtils {
           target,
           isFreshOrEnhanced,
           linkifier,
-        });
+        }));
         break;
       }
 
@@ -765,7 +764,7 @@ export class TimelineUIUtils {
       case Trace.Types.Events.Name.STREAMING_COMPILE_SCRIPT: {
         const url = unsafeEventData['url'];
         if (url) {
-          details = this.linkifyLocation({
+          details = linkifiedTemplate(this.linkifyLocation({
             scriptId: null,
             url,
             lineNumber: 0,
@@ -774,7 +773,7 @@ export class TimelineUIUtils {
             isFreshOrEnhanced,
             linkifier,
             omitOrigin: true,
-          });
+          }));
         }
         break;
       }
@@ -789,14 +788,14 @@ export class TimelineUIUtils {
             Trace.Types.Events.isProfileCall(event)) {
           detailsText = null;
         } else {
-          details = this.linkifyTopCallFrame(event, target, linkifier, isFreshOrEnhanced) ?? null;
+          details = linkifiedTemplate(this.linkifyTopCallFrame(event, target, linkifier, isFreshOrEnhanced));
         }
         break;
       }
     }
 
     if (!details && detailsText) {
-      details = document.createTextNode(detailsText);
+      details = html`${detailsText}`;
     }
     return details;
   }
@@ -842,7 +841,7 @@ export class TimelineUIUtils {
     return LegacyComponents.Linkifier.Linkifier.linkifyURL(frame.url as Platform.DevToolsPath.UrlString, options);
   }
 
-  static buildDetailsNodeForMarkerEvents(event: Trace.Types.Events.MarkerEvent): HTMLElement {
+  static buildDetailsNodeForMarkerEvents(event: Trace.Types.Events.MarkerEvent): LitTemplate {
     let link = 'https://web.dev/user-centric-performance-metrics/';
     let name = 'page performance metrics';
     switch (event.name) {
@@ -870,10 +869,8 @@ export class TimelineUIUtils {
         break;
     }
 
-    const div = document.createElement('div');
-
-    render(html`<devtools-link href=${link}>${i18nString(UIStrings.learnMore)}</devtools-link> about ${name}.`, div);
-    return div;
+    return html`<div><devtools-link href=${link}>${i18nString(UIStrings.learnMore)}</devtools-link> about ${
+        name}.</div>`;
   }
 
   static buildConsumeCacheDetails(eventData: {
@@ -938,11 +935,11 @@ export class TimelineUIUtils {
 
   /**
    * Takes an input string and parses it to look for links. It does this by
-   * looking for URLs in the input string. The returned fragment will contain
+   * looking for URLs in the input string. The returned template will contain
    * the same string but with any links wrapped in clickable links. The text
    * of the link is the URL, so the visible string to the user is unchanged.
    */
-  static parseStringForLinks(rawString: string): DocumentFragment {
+  static parseStringForLinks(rawString: string): LitTemplate {
     const results = TextUtils.TextUtils.Utils.splitStringByRegexes(rawString, [URL_REGEX]);
     const nodes = results.map(result => {
       if (result.regexIndex === -1) {
@@ -951,9 +948,7 @@ export class TimelineUIUtils {
       return TimelineUIUtils.maybeCreateLinkElement(result.value) ?? result.value;
     });
 
-    const frag = document.createDocumentFragment();
-    frag.append(...nodes);
-    return frag;
+    return html`${nodes}`;
   }
 
   static async buildTraceEventDetails(
@@ -974,17 +969,18 @@ export class TimelineUIUtils {
 
     if (maybeTarget) {
       if (!previewElementCache.has(event)) {
-        let previewElement: (Element|null)|null = null;
+        let preview: LitTemplate|null = null;
         const url = Trace.Handlers.Helpers.getNonResolvedURL(event, parsedTrace.data);
         if (url) {
-          previewElement = await LegacyComponents.ImagePreview.ImagePreview.build(url, false, {
+          const previewElement = await LegacyComponents.ImagePreview.ImagePreview.build(url, false, {
             imageAltText: LegacyComponents.ImagePreview.ImagePreview.defaultAltTextForImageURL(url),
             align: LegacyComponents.ImagePreview.Align.START,
           });
+          preview = previewElement ? html`${previewElement}` : null;
         } else if (Trace.Types.Events.isPaint(event)) {
-          previewElement = await TimelineUIUtils.buildPicturePreviewContent(parsedTrace, event, maybeTarget);
+          preview = await TimelineUIUtils.buildPicturePreviewContent(parsedTrace, event, maybeTarget);
         }
-        previewElementCache.set(event, previewElement);
+        previewElementCache.set(event, preview);
       }
     }
 
@@ -1310,11 +1306,10 @@ export class TimelineUIUtils {
         const selectorStatsSetting = Common.Settings.Settings.instance().resolve(
             SettingUIRegistration.TimelineSettings.timelineCaptureSelectorStatsSettingDescriptor);
         if (!selectorStatsSetting.get()) {
-          const note = document.createElement('span');
-          note.textContent = i18nString(UIStrings.sSelectorStatsInfo, {
+          const note = i18nString(UIStrings.sSelectorStatsInfo, {
             PH1: SettingUIRegistration.SettingUIRegistration.resolve(selectorStatsSetting.descriptor()).title,
           });
-          contentHelper.appendElementRow(i18nString(UIStrings.selectorStatsTitle), note);
+          contentHelper.appendElementRow(i18nString(UIStrings.selectorStatsTitle), html`<span>${note}</span>`);
         }
 
         break;
@@ -1547,16 +1542,16 @@ export class TimelineUIUtils {
     const relatedNodes = relatedNodesMap?.values() || [];
     for (const relatedNode of relatedNodes) {
       if (relatedNode) {
-        const nodeSpan = document.createElement('span');
-        render(PanelsCommon.DOMLinkifier.Linkifier.instance().linkify(relatedNode), nodeSpan);
-        contentHelper.appendElementRow(relatedNodeLabel || i18nString(UIStrings.relatedNode), nodeSpan);
+        const nodeLink = PanelsCommon.DOMLinkifier.Linkifier.instance().linkify(relatedNode);
+        contentHelper.appendElementRow(relatedNodeLabel || i18nString(UIStrings.relatedNode),
+                                       html`<span>${nodeLink}</span>`);
       }
     }
 
-    const previewElement = previewElementCache.get(event);
-    if (previewElement) {
+    const preview = previewElementCache.get(event);
+    if (preview) {
       contentHelper.addSection(i18nString(UIStrings.preview));
-      contentHelper.appendElementRow('', previewElement);
+      contentHelper.appendElementRow('', preview);
     }
 
     if (!entityAppended) {
@@ -1597,43 +1592,33 @@ export class TimelineUIUtils {
       ...{args: event.args},
       ...event,
     };
-    const highlightContainer = TimelineUIUtils.renderObjectJson(eventWithArgsFirst);
-    contentHelper.appendElementRow('', highlightContainer);
+    const highlightedJson = TimelineUIUtils.renderObjectJson(eventWithArgsFirst);
+    contentHelper.appendElementRow('', highlightedJson);
   }
 
-  private static renderObjectJson(obj: Object|Trace.Types.Extensions.JsonValue): HTMLDivElement {
+  private static renderObjectJson(obj: Object|Trace.Types.Extensions.JsonValue): LitTemplate {
     const indentLength =
         Common.Settings.Settings.instance().resolve(SDK.SDKSettings.textEditorIndentSettingDescriptor).get().length;
     // Elide if the data is huge. Then remove the initial new-line for a denser UI
     const eventStr = JSON.stringify(obj, null, indentLength).slice(0, 10_000).replace(/{\n  /, '{ ');
 
-    // Use CodeHighlighter for syntax highlighting.
-    const highlightContainer = document.createElement('div');
-    const shadowRoot =
-        UI.UIUtils.createShadowRootWithCoreStyles(highlightContainer, {cssFile: CodeHighlighter.codeHighlighterStyles});
-    const elem = shadowRoot.createChild('div');
-    elem.classList.add('monospace', 'source-code');
-    elem.textContent = eventStr;
-    // Highlighting is done async (shrug), but we'll return the container immediately.
-    void CodeHighlighter.CodeHighlighter.highlightNode(elem, 'text/javascript').then(() => {
-      /**
-       * Linkify any URLs within the text nodes.
-       * Use a TreeWalker to find all our text nodes
-       **/
-      function* iterateTreeWalker(walker: TreeWalker): IterableIterator<Node> {
-        while (walker.nextNode()) {
-          yield walker.currentNode;
-        }
-      }
-      const walker = document.createTreeWalker(elem, NodeFilter.SHOW_TEXT);
-      // Gather all the nodes first, then we'll potentially replace them.
-      for (const node of Array.from(iterateTreeWalker(walker))) {
-        const frag = TimelineUIUtils.parseStringForLinks(node.textContent || '');
-        node.parentNode?.replaceChild(frag, node);
-      }
+    // Use CodeHighlighter for syntax highlighting. Highlighting is done async
+    // (shrug), so the plain text is rendered until the highlighted tokens are
+    // ready. Any URLs within the highlighted tokens are linkified.
+    const highlightedTokens = CodeHighlighter.CodeHighlighter.create(eventStr, 'text/javascript').then(highlighter => {
+      const tokens: LitTemplate[] = [];
+      highlighter.highlight((text, style) => {
+        const linkified = TimelineUIUtils.parseStringForLinks(text);
+        tokens.push(style ? html`<span class=${style}>${linkified}</span>` : linkified);
+      });
+      return tokens;
     });
 
-    return highlightContainer;
+    // clang-format off
+    return html`
+      <style>@scope to (devtools-widget > *) { ${CodeHighlighter.codeHighlighterStyles} }</style>
+      <div class="monospace source-code">${until(highlightedTokens, eventStr)}</div>`;
+    // clang-format on
   }
 
   static stackTraceFromCallFrames(callFrames: Protocol.Runtime.CallFrame[]|
@@ -1691,14 +1676,11 @@ export class TimelineUIUtils {
 
     if (initiatorFor) {
       // If the event is an initiator for some entries, add links to reveal them.
-      const links = document.createElement('div');
-      initiatorFor.map((initiator, i) => {
-        links.appendChild(this.createEntryLink(initiator));
-        // Add space between each link if it's not last
-        if (i < initiatorFor.length - 1) {
-          links.append(' ');
-        }
-      });
+      // Add space between each link if it's not last
+      const links = html`<div>${
+          initiatorFor.map(
+              (initiator, i) =>
+                  html`${this.createEntryLink(initiator)}${i < initiatorFor.length - 1 ? ' ' : nothing}`)}</div>`;
       contentHelper.appendElementRow(UIStrings.initiatorFor, links);
     }
 
@@ -1710,14 +1692,12 @@ export class TimelineUIUtils {
     }
   }
 
-  private static createEntryLink(entry: Trace.Types.Events.Event): HTMLElement {
-    const link = document.createElement('span');
-
+  private static createEntryLink(entry: Trace.Types.Events.Event): LitTemplate {
     const traceBoundsState = TraceBounds.TraceBounds.BoundsManager.instance().state();
 
     if (!traceBoundsState) {
       console.error('Tried to link to an entry without any traceBoundsState. This should never happen.');
-      return link;
+      return html`<span></span>`;
     }
 
     // Check is the entry is outside of the current breadcrumb. If it is, don't create a link to navigate to it because there is no way to navigate outside breadcrumb without removing it. Instead, just display the name and "outside breadcrumb" text
@@ -1728,31 +1708,30 @@ export class TimelineUIUtils {
     // Check if it is in the hidden array
     const isEntryHidden = ModificationsManager.activeManager()?.getEntriesFilter().entryIsInvisible(entry);
 
-    if (!isEntryOutsideBreadcrumb) {
-      link.classList.add('timeline-link');
-      UI.ARIAUtils.markAsLink(link);
-      link.tabIndex = 0;
-      link.addEventListener('click', () => {
-        TimelinePanel.instance().select(selectionFromEvent(entry));
-      });
-
-      link.addEventListener('keydown', event => {
-        if (event.key === Platform.KeyboardUtilities.ENTER_KEY) {
-          TimelinePanel.instance().select(selectionFromEvent(entry));
-          event.consume(true);
-        }
-      });
-    }
-
+    let text;
     if (isEntryHidden) {
-      link.textContent = this.eventTitle(entry) + ' ' + i18nString(UIStrings.entryIsHidden);
+      text = this.eventTitle(entry) + ' ' + i18nString(UIStrings.entryIsHidden);
     } else if (isEntryOutsideBreadcrumb) {
-      link.textContent = this.eventTitle(entry) + ' ' + i18nString(UIStrings.outsideBreadcrumbRange);
+      text = this.eventTitle(entry) + ' ' + i18nString(UIStrings.outsideBreadcrumbRange);
     } else {
-      link.textContent = this.eventTitle(entry);
+      text = this.eventTitle(entry);
     }
 
-    return link;
+    if (isEntryOutsideBreadcrumb) {
+      return html`<span>${text}</span>`;
+    }
+
+    const selectEntry = (): void => {
+      TimelinePanel.instance().select(selectionFromEvent(entry));
+    };
+    return html`<button
+        type="button"
+        class="timeline-link link-style"
+        role="link"
+        jslog=${VisualLogging.link('reveal').track({
+      click: true,
+    })}
+        @click=${selectEntry}>${text}</button>`;
   }
 
   private static async generateInvalidationsList(invalidations: Trace.Types.Events.InvalidationTrackingEvent[],
@@ -1775,24 +1754,22 @@ export class TimelineUIUtils {
                                                 invalidations: Trace.Types.Events.InvalidationTrackingEvent[],
                                                 relatedNodesMap: Map<number, SDK.DOMModel.DOMNode|null>|null,
                                                 contentHelper: TimelineDetailsContentHelper): void {
-    function createLinkForInvalidationNode(invalidation: Trace.Types.Events.InvalidationTrackingEvent):
-        HTMLSpanElement {
-      const node = (invalidation.args.data.nodeId && relatedNodesMap) ?
-          relatedNodesMap.get(invalidation.args.data.nodeId) :
+    function nodeForInvalidation(invalidation: Trace.Types.Events.InvalidationTrackingEvent): SDK.DOMModel.DOMNode|
+        null {
+      return (invalidation.args.data.nodeId && relatedNodesMap) ?
+          relatedNodesMap.get(invalidation.args.data.nodeId) ?? null :
           null;
+    }
+
+    function createLinkForInvalidationNode(invalidation: Trace.Types.Events.InvalidationTrackingEvent): TemplateResult {
+      const node = nodeForInvalidation(invalidation);
       if (node) {
-        const nodeSpan = document.createElement('span');
-        render(PanelsCommon.DOMLinkifier.Linkifier.instance().linkify(node), nodeSpan);
-        return nodeSpan;
+        return html`<span>${PanelsCommon.DOMLinkifier.Linkifier.instance().linkify(node)}</span>`;
       }
       if (invalidation.args.data.nodeName) {
-        const nodeSpan = document.createElement('span');
-        nodeSpan.textContent = invalidation.args.data.nodeName;
-        return nodeSpan;
+        return html`<span>${invalidation.args.data.nodeName}</span>`;
       }
-      const nodeSpan = document.createElement('span');
-      UI.UIUtils.createTextChild(nodeSpan, i18nString(UIStrings.UnknownNode));
-      return nodeSpan;
+      return html`<span>${i18nString(UIStrings.UnknownNode)}</span>`;
     }
 
     const generatedItems = new Set<string>();
@@ -1813,21 +1790,24 @@ export class TimelineUIUtils {
 
       const niceNodeLink = createLinkForInvalidationNode(invalidation);
 
-      const text = scriptLink ? uiI18n.getFormatLocalizedString(str_, UIStrings.invalidationWithCallFrame,
-                                                                {PH1: niceNodeLink, PH2: scriptLink}) as HTMLElement :
-                                niceNodeLink;
+      const text = scriptLink ?
+          i18nTemplate(str_, UIStrings.invalidationWithCallFrame, {PH1: niceNodeLink, PH2: html`${scriptLink}`}) :
+          niceNodeLink;
 
       // Sometimes we can get different Invalidation events which cause
       // the same text for the same element for the same reason to be
       // generated. Rather than show the user duplicates, if we have
-      // generated text that looks identical to this before, we will
-      // bail.
-      const generatedText: string = (typeof text === 'string' ? text : text.innerText);
-      if (generatedItems.has(generatedText)) {
+      // generated a row for the same element and script location before, we
+      // will bail.
+      const node = nodeForInvalidation(invalidation);
+      const nodeKey = node ? `node:${node.backendNodeId()}` : `name:${invalidation.args.data.nodeName ?? ''}`;
+      const locationKey = scriptLink && callFrame ? `${callFrame.url}:${callFrame.lineNumber}` : '';
+      const generatedKey = `${nodeKey} ${locationKey}`;
+      if (generatedItems.has(generatedKey)) {
         continue;
       }
 
-      generatedItems.add(generatedText);
+      generatedItems.add(generatedKey);
       contentHelper.appendElementRow(reason, text);
     }
   }
@@ -1884,7 +1864,7 @@ export class TimelineUIUtils {
   }
 
   static async buildPicturePreviewContent(parsedTrace: Trace.TraceModel.ParsedTrace, event: Trace.Types.Events.Paint,
-                                          target: SDK.Target.Target): Promise<Element|null> {
+                                          target: SDK.Target.Target): Promise<LitTemplate|null> {
     const snapshotEvent = parsedTrace.data.LayerTree.paintsToSnapshots.get(event);
     if (!snapshotEvent) {
       return null;
@@ -1913,29 +1893,29 @@ export class TimelineUIUtils {
     if (!imageURL) {
       return null;
     }
-    const stylesContainer = document.createElement('div');
-    const shadowRoot = stylesContainer.attachShadow({mode: 'open'});
-    shadowRoot.createChild('style').textContent = imagePreviewStyles;
-    const container = shadowRoot.createChild('div');
-    container.classList.add('image-preview-container', 'vbox', 'link');
-    const img = container.createChild('img');
-    img.src = imageURL;
-    img.alt = LegacyComponents.ImagePreview.ImagePreview.defaultAltTextForImageURL(imageURL);
-    const paintProfilerButton = container.createChild('a');
-    paintProfilerButton.textContent = i18nString(UIStrings.paintProfiler);
-    UI.ARIAUtils.markAsLink(container);
-    container.tabIndex = 0;
-    container.addEventListener('click', () => TimelinePanel.instance().select(selectionFromEvent(event)), false);
-    container.addEventListener('keydown', keyEvent => {
-      if (keyEvent.key === Platform.KeyboardUtilities.ENTER_KEY) {
-        TimelinePanel.instance().select(selectionFromEvent(event));
-        keyEvent.consume(true);
-      }
-    });
-    return stylesContainer;
+    const selectPaintEvent = (): void => {
+      TimelinePanel.instance().select(selectionFromEvent(event));
+    };
+    // clang-format off
+    return html`
+      <div>
+        <style>@scope to (devtools-widget > *) { ${imagePreviewStyles} }</style>
+        <button type="button" class="image-preview-container vbox link link-style"
+            jslog=${VisualLogging.action('paint-profiler').track({click: true})}
+            @click=${selectPaintEvent}>
+          <img src=${imageURL} alt=${LegacyComponents.ImagePreview.ImagePreview.defaultAltTextForImageURL(imageURL)}>
+          <span>${i18nString(UIStrings.paintProfiler)}</span>
+        </button>
+      </div>`;
+    // clang-format on
   }
 
+  /**
+   * PerfUI.TimelineOverviewPane positions and dims the markers imperatively,
+   * so this still returns a DOM element instead of a template.
+   */
   static createEventDivider(event: Trace.Types.Events.Event, zeroTime: number): HTMLDivElement {
+    // eslint-disable-next-line @devtools/no-imperative-dom-api
     const eventDivider = document.createElement('div');
     eventDivider.classList.add('resources-event-divider');
     const {startTime: eventStartTime} = Trace.Helpers.Timing.eventTimingsMilliSeconds(event);
@@ -1955,17 +1935,12 @@ export class TimelineUIUtils {
   }
 
   static generatePieChart(aggregatedStats: TimeRangeCategoryStats, selfCategory?: Trace.Styles.TimelineCategory,
-                          selfTime?: Trace.Types.Timing.Micro): Element {
+                          selfTime?: Trace.Types.Timing.Micro): LitTemplate {
     let total = 0;
     for (const categoryName in aggregatedStats) {
       total += aggregatedStats[categoryName];
     }
 
-    const element = document.createElement('div');
-    element.classList.add('timeline-details-view-pie-chart-wrapper');
-    element.classList.add('hbox');
-
-    const pieChart = new PerfUI.PieChart.PieChart();
     const slices: Array<{
       value: number,
       color: string,
@@ -2013,7 +1988,7 @@ export class TimelineUIUtils {
       appendLegendRow(category.title, aggregatedStats[category.name], category.getCSSValue());
     }
 
-    pieChart.data = {
+    const pieChartData: PerfUI.PieChart.PieChartData = {
       chartName: i18nString(UIStrings.timeSpentInRendering),
       size: 110,
       formatter: (value: number) => i18n.TimeUtilities.preciseMillisToString(value),
@@ -2021,10 +1996,14 @@ export class TimelineUIUtils {
       total,
       slices,
     };
-    const pieChartContainer = element.createChild('div', 'vbox');
-    pieChartContainer.appendChild(pieChart);
-
-    return element;
+    // clang-format off
+    return html`
+      <div class="timeline-details-view-pie-chart-wrapper hbox">
+        <div class="vbox">
+          <devtools-perf-piechart .data=${pieChartData}></devtools-perf-piechart>
+        </div>
+      </div>`;
+    // clang-format on
   }
 
   static generateDetailsContentForFrame(frame: Trace.Types.Events.LegacyTimelineFrame,
@@ -2036,13 +2015,17 @@ export class TimelineUIUtils {
     const duration = TimelineUIUtils.frameDuration(frame);
     contentHelper.appendElementRow(i18nString(UIStrings.duration), duration);
     if (filmStrip && filmStripFrame) {
-      const filmStripPreview = document.createElement('div');
-      filmStripPreview.classList.add('timeline-filmstrip-preview');
       // TODO(paulirish): Adopt Util.ImageCache
       const uri = Trace.Handlers.ModelHandlers.Screenshots.screenshotImageDataUri(filmStripFrame.screenshotEvent);
-      void UI.UIUtils.loadImage(uri).then(image => image && filmStripPreview.appendChild(image));
+      const screenshot = UI.UIUtils.loadImage(uri).then(image => image ? html`<img src=${uri} alt="">` : nothing);
+      // clang-format off
+      const filmStripPreview = html`
+        <button type="button" class="timeline-filmstrip-preview"
+            aria-label=${i18nString(UIStrings.preview)}
+            jslog=${VisualLogging.action('preview').track({click: true})}
+            @click=${frameClicked.bind(null, filmStrip, filmStripFrame)}>${until(screenshot, nothing)}</button>`;
+      // clang-format on
       contentHelper.appendElementRow('', filmStripPreview);
-      filmStripPreview.addEventListener('click', frameClicked.bind(null, filmStrip, filmStripFrame), false);
     }
 
     function frameClicked(filmStrip: Trace.Extras.FilmStrip.Data, filmStripFrame: Trace.Extras.FilmStrip.Frame): void {
@@ -2052,7 +2035,7 @@ export class TimelineUIUtils {
     return contentHelper.fragment;
   }
 
-  static frameDuration(frame: Trace.Types.Events.LegacyTimelineFrame): Element {
+  static frameDuration(frame: Trace.Types.Events.LegacyTimelineFrame): LitTemplate {
     const offsetMilli = Trace.Helpers.Timing.microToMilli(frame.startTimeOffset);
     const durationMilli = Trace.Helpers.Timing.microToMilli(Trace.Types.Timing.Micro(frame.endTime - frame.startTime));
 
@@ -2060,7 +2043,7 @@ export class TimelineUIUtils {
       PH1: i18n.TimeUtilities.millisToString(durationMilli, true),
       PH2: i18n.TimeUtilities.millisToString(offsetMilli, true),
     });
-    return uiI18n.getFormatLocalizedString(str_, UIStrings.emptyPlaceholder, {PH1: durationText});
+    return html`<span>${durationText}</span>`;
   }
 
   static quadWidth(quad: number[]): number {
@@ -2208,7 +2191,7 @@ export class TimelineUIUtils {
   }
 }
 
-const previewElementCache = new WeakMap<Trace.Types.Events.Event, Element|null>();
+const previewElementCache = new WeakMap<Trace.Types.Events.Event, LitTemplate|null>();
 
 export class EventDispatchTypeDescriptor {
   priority: number;
@@ -2242,63 +2225,141 @@ export function stripScriptIds(stackTrace: Protocol.Runtime.StackTrace): Protoco
   };
 }
 
+/**
+ * A row in a section of the trace event details. `text` and `element` rows
+ * render a title/value pair; `body` rows render their template directly
+ * inside the section body (used for stack traces).
+ */
+export type DetailsRow = {
+  type: 'text',
+  title: string,
+  value: string,
+}|{
+  type: 'element',
+  title: string,
+  value: string | LitTemplate,
+  isWarning: boolean,
+  isStacked: boolean,
+}|{
+  type: 'body',
+  body: LitTemplate,
+};
+
+export interface DetailsSection {
+  title: string;
+  swatchColor?: string;
+  onRevealEntry?: () => void;
+  rows: DetailsRow[];
+}
+
+export interface ViewInput {
+  sections: readonly DetailsSection[];
+}
+
+export type View = (input: ViewInput, output: undefined, target: HTMLElement|DocumentFragment) => void;
+
+function renderDetailsRow(row: DetailsRow): LitTemplate {
+  switch (row.type) {
+    case 'text':
+      // clang-format off
+      return html`
+        <div class="timeline-details-view-row" jslog=${VisualLogging.item('detail-row')}>
+          <div class="timeline-details-view-row-title">${row.title}</div>
+          <div class="timeline-details-view-row-value">${row.value}</div>
+        </div>`;
+    // clang-format on
+    case 'element': {
+      const classes = {
+        'timeline-details-view-row': true,
+        'timeline-details-warning': row.isWarning,
+        'timeline-details-stack-values': row.isStacked,
+      };
+      // clang-format off
+      return html`
+        <div class=${classMap(classes)} jslog=${VisualLogging.item('detail-row')} data-row-title=${row.title}>
+          <div class="timeline-details-view-row-title">${row.title}</div>
+          <div class="timeline-details-view-row-value">${row.value}</div>
+        </div>`;
+      // clang-format on
+    }
+    case 'body':
+      return row.body;
+    default:
+      Platform.assertNever(row, `Unknown details row: ${JSON.stringify(row)}`);
+  }
+}
+
+export const DEFAULT_VIEW: View = (input, _output, target) => {
+  // clang-format off
+  render(html`${input.sections.map(section => html`
+    <div class="timeline-details-view-block" jslog=${VisualLogging.section('timeline.event-details')}>
+      ${section.title ? html`
+        <div class="timeline-details-chip-title">
+          ${section.swatchColor ? html`
+            <div style=${styleMap({'background-color': section.swatchColor})}></div>` : nothing}
+          ${section.onRevealEntry ? html`
+            <button type="button" class="timeline-details-chip-title-reveal-entry"
+                jslog=${VisualLogging.action('reveal').track({click: true})}
+                @click=${section.onRevealEntry}>${section.title}</button>` :
+            html`<span>${section.title}</span>`}
+        </div>` : nothing}
+      <div class="vbox timeline-details-chip-body">${section.rows.map(renderDetailsRow)}</div>
+    </div>`)}`, target);
+  // clang-format on
+};
+
+const STACK_TRACE_PREVIEW_OPTIONS: LegacyComponents.JSPresentationUtils.Options = {
+  tabStops: true,
+  showColumnNumber: true,
+};
+
+/**
+ * Collects the sections and rows of the details of a trace event, and renders
+ * them with the view into a new fragment when `fragment` is read.
+ */
 export class TimelineDetailsContentHelper {
-  fragment: DocumentFragment;
-  #linkifier: LegacyComponents.Linkifier.Linkifier|null;
-  private target: SDK.Target.Target|null;
-  element: HTMLDivElement;
-  private tableElement: HTMLElement;
+  readonly #view: View;
+  readonly #linkifier: LegacyComponents.Linkifier.Linkifier|null;
+  readonly #target: SDK.Target.Target|null;
+  readonly #sections: DetailsSection[] = [];
+  #currentSection: DetailsSection = {title: '', rows: []};
 
-  constructor(target: SDK.Target.Target|null, linkifier: LegacyComponents.Linkifier.Linkifier|null) {
-    this.fragment = document.createDocumentFragment();
-
+  constructor(target: SDK.Target.Target|null, linkifier: LegacyComponents.Linkifier.Linkifier|null,
+              view: View = DEFAULT_VIEW) {
     this.#linkifier = linkifier;
-    this.target = target;
+    this.#target = target;
+    this.#view = view;
+    this.#sections.push(this.#currentSection);
+  }
 
-    this.element = document.createElement('div');
-    this.element.classList.add('timeline-details-view-block');
-    this.element.setAttribute('jslog', `${VisualLogging.section('timeline.event-details')}`);
-    this.tableElement = this.element.createChild('div', 'vbox timeline-details-chip-body');
-    this.fragment.appendChild(this.element);
+  get fragment(): DocumentFragment {
+    const fragment = document.createDocumentFragment();
+    this.#view({sections: this.#sections}, undefined, fragment);
+    return fragment;
   }
 
   addSection(title: string, swatchColor?: string, event?: Trace.Types.Events.Event): void {
-    if (!this.tableElement.hasChildNodes()) {
-      this.element.removeChildren();
+    const section: DetailsSection = {
+      title,
+      swatchColor,
+      onRevealEntry: event ? () => TimelinePanel.instance().zoomEvent(event) : undefined,
+      rows: [],
+    };
+    if (this.#currentSection.rows.length) {
+      this.#sections.push(section);
     } else {
-      this.element = document.createElement('div');
-      this.element.classList.add('timeline-details-view-block');
-      this.element.setAttribute('jslog', `${VisualLogging.section('timeline.event-details')}`);
-      this.fragment.appendChild(this.element);
+      // The current section is still empty, so the new section replaces it.
+      this.#sections[this.#sections.length - 1] = section;
     }
-
-    if (title) {
-      const titleElement = this.element.createChild('div', 'timeline-details-chip-title');
-      if (swatchColor) {
-        titleElement.createChild('div').style.backgroundColor = swatchColor;
-      }
-
-      const textChild = titleElement.createChild('span');
-      textChild.textContent = title;
-
-      if (event) {
-        textChild.classList.add('timeline-details-chip-title-reveal-entry');
-        textChild.addEventListener('click', function() {
-          TimelinePanel.instance().zoomEvent(event);
-        });
-      }
-    }
-
-    this.tableElement = this.element.createChild('div', 'vbox timeline-details-chip-body');
-    this.fragment.appendChild(this.element);
+    this.#currentSection = section;
   }
 
   /**
-   * Creates a new section, but only if the provided `body` element is present,
+   * Creates a new section, but only if the provided `body` template is present,
    * otherwise it does nothing.
    */
   appendSectionWithBodyIfExists(title: string, options: {
-    body: HTMLElement|null,
+    body: LitTemplate|null,
     swatchColor?: string,
     event?: Trace.Types.Events.Event,
   }): void {
@@ -2306,7 +2367,7 @@ export class TimelineDetailsContentHelper {
       return;
     }
     this.addSection(title, options.swatchColor, options.event);
-    this.tableElement.appendChild(options.body);
+    this.#currentSection.rows.push({type: 'body', body: options.body});
   }
 
   /**
@@ -2332,30 +2393,16 @@ export class TimelineDetailsContentHelper {
   }
 
   appendTextRow(title: string, value: string|number|boolean): void {
-    const rowElement = this.tableElement.createChild('div', 'timeline-details-view-row');
-    rowElement.setAttribute('jslog', `${VisualLogging.item('detail-row')}`);
-    rowElement.createChild('div', 'timeline-details-view-row-title').textContent = title;
-    rowElement.createChild('div', 'timeline-details-view-row-value').textContent = value.toString();
+    this.#currentSection.rows.push({type: 'text', title, value: value.toString()});
   }
 
-  appendElementRow(title: string, content: string|Node, isWarning?: boolean, isStacked?: boolean): void {
-    const rowElement = this.tableElement.createChild('div', 'timeline-details-view-row');
-    rowElement.setAttribute('jslog', `${VisualLogging.item('detail-row')}`);
-    rowElement.setAttribute('data-row-title', title);
-    if (isWarning) {
-      rowElement.classList.add('timeline-details-warning');
-    }
-    if (isStacked) {
-      rowElement.classList.add('timeline-details-stack-values');
-    }
-    const titleElement = rowElement.createChild('div', 'timeline-details-view-row-title');
-    titleElement.textContent = title;
-    const valueElement = rowElement.createChild('div', 'timeline-details-view-row-value');
-    if (content instanceof Node) {
-      valueElement.appendChild(content);
-    } else {
-      UI.UIUtils.createTextChild(valueElement, content || '');
-    }
+  /**
+   * `content` can be a DOM node created by a legacy rendering engine (such as
+   * the Linkifier or ImagePreview); it is embedded into the row as-is.
+   */
+  appendElementRow(title: string, content: string|Node|LitTemplate, isWarning = false, isStacked = false): void {
+    const value = content instanceof Node ? html`${content}` : content || '';
+    this.#currentSection.rows.push({type: 'element', title, value, isWarning, isStacked});
   }
 
   appendLocationRow(title: string, url: string, startLine: number, startColumn?: number, text?: string,
@@ -2371,7 +2418,7 @@ export class TimelineDetailsContentHelper {
       text,
       omitOrigin,
     };
-    const link = this.#linkifier.maybeLinkifyScriptLocation(this.target, null, url as Platform.DevToolsPath.UrlString,
+    const link = this.#linkifier.maybeLinkifyScriptLocation(this.#target, null, url as Platform.DevToolsPath.UrlString,
                                                             startLine, options);
     if (!link) {
       return;
@@ -2380,32 +2427,29 @@ export class TimelineDetailsContentHelper {
   }
 
   appendLocationRange(title: string, url: Platform.DevToolsPath.UrlString, startLine: number, endLine?: number): void {
-    if (!this.#linkifier || !this.target) {
+    if (!this.#linkifier || !this.#target) {
       return;
     }
-    const locationContent = document.createElement('span');
-    const link = this.#linkifier.maybeLinkifyScriptLocation(this.target, null, url, startLine, {tabStop: true});
+    const link = this.#linkifier.maybeLinkifyScriptLocation(this.#target, null, url, startLine, {tabStop: true});
     if (!link) {
       return;
     }
-    locationContent.appendChild(link);
-    UI.UIUtils.createTextChild(locationContent,
-                               Platform.StringUtilities.sprintf(' [%s…%s]', startLine + 1, (endLine || 0) + 1 || ''));
-    this.appendElementRow(title, locationContent);
+    const range = Platform.StringUtilities.sprintf(' [%s…%s]', startLine + 1, (endLine || 0) + 1 || '');
+    this.appendElementRow(title, html`<span>${link}${range}</span>`);
   }
 
   /**
-   * Creates a stack trace element for the given trace, but checks if it
+   * Creates a stack trace template for the given trace, but checks if it
    * contains any entries, and discards it if it's empty.
    */
   async createChildStackTraceElement(
       runtimeStackTrace: Protocol.Runtime.StackTrace,
       isFreshOrEnhanced?: boolean,
-      ): Promise<HTMLElement|null> {
+      ): Promise<LitTemplate|null> {
     // Fallback to the main page/root target. Maybe the main page has a source map we need.
     // Worst case the stack is identity mapped.
     const targetManager = SDK.TargetManager.TargetManager.instance();
-    const target = this.target ?? targetManager.primaryPageTarget() ?? targetManager.rootTarget();
+    const target = this.#target ?? targetManager.primaryPageTarget() ?? targetManager.rootTarget();
     if (!target) {
       return null;
     }
@@ -2418,33 +2462,20 @@ export class TimelineDetailsContentHelper {
     const stackTrace =
         await Bindings.DebuggerWorkspaceBinding.DebuggerWorkspaceBinding.instance().createStackTraceFromProtocolRuntime(
             stackTraceToUse, target);
-    const callFrameContents = new LegacyComponents.JSPresentationUtils.StackTracePreviewContent();
-    callFrameContents.options = {tabStops: true, showColumnNumber: true};
-    callFrameContents.stackTrace = stackTrace;
-
-    await callFrameContents.updateComplete;
-    if (!callFrameContents.hasContent()) {
+    const {syncFragment, asyncFragments} = stackTrace;
+    if (!syncFragment.frames.length && !asyncFragments.some(fragment => fragment.frames.length)) {
       return null;
     }
 
-    const stackTraceElement = document.createElement('div');
-    stackTraceElement.classList.add('timeline-details-view-row', 'timeline-details-stack-values');
-    stackTraceElement.setAttribute('jslog', `${VisualLogging.item('detail-row')}`);
-    callFrameContents.markAsRoot();
-    callFrameContents.markAsExternallyManaged();
-    callFrameContents.show(stackTraceElement);
-    callFrameContents.willHide();
-    const tracker = document.createElement('devtools-widget') as
-        UI.Widget.WidgetElement<LegacyComponents.JSPresentationUtils.StackTracePreviewContent>;
-    tracker.style.display = 'none';
-    tracker.onConnect = () => {
-      callFrameContents.wasShown();
-    };
-    tracker.onDisconnect = () => {
-      callFrameContents.willHide();
-    };
-    stackTraceElement.appendChild(tracker);
-    return stackTraceElement;
+    // clang-format off
+    return html`
+      <div class="timeline-details-view-row timeline-details-stack-values" jslog=${VisualLogging.item('detail-row')}>
+        ${widget(LegacyComponents.JSPresentationUtils.StackTracePreviewContent, {
+          options: STACK_TRACE_PREVIEW_OPTIONS,
+          stackTrace,
+        })}
+      </div>`;
+    // clang-format on
   }
 }
 

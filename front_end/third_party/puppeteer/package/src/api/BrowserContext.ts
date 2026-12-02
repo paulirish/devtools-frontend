@@ -19,9 +19,13 @@ import type {
 } from '../common/Cookie.js';
 import {DEBUG_PREFIXES, type Logger} from '../common/Debug.js';
 import {EventEmitter, type EventType} from '../common/EventEmitter.js';
-import {fromEmitterEvent, filterAsync, timeout} from '../common/util.js';
+import {
+  fromAbortSignal,
+  fromEmitterEvent,
+  filterAsync,
+  timeout,
+} from '../common/util.js';
 import {asyncDisposeSymbol, disposeSymbol} from '../util/disposable.js';
-import {Mutex} from '../util/Mutex.js';
 
 import type {
   Browser,
@@ -41,8 +45,8 @@ import type {Target} from './Target.js';
  */
 export const enum BrowserContextEvent {
   /**
-   * Emitted when the url of a target inside the browser context changes.
-   * Contains a {@link Target} instance.
+   * Emitted when the URL or the {@link Target.subtype | subtype} of a target
+   * inside the browser context changes. Contains a {@link Target} instance.
    */
   TargetChanged = 'targetchanged',
 
@@ -53,6 +57,11 @@ export const enum BrowserContextEvent {
    * or by {@link BrowserContext.newPage | browserContext.newPage}
    *
    * Contains a {@link Target} instance.
+   *
+   * @remarks
+   *
+   * With CDP, this event is also emitted for `"tab"` targets and for targets
+   * with a {@link Target.subtype | subtype}, such as prerendered pages.
    */
   TargetCreated = 'targetcreated',
   /**
@@ -247,37 +256,26 @@ export abstract class BrowserContext extends EventEmitter<BrowserContextEvents> 
   /**
    * Gets all active {@link Target | targets} inside this
    * {@link BrowserContext | browser context}.
+   *
+   * @remarks
+   *
+   * With CDP, this includes `"tab"` targets and targets with a
+   * {@link Target.subtype | subtype}, such as prerendered pages.
    */
   abstract targets(): Target[];
 
   /**
-   * If defined, indicates an ongoing screenshot operation.
-   */
-  #pageScreenshotMutex?: Mutex;
-  #screenshotOperationsCount = 0;
-
-  /**
    * @internal
    */
-  startScreenshot(): Promise<InstanceType<typeof Mutex.Guard>> {
-    const mutex = this.#pageScreenshotMutex || new Mutex();
-    this.#pageScreenshotMutex = mutex;
-    this.#screenshotOperationsCount++;
-    return mutex.acquire(() => {
-      this.#screenshotOperationsCount--;
-      if (this.#screenshotOperationsCount === 0) {
-        // Remove the mutex to indicate no ongoing screenshot operation.
-        this.#pageScreenshotMutex = undefined;
-      }
-    });
+  startScreenshot(): Promise<Disposable> {
+    return this.browser()._startScreenshot();
   }
 
   /**
    * @internal
    */
-  waitForScreenshotOperations():
-    Promise<InstanceType<typeof Mutex.Guard>> | undefined {
-    return this.#pageScreenshotMutex?.acquire();
+  waitForScreenshotOperations(): Promise<Disposable> | undefined {
+    return this.browser()._waitForScreenshotOperations();
   }
 
   /**
@@ -290,22 +288,36 @@ export abstract class BrowserContext extends EventEmitter<BrowserContextEvents> 
    *
    * ```ts
    * await page.evaluate(() => window.open('https://www.example.com/'));
-   * const newWindowTarget = await browserContext.waitForTarget(
-   *   target => target.url() === 'https://www.example.com/',
-   * );
+   * const newWindowTarget = await browserContext.waitForTarget(target => {
+   *   return (
+   *     target.type() === 'page' &&
+   *     !target.subtype() &&
+   *     target.url() === 'https://www.example.com/'
+   *   );
+   * });
    * ```
+   *
+   * @remarks
+   *
+   * With CDP, a tab has a `"tab"` target and a `"page"` target with the same
+   * URL, and a prerendered page has a `"page"` target with the `"prerender"`
+   * {@link Target.subtype | subtype}. Check the type and the subtype in the
+   * predicate, as the example shows.
    */
   async waitForTarget(
     predicate: (x: Target) => boolean | Promise<boolean>,
     options: WaitForTargetOptions = {},
   ): Promise<Target> {
-    const {timeout: ms = 30000} = options;
+    const {timeout: ms = 30000, signal} = options;
     return await firstValueFrom(
       merge(
         fromEmitterEvent(this, BrowserContextEvent.TargetCreated),
         fromEmitterEvent(this, BrowserContextEvent.TargetChanged),
         from(this.targets()),
-      ).pipe(filterAsync(predicate), raceWith(timeout(ms))),
+      ).pipe(
+        filterAsync(predicate),
+        raceWith(fromAbortSignal(signal), timeout(ms)),
+      ),
     );
   }
 

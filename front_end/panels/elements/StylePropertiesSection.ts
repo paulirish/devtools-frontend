@@ -34,6 +34,7 @@
  */
 
 import '../../ui/legacy/legacy.js';
+import '../../ui/components/tooltips/tooltips.js';
 
 import * as Common from '../../core/common/common.js';
 import * as Host from '../../core/host/host.js';
@@ -50,7 +51,7 @@ import * as Tooltips from '../../ui/components/tooltips/tooltips.js';
 import {createIcon, type Icon} from '../../ui/kit/kit.js';
 import * as Components from '../../ui/legacy/components/utils/utils.js';
 import * as UI from '../../ui/legacy/legacy.js';
-import {html, type LitTemplate, nothing, render} from '../../ui/lit/lit.js';
+import {Directives, html, type LitTemplate, nothing, render} from '../../ui/lit/lit.js';
 import * as SettingsUI from '../../ui/settings/settings.js';
 import * as VisualLogging from '../../ui/visual_logging/visual_logging.js';
 import * as PanelsCommon from '../common/common.js';
@@ -135,7 +136,14 @@ const UIStrings = {
 
 const str_ = i18n.i18n.registerUIStrings('panels/elements/StylePropertiesSection.ts', UIStrings);
 const i18nString = i18n.i18n.getLocalizedString.bind(undefined, str_);
-const {widget} = UI.Widget;
+const {widget, widgetRef} = UI.Widget;
+const {classMap, ifDefined} = Directives;
+
+/**
+ * Passed to `widgetRef` so that the views create the widgets of the ancestor
+ * rules eagerly, and the widgets render while the section is not in the DOM.
+ */
+const createEagerly = (): void => {};
 
 const STYLE_TAG = '<style>';
 const DEFAULT_MAX_PROPERTIES = 50;
@@ -152,6 +160,101 @@ export interface ActiveAiSuggestion {
   clearCachedRequest?: () => void;
   cssProperty: SDK.CSSProperty.CSSProperty;
 }
+
+/**
+ * An at-rule, such as `@media` or `@container`, that contains the rule that a
+ * section shows.
+ */
+/**
+ * A simple selector of a rule, or of the parent rule of a nested rule.
+ */
+export interface SelectorData {
+  text: string;
+  matches: boolean;
+  filterMatch: boolean;
+  specificity?: Protocol.CSS.Specificity;
+  tooltipId?: string;
+}
+
+// clang-format off
+export const renderSelectors = (selectors: SelectorData[]): LitTemplate => html`${
+  selectors.map((selector, index) => html`${index > 0 ? ', ' : nothing}<span class=${classMap({
+    'simple-selector': true,
+    'selector-matches': selector.matches,
+    'filter-match': selector.filterMatch,
+  })} aria-details=${ifDefined(selector.tooltipId)}>${selector.text}</span>`)}`;
+
+export const renderSpecificityTooltips = (selectors: SelectorData[]): LitTemplate => html`${
+  selectors.map(selector => {
+    if (!selector.tooltipId || !selector.specificity) {
+      return nothing;
+    }
+    const specificitySummary = formatSpecificitySummary(selector.specificity);
+    const breakdownLines = getSpecificityBreakdownLines(selector.specificity);
+    return html`
+      <devtools-tooltip id=${selector.tooltipId} class="styles-specificity-tooltip" variant="rich" hover-delay="500"
+          jslogContext="elements.css-selector-specificity">${breakdownLines.length > 0 ? html`
+        <details class="selector-specificity-tooltip-disclosure">
+          <summary>${specificitySummary}</summary>
+          <ul class="selector-specificity-tooltip-list">
+            ${breakdownLines.map(line => html`<li>${line}</li>`)}
+          </ul>
+        </details>` : html`
+        <div class="selector-specificity-tooltip-summary">${specificitySummary}</div>`}
+      </devtools-tooltip>`;
+  })}`;
+// clang-format on
+
+export interface AncestorQuery {
+  type: 'query';
+  data: ElementsComponents.CSSQuery.CSSQueryData;
+  styleQueryContext?: ElementsComponents.CSSQuery.StyleQueryContext;
+}
+
+/**
+ * A parent style rule of a nested rule, which is shown with its selectors.
+ */
+export interface AncestorParentRule {
+  type: 'parent-rule';
+  selectors: SelectorData[];
+  onMouseEnter: () => void;
+}
+
+/**
+ * A parent style rule of a nested rule, which is shown with its nesting
+ * selector text when the parent rule is not available.
+ */
+export interface AncestorNestingRule {
+  type: 'nesting';
+  text: string;
+  onMouseEnter: () => void;
+}
+
+export interface FunctionConditionViewInput {
+  condition: AncestorQuery|null;
+  indent: string;
+  nestingLevel: number;
+}
+
+/**
+ * Renders a condition block of a `@function` rule, or the closing brace of
+ * the block when `condition` is `null`, into a tree element of the section.
+ */
+// clang-format off
+export const FUNCTION_CONDITION_VIEW = (
+    input: FunctionConditionViewInput, _output: undefined, target: HTMLElement): void => {
+  // The tree nesting adds the margins, so the indent is only added for the clipboard.
+  const indent = html`
+    <span class="styles-clipboard-only" slot="indent">${input.indent.repeat(input.nestingLevel)}</span>`;
+  render(input.condition ? html`
+    <devtools-widget class="css-function-inline-block"
+        ${widget(ElementsComponents.CSSQuery.CSSQuery, {data: input.condition.data})}
+        ${widgetRef(ElementsComponents.CSSQuery.CSSQuery, createEagerly)}>${indent}</devtools-widget>` : html`
+    <div class="css-function-inline-block sidebar-pane-closing-brace">${indent}}</div>`, target);
+};
+// clang-format on
+
+export type FunctionConditionView = typeof FUNCTION_CONDITION_VIEW;
 
 export class StylePropertiesSection {
   protected stylesContainer: StylesContainer;
@@ -173,8 +276,8 @@ export class StylePropertiesSection {
   protected selectorElement: HTMLSpanElement;
   private readonly newStyleRuleToolbar: UI.Toolbar.Toolbar|undefined;
   private selectedSinceMouseDown: boolean;
-  private readonly elementToSelectorIndex = new WeakMap<Element, number>();
   navigable: boolean|null|undefined;
+  #selectors: SelectorData[]|null = null;
   protected readonly selectorRefElement: HTMLElement;
   private hoverableSelectorsMode: boolean;
   #isHidden: boolean;
@@ -193,6 +296,8 @@ export class StylePropertiesSection {
   #customHeaderText: string|undefined;
   readonly #specificityTooltips: HTMLSpanElement;
   readonly sectionTooltipIdFactory: Tooltips.Tooltip.IdFactory = new Tooltips.Tooltip.IdFactory();
+  #nextStyleTooltipIdIdx = 0;
+  #nextBlankPropertyTooltipIdIdx = 0;
 
   private ghostStyleTreeElements: GhostStylePropertyTreeElement[] = [];
   #activeAiSuggestion?: ActiveAiSuggestion;
@@ -282,7 +387,11 @@ export class StylePropertiesSection {
     this.selectorElement = document.createElement('span');
     UI.ARIAUtils.setLabel(this.selectorElement, i18nString(UIStrings.cssSelector));
     this.selectorElement.classList.add('selector');
-    this.selectorElement.textContent = headerText;
+    if (rule instanceof SDK.CSSRule.CSSStyleRule) {
+      render(html`${headerText}`, this.selectorElement);
+    } else {
+      this.selectorElement.textContent = headerText;
+    }
     selectorContainer.appendChild(this.selectorElement);
     this.selectorElement.addEventListener('mouseenter', () => {
       if (this.styleInternal.parentRule instanceof SDK.CSSRule.CSSStyleRule) {
@@ -1048,7 +1157,7 @@ export class StylePropertiesSection {
     return element;
   }
 
-  protected createMediaElement(media: SDK.CSSMedia.CSSMedia): ElementsComponents.CSSQuery.CSSQuery|undefined {
+  protected createMediaQuery(media: SDK.CSSMedia.CSSMedia): AncestorQuery|undefined {
     // Don't display trivial non-print media types.
     const isMedia = !media.text || !media.text.includes('(') && media.text !== 'print';
     if (isMedia) {
@@ -1078,80 +1187,43 @@ export class StylePropertiesSection {
       }
     }
 
-    const mediaQueryElement = new ElementsComponents.CSSQuery.CSSQuery();
-    mediaQueryElement.data = {
-      queryPrefix,
-      queryText,
-      onQueryTextClick,
-      jslogContext: 'media-query',
+    return {
+      type: 'query',
+      data: {
+        queryPrefix,
+        queryText,
+        onQueryTextClick,
+        jslogContext: 'media-query',
+      },
     };
-    return mediaQueryElement;
   }
 
-  protected createContainerQueryElement(containerQuery: SDK.CSSContainerQuery.CSSContainerQuery,
-                                        style?: SDK.CSSStyleDeclaration.CSSStyleDeclaration):
-      ElementsComponents.CSSQuery.CSSQuery|undefined {
+  protected createContainerQuery(containerQuery: SDK.CSSContainerQuery.CSSContainerQuery): AncestorQuery {
     let onQueryTextClick;
     if (containerQuery.styleSheetId) {
       onQueryTextClick = this.handleQueryRuleClick.bind(this, containerQuery);
     }
 
-    const containerQueryElement = new ElementsComponents.CSSQuery.CSSQuery();
-    containerQueryElement.data = {
-      queryPrefix: '@container',
-      queryName: containerQuery.textIsConditionText ? undefined : containerQuery.name,
-      queryText: containerQuery.text,
-      onQueryTextClick,
-      onLinkActivate: async(resolvedVariable: string|SDK.CSSMatchedStyles.CSSValueSource): Promise<void> => {
-        handleVarDefinitionActivate(resolvedVariable, this.stylesContainer);
+    return {
+      type: 'query',
+      data: {
+        queryPrefix: '@container',
+        queryName: containerQuery.textIsConditionText ? undefined : containerQuery.name,
+        queryText: containerQuery.text,
+        onQueryTextClick,
+        onLinkActivate: async(resolvedVariable: string|SDK.CSSMatchedStyles.CSSValueSource): Promise<void> => {
+          handleVarDefinitionActivate(resolvedVariable, this.stylesContainer);
+        },
+        getRegisteredPropertyDetails:
+            (variableName: string): ElementsComponents.CSSVariableValueView.RegisteredPropertyDetails | undefined => {
+              return this.stylesContainer.getRegisteredPropertyDetails(this.matchedStyles, variableName);
+            },
+        jslogContext: 'container-query',
       },
-      getRegisteredPropertyDetails:
-          (variableName: string): ElementsComponents.CSSVariableValueView.RegisteredPropertyDetails | undefined => {
-            return this.stylesContainer.getRegisteredPropertyDetails(this.matchedStyles, variableName);
-          },
-      jslogContext: 'container-query',
     };
-    if (style) {
-      const tooltipPrefix = this.sectionTooltipIdFactory.subfactory('container', this.nestingLevel);
-      void containerQuery.getContainerForNode(this.matchedStyles.node().id).then(container => {
-        if (container) {
-          containerQueryElement.parseStyleQueries(this.matchedStyles, style, container.containerNode, tooltipPrefix);
-        }
-      });
-      void this.addContainerForContainerQuery(containerQuery);
-    }
-    return containerQueryElement;
   }
 
-  protected createScopeElement(scope: SDK.CSSScope.CSSScope): ElementsComponents.CSSQuery.CSSQuery|undefined {
-    let onQueryTextClick;
-    if (scope.styleSheetId) {
-      onQueryTextClick = this.handleQueryRuleClick.bind(this, scope);
-    }
-
-    const scopeElement = new ElementsComponents.CSSQuery.CSSQuery();
-    scopeElement.data = {
-      queryPrefix: '@scope',
-      queryText: scope.text,
-      onQueryTextClick,
-      jslogContext: 'scope',
-    };
-    return scopeElement;
-  }
-
-  protected createStartingStyleElement(/* startingStyle: SDK.CSSStartingStyle.CSSStartingStyle*/):
-      ElementsComponents.CSSQuery.CSSQuery|undefined {
-    const startingStyleElement = new ElementsComponents.CSSQuery.CSSQuery();
-    startingStyleElement.data = {
-      queryPrefix: '@starting-style',
-      queryText: '',
-      jslogContext: 'starting-style',
-    };
-    return startingStyleElement;
-  }
-
-  protected createSupportsElement(supports: SDK.CSSSupports.CSSSupports): ElementsComponents.CSSQuery.CSSQuery
-      |undefined {
+  protected createSupportsQuery(supports: SDK.CSSSupports.CSSSupports): AncestorQuery|undefined {
     if (!supports.text) {
       return;
     }
@@ -1161,18 +1233,18 @@ export class StylePropertiesSection {
       onQueryTextClick = this.handleQueryRuleClick.bind(this, supports);
     }
 
-    const supportsElement = new ElementsComponents.CSSQuery.CSSQuery();
-    supportsElement.data = {
-      queryPrefix: '@supports',
-      queryText: supports.text,
-      onQueryTextClick,
-      jslogContext: 'supports',
+    return {
+      type: 'query',
+      data: {
+        queryPrefix: '@supports',
+        queryText: supports.text,
+        onQueryTextClick,
+        jslogContext: 'supports',
+      },
     };
-    return supportsElement;
   }
 
-  protected createNavigationElement(navigation: SDK.CSSNavigation.CSSNavigation): ElementsComponents.CSSQuery.CSSQuery
-      |undefined {
+  protected createNavigationQuery(navigation: SDK.CSSNavigation.CSSNavigation): AncestorQuery|undefined {
     if (!navigation.text) {
       return;
     }
@@ -1182,17 +1254,114 @@ export class StylePropertiesSection {
       onQueryTextClick = this.handleQueryRuleClick.bind(this, navigation);
     }
 
-    const navigationElement = new ElementsComponents.CSSQuery.CSSQuery();
-    navigationElement.data = {
-      queryPrefix: '@navigation',
-      queryText: navigation.text,
-      onQueryTextClick,
-      jslogContext: 'navigation',
+    return {
+      type: 'query',
+      data: {
+        queryPrefix: '@navigation',
+        queryText: navigation.text,
+        onQueryTextClick,
+        jslogContext: 'navigation',
+      },
     };
-    return navigationElement;
   }
 
-  protected createNestingElement(rule: SDK.CSSRule.CSSStyleRule, nestingIndex: number): HTMLElement|undefined {
+  protected createMediaElement(media: SDK.CSSMedia.CSSMedia): ElementsComponents.CSSQuery.CSSQuery|undefined {
+    const query = this.createMediaQuery(media);
+    if (!query) {
+      return;
+    }
+    const element = new ElementsComponents.CSSQuery.CSSQuery();
+    element.data = query.data;
+    return element;
+  }
+
+  protected createContainerQueryElement(containerQuery: SDK.CSSContainerQuery.CSSContainerQuery,
+                                        style?: SDK.CSSStyleDeclaration.CSSStyleDeclaration):
+      ElementsComponents.CSSQuery.CSSQuery {
+    const containerQueryElement = new ElementsComponents.CSSQuery.CSSQuery();
+    containerQueryElement.data = this.createContainerQuery(containerQuery).data;
+    if (style) {
+      const tooltipPrefix = this.sectionTooltipIdFactory.subfactory('container', this.nestingLevel);
+      void containerQuery.getContainerForNode(this.matchedStyles.node().id).then(container => {
+        if (container) {
+          containerQueryElement.styleQueryContext = {
+            matchedStyles: this.matchedStyles,
+            style,
+            containerNode: container.containerNode,
+            tooltipPrefix,
+          };
+        }
+      });
+      void this.addContainerForContainerQuery(containerQuery);
+    }
+    return containerQueryElement;
+  }
+
+  protected createScopeQuery(scope: SDK.CSSScope.CSSScope): AncestorQuery {
+    let onQueryTextClick;
+    if (scope.styleSheetId) {
+      onQueryTextClick = this.handleQueryRuleClick.bind(this, scope);
+    }
+
+    return {
+      type: 'query',
+      data: {
+        queryPrefix: '@scope',
+        queryText: scope.text,
+        onQueryTextClick,
+        jslogContext: 'scope',
+      },
+    };
+  }
+
+  protected createStartingStyleQuery(): AncestorQuery {
+    return {
+      type: 'query',
+      data: {
+        queryPrefix: '@starting-style',
+        queryText: '',
+        jslogContext: 'starting-style',
+      },
+    };
+  }
+
+  protected createScopeElement(scope: SDK.CSSScope.CSSScope): ElementsComponents.CSSQuery.CSSQuery|undefined {
+    const element = new ElementsComponents.CSSQuery.CSSQuery();
+    element.data = this.createScopeQuery(scope).data;
+    return element;
+  }
+
+  protected createStartingStyleElement(/* startingStyle: SDK.CSSStartingStyle.CSSStartingStyle*/):
+      ElementsComponents.CSSQuery.CSSQuery|undefined {
+    const element = new ElementsComponents.CSSQuery.CSSQuery();
+    element.data = this.createStartingStyleQuery().data;
+    return element;
+  }
+
+  protected createSupportsElement(supports: SDK.CSSSupports.CSSSupports): ElementsComponents.CSSQuery.CSSQuery
+      |undefined {
+    const query = this.createSupportsQuery(supports);
+    if (!query) {
+      return;
+    }
+    const element = new ElementsComponents.CSSQuery.CSSQuery();
+    element.data = query.data;
+    return element;
+  }
+
+  protected createNavigationElement(navigation: SDK.CSSNavigation.CSSNavigation): ElementsComponents.CSSQuery.CSSQuery
+      |undefined {
+    const query = this.createNavigationQuery(navigation);
+    if (!query) {
+      return;
+    }
+    const element = new ElementsComponents.CSSQuery.CSSQuery();
+    element.data = query.data;
+    return element;
+  }
+
+  protected createNestingRule(rule: SDK.CSSRule.CSSStyleRule, nestingIndex: number): AncestorParentRule
+      |AncestorNestingRule|undefined {
     const nestingSelector = rule.nestingSelectors?.[nestingIndex];
     if (!nestingSelector) {
       return;
@@ -1200,30 +1369,47 @@ export class StylePropertiesSection {
 
     const parentRule = this.matchedStyles.findParentRule(rule, nestingIndex);
     if (parentRule) {
-      const container = document.createElement('div');
       const matchingSelectorIndexes = this.matchedStyles.getMatchingSelectors(parentRule);
       const matchingSelectors = new Array(parentRule.selectors.length).fill(false) as boolean[];
       for (const matchingIndex of matchingSelectorIndexes) {
         matchingSelectors[matchingIndex] = true;
       }
 
-      const selectorElement = container.createChild('span', 'selector');
-      selectorElement.addEventListener('mouseenter', () => this.onMouseEnterSelector(parentRule), false);
-      selectorElement.addEventListener('mouseleave', this.onMouseOutSelector.bind(this), false);
-      const specificityContainer = container.createChild('span');
-      this.renderSelectorsToElement(parentRule.selectors, matchingSelectors, this.elementToSelectorIndex,
-                                    selectorElement, specificityContainer);
-
-      const openBrace = container.createChild('span', 'sidebar-pane-open-brace');
-      openBrace.textContent = ' {';
-      return container;
+      return {
+        type: 'parent-rule',
+        selectors: this.#createSelectorData(parentRule.selectors, matchingSelectors),
+        onMouseEnter: () => this.onMouseEnterSelector(parentRule),
+      };
     }
 
-    const nestingElement = document.createElement('div');
-    nestingElement.addEventListener('mouseenter', () => this.onMouseEnterSelector(rule, nestingIndex), false);
-    nestingElement.addEventListener('mouseleave', this.onMouseOutSelector.bind(this), false);
-    nestingElement.textContent = `${nestingSelector} {`;
-    return nestingElement;
+    return {
+      type: 'nesting',
+      text: `${nestingSelector} {`,
+      onMouseEnter: () => this.onMouseEnterSelector(rule, nestingIndex),
+    };
+  }
+
+  protected createNestingElement(rule: SDK.CSSRule.CSSStyleRule, nestingIndex: number): HTMLElement|undefined {
+    const nestingRule = this.createNestingRule(rule, nestingIndex);
+    if (!nestingRule) {
+      return;
+    }
+    const container = document.createElement('div');
+    if (nestingRule.type === 'parent-rule') {
+      const selectors = this.#withFilterMatches(nestingRule.selectors);
+      // clang-format off
+      render(html`
+        <span class="selector" @mouseenter=${nestingRule.onMouseEnter} @mouseleave=${() => this.onMouseOutSelector()}>${
+          renderSelectors(selectors)}</span>
+        <span>${renderSpecificityTooltips(selectors)}</span>
+        <span class="sidebar-pane-open-brace">${' {'}</span>`, container);
+      // clang-format on
+      return container;
+    }
+    container.addEventListener('mouseenter', nestingRule.onMouseEnter, false);
+    container.addEventListener('mouseleave', this.onMouseOutSelector.bind(this), false);
+    container.textContent = nestingRule.text;
+    return container;
   }
 
   private async addContainerForContainerQuery(containerQuery: SDK.CSSContainerQuery.CSSContainerQuery): Promise<void> {
@@ -1340,7 +1526,13 @@ export class StylePropertiesSection {
 
   update(full: boolean): void {
     const headerText = this.headerText();
-    this.selectorElement.textContent = headerText;
+    this.#selectors = null;
+    render(nothing, this.#specificityTooltips);
+    if (this.styleInternal.parentRule instanceof SDK.CSSRule.CSSStyleRule) {
+      render(html`${headerText}`, this.selectorElement);
+    } else {
+      this.selectorElement.textContent = headerText;
+    }
     this.titleElement.classList.toggle('hidden', headerText.length === 0);
     this.markSelectorMatches();
     if (full) {
@@ -1369,11 +1561,13 @@ export class StylePropertiesSection {
   onpopulate(): void {
     this.stylesContainer.setActiveProperty(null);
     this.nextEditorTriggerButtonIdx = 1;
+    this.#nextStyleTooltipIdIdx = 0;
     this.propertiesTreeOutline.removeChildren();
     this.customPopulateCallback();
   }
 
   populateStyle(style: SDK.CSSStyleDeclaration.CSSStyleDeclaration, parent: TreeElementParent): void {
+    const styleTooltipIdFactory = this.sectionTooltipIdFactory.subfactory('style', this.#nextStyleTooltipIdIdx++);
     let count = 0;
     const properties = style.leadingProperties();
     const maxProperties = DEFAULT_MAX_PROPERTIES + properties.length - this.originalPropertiesCount;
@@ -1398,6 +1592,7 @@ export class StylePropertiesSection {
         inherited,
         overloaded,
         newProperty: false,
+        styleTooltipIdFactory,
       });
       item.setComputedStyles(this.computedStyles);
       item.setParentsComputedStyles(this.parentsComputedStyles);
@@ -1550,65 +1745,47 @@ export class StylePropertiesSection {
       return;
     }
 
-    this.renderSelectors(rule.selectors, matchingSelectors, this.elementToSelectorIndex);
-    this.markSelectorHighlights();
+    this.renderSelectors(rule.selectors, matchingSelectors);
   }
 
-  renderSelectors(
-      selectors: Array<{text: string, specificity?: Protocol.CSS.Specificity}>, matchingSelectors: boolean[],
-      elementToSelectorIndex: WeakMap<Element, number>): void {
-    this.selectorElement.removeChildren();
-    this.#specificityTooltips.removeChildren();
-    this.renderSelectorsToElement(selectors, matchingSelectors, elementToSelectorIndex, this.selectorElement,
-                                  this.#specificityTooltips);
+  renderSelectors(selectors: Array<{text: string, specificity?: Protocol.CSS.Specificity}>,
+                  matchingSelectors: boolean[]): void {
+    this.#selectors = this.#createSelectorData(selectors, matchingSelectors);
+    this.#renderSelectorElements();
   }
 
-  private renderSelectorsToElement(selectors: Array<{text: string, specificity?: Protocol.CSS.Specificity}>,
-                                   matchingSelectors: boolean[], elementToSelectorIndex: WeakMap<Element, number>,
-                                   targetElement: Element, tooltipContainer: Element): void {
-    for (const [i, selector] of selectors.entries()) {
-      if (i > 0) {
-        targetElement.append(', ');
-      }
-      const specificityTooltipId =
-          selector.specificity ? this.sectionTooltipIdFactory.keyed('specificity-tooltip') : null;
-      const span = targetElement.createChild('span', 'simple-selector');
-      span.classList.toggle('selector-matches', matchingSelectors[i]);
-      elementToSelectorIndex.set(span, i);
-      span.textContent = selectors[i].text;
-      if (specificityTooltipId && selector.specificity) {
-        span.setAttribute('aria-details', specificityTooltipId);
-        const tooltip = tooltipContainer.appendChild(new Tooltips.Tooltip.Tooltip({
-          id: specificityTooltipId,
-          anchor: span,
-          variant: 'rich',
-          jslogContext: 'elements.css-selector-specificity',
+  #createSelectorData(selectors: Array<{text: string, specificity?: Protocol.CSS.Specificity}>,
+                      matchingSelectors: boolean[]): SelectorData[] {
+    return selectors.map(
+        (selector, index) => ({
+          text: selector.text,
+          matches: Boolean(matchingSelectors[index]),
+          filterMatch: false,
+          specificity: selector.specificity,
+          tooltipId: selector.specificity ? this.sectionTooltipIdFactory.keyed('specificity-tooltip') : undefined,
         }));
-        tooltip.classList.add('styles-specificity-tooltip');
-        tooltip.hoverDelay = 500;
+  }
 
-        const specificitySummary = formatSpecificitySummary(selector.specificity);
-        const breakdownLines = getSpecificityBreakdownLines(selector.specificity);
-        const tooltipContent = breakdownLines.length > 0 ? html`
-          <details class="selector-specificity-tooltip-disclosure">
-            <summary>${specificitySummary}</summary>
-            <ul class="selector-specificity-tooltip-list">
-              ${breakdownLines.map(line => html`<li>${line}</li>`)}
-            </ul>
-          </details>` :
-                                                           html`
-          <div class="selector-specificity-tooltip-summary">${specificitySummary}</div>`;
-        render(tooltipContent, tooltip, {host: this});
-      }
+  #withFilterMatches(selectors: SelectorData[]): SelectorData[] {
+    const filterRegex = this.stylesContainer.filterRegex();
+    return selectors.map(selector => ({...selector, filterMatch: Boolean(filterRegex?.test(selector.text))}));
+  }
+
+  #renderSelectorElements(): void {
+    if (!this.#selectors) {
+      render(nothing, this.#specificityTooltips);
+      return;
     }
+    const selectors = this.#withFilterMatches(this.#selectors);
+    render(renderSelectors(selectors), this.selectorElement);
+    render(renderSpecificityTooltips(selectors), this.#specificityTooltips);
   }
 
   markSelectorHighlights(): void {
-    const selectors = this.element.getElementsByClassName('simple-selector');
+    this.#renderSelectorElements();
     const regex = this.stylesContainer.filterRegex();
-    for (let i = 0; i < selectors.length; ++i) {
-      const selectorMatchesFilter = regex?.test(selectors[i].textContent || '');
-      selectors[i].classList.toggle('filter-match', selectorMatchesFilter);
+    for (const selector of this.#ancestorRuleListElement.getElementsByClassName('simple-selector')) {
+      selector.classList.toggle('filter-match', Boolean(regex?.test(selector.textContent || '')));
     }
   }
 
@@ -1628,6 +1805,7 @@ export class StylePropertiesSection {
       inherited: false,
       overloaded: false,
       newProperty: true,
+      styleTooltipIdFactory: this.sectionTooltipIdFactory.subfactory('blank', this.#nextBlankPropertyTooltipIdIdx++),
     });
     this.propertiesTreeOutline.insertChild(item, property.index);
     return item;
@@ -1826,8 +2004,8 @@ export class StylePropertiesSection {
     }
     if (UI.KeyboardShortcut.KeyboardShortcut.eventHasCtrlEquivalentKey(event) && this.navigable &&
         target.classList.contains('simple-selector')) {
-      const selectorIndex = this.elementToSelectorIndex.get(target);
-      if (selectorIndex) {
+      const selectorIndex = [...this.selectorElement.querySelectorAll('.simple-selector')].indexOf(target);
+      if (selectorIndex >= 0) {
         this.navigateToSelectorSource(selectorIndex, true);
       }
       event.consume(true);
@@ -1954,7 +2132,12 @@ export class StylePropertiesSection {
     const textContent = element.textContent;
     if (textContent !== null) {
       this.#specificityTooltips.querySelectorAll('devtools-tooltip')?.forEach(tooltip => tooltip.hidePopover());
-      element.textContent = textContent.replace(/\s+/g, ' ').trim();
+      const normalizedText = textContent.replace(/\s+/g, ' ').trim();
+      if (this.styleInternal.parentRule instanceof SDK.CSSRule.CSSStyleRule) {
+        render(html`${normalizedText}`, element);
+      } else {
+        element.textContent = normalizedText;
+      }
     }
 
     const config = new UI.InplaceEditor.Config(
@@ -2013,7 +2196,11 @@ export class StylePropertiesSection {
     }
     if (newContent === oldContent) {
       // Revert to a trimmed version of the selector if need be.
-      this.selectorElement.textContent = newContent;
+      if (this.styleInternal.parentRule instanceof SDK.CSSRule.CSSStyleRule) {
+        render(html`${newContent}`, this.selectorElement);
+      } else {
+        this.selectorElement.textContent = newContent;
+      }
       this.moveEditorFromSelector(moveDirection);
       return;
     }
@@ -2078,8 +2265,33 @@ export class StylePropertiesSection {
     render(origin, this.selectorRefElement, {host: this});
   }
 
+  #createSelectorElement(className: string): HTMLSpanElement {
+    const selectorElement = document.createElement('span');
+    UI.ARIAUtils.setLabel(selectorElement, i18nString(UIStrings.cssSelector));
+    selectorElement.className = className;
+    selectorElement.setAttribute('jslog',
+                                 `${VisualLogging.cssRuleHeader('selector').track({click: true, change: true})}`);
+    selectorElement.addEventListener('mouseenter', () => {
+      if (this.styleInternal.parentRule instanceof SDK.CSSRule.CSSStyleRule) {
+        this.onMouseEnterSelector(this.styleInternal.parentRule);
+      }
+    }, false);
+    selectorElement.addEventListener('mouseleave', this.onMouseOutSelector.bind(this), false);
+    selectorElement.addEventListener('click', this.handleSelectorClick.bind(this), false);
+    return selectorElement;
+  }
+
   protected editingSelectorEnded(): void {
     this.stylesContainer.setEditingStyle(false);
+    if (this.styleInternal.parentRule instanceof SDK.CSSRule.CSSStyleRule &&
+        this.selectorElement.firstChild?.nodeType !== Node.COMMENT_NODE) {
+      // InplaceEditor mutates selectorElement's DOM directly, so replace it with
+      // a fresh Lit render container when editing detached Lit's marker node.
+      const nextSelectorElement = this.#createSelectorElement(this.selectorElement.className);
+      render(html`${this.selectorElement.textContent ?? ''}`, nextSelectorElement);
+      this.selectorElement.replaceWith(nextSelectorElement);
+      this.selectorElement = nextSelectorElement;
+    }
   }
 
   editingSelectorCancelled(): void {
@@ -2262,27 +2474,20 @@ export class RegisteredPropertiesSection extends StylePropertiesSection {
 }
 
 export class FunctionRuleSection extends StylePropertiesSection {
-  private conditionWidgets?: ElementsComponents.CSSQuery.CSSQuery[];
+  readonly #conditionView: FunctionConditionView;
 
-  constructor(
-      stylesContainer: StylesContainer, matchedStyles: SDK.CSSMatchedStyles.CSSMatchedStyles,
-      style: SDK.CSSStyleDeclaration.CSSStyleDeclaration, children: SDK.CSSRule.CSSNestedStyle[], sectionIdx: number,
-      functionName: string, expandedByDefault: boolean) {
+  constructor(stylesContainer: StylesContainer, matchedStyles: SDK.CSSMatchedStyles.CSSMatchedStyles,
+              style: SDK.CSSStyleDeclaration.CSSStyleDeclaration, children: SDK.CSSRule.CSSNestedStyle[],
+              sectionIdx: number, functionName: string, expandedByDefault: boolean,
+              conditionView: FunctionConditionView = FUNCTION_CONDITION_VIEW) {
     super(stylesContainer, matchedStyles, style, sectionIdx, null, null, null, functionName);
+    this.#conditionView = conditionView;
     if (!expandedByDefault) {
       this.element.classList.add('hidden');
     }
     this.selectorElement.className = 'function-key';
     this.customPopulateCallback = () => this.addChildren(children, this.propertiesTreeOutline);
     this.onpopulate();
-  }
-
-  override onpopulate(): void {
-    for (const widget of this.conditionWidgets ?? []) {
-      widget.detach(true);
-    }
-    this.conditionWidgets = [];
-    super.onpopulate();
   }
 
   override isHeaderEditable(): boolean {
@@ -2307,29 +2512,29 @@ export class FunctionRuleSection extends StylePropertiesSection {
     }
   }
 
-  createConditionElement(condition: SDK.CSSRule.CSSNestedStyleCondition): ElementsComponents.CSSQuery.CSSQuery
-      |undefined {
+  createConditionQuery(condition: SDK.CSSRule.CSSNestedStyleCondition): AncestorQuery|undefined {
     if ('media' in condition) {
-      return this.createMediaElement(condition.media);
+      return this.createMediaQuery(condition.media);
     }
     if ('container' in condition) {
-      return this.createContainerQueryElement(condition.container);
+      return this.createContainerQuery(condition.container);
     }
     if ('supports' in condition) {
-      return this.createSupportsElement(condition.supports);
+      return this.createSupportsQuery(condition.supports);
     }
     if ('navigation' in condition) {
-      return this.createNavigationElement(condition.navigation);
+      return this.createNavigationQuery(condition.navigation);
     }
     return;
   }
 
-  positionNestingElement(element: HTMLElement): HTMLElement {
-    // Add this class to get the same margins as a property and syntax highlighting.
-    element.classList.add('css-function-inline-block');
-    // Also add the clipboard text, but don't add additional margins because
-    // the tree nesting takes care of that.
-    return this.indentElement(element, this.nestingLevel, true);
+  #renderCondition(condition: AncestorQuery|null, treeElement: UI.TreeOutline.TreeElement): void {
+    this.#conditionView({
+      condition,
+      indent: Common.Settings.Settings.instance().resolve(SDK.SDKSettings.textEditorIndentSettingDescriptor).get(),
+      nestingLevel: this.nestingLevel,
+    },
+                        undefined, treeElement.listItemElement);
   }
 
   addChildren(children: SDK.CSSRule.CSSNestedStyle[], parent: TreeElementParent): void {
@@ -2337,23 +2542,22 @@ export class FunctionRuleSection extends StylePropertiesSection {
       if ('style' in child) {
         this.populateStyle(child.style, parent);
       } else if ('children' in child) {
-        const conditionElement = this.createConditionElement(child);
+        const condition = this.createConditionQuery(child);
         let newParent = parent;
         this.nestingLevel++;
-        if (conditionElement) {
+        if (condition) {
+          // The condition blocks are tree elements of the imperative properties TreeOutline.
           const treeElement = new UI.TreeOutline.TreeElement();
-          this.positionNestingElement(conditionElement.element);
-          conditionElement.show(treeElement.listItemElement, null, /* suppressOrphanWidgetError= */ true);
-          this.conditionWidgets?.push(conditionElement);
+          this.#renderCondition(condition, treeElement);
           treeElement.setExpandable(true);
           treeElement.setCollapsible(false);
           parent.appendChild(treeElement);
           newParent = treeElement;
         }
         this.addChildren(child.children, newParent);
-        if (conditionElement) {
+        if (condition) {
           const treeElement = new UI.TreeOutline.TreeElement();
-          treeElement.listItemElement.appendChild(this.positionNestingElement(this.createClosingBrace()));
+          this.#renderCondition(null, treeElement);
           parent.appendChild(treeElement);
         }
         this.nestingLevel--;

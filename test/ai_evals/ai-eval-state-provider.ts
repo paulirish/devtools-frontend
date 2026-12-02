@@ -14,16 +14,9 @@ import {type BrowserSettings, type BrowserWrapper, Launcher} from '../e2e/shared
 import type {DevToolsPage} from '../e2e/shared/DevToolsPage.js';
 import {InspectedPage} from '../e2e/shared/InspectedPage.js';
 
-import {getDefaultOtaAccount} from './helpers/eval-environment.js';
+import {EVALS_DIR, getDefaultOtaAccount} from './helpers/eval-environment.js';
 import {EvalLogger} from './report/eval-logger.js';
 import {finalizeEvalTask, handleTaskFailure} from './report/eval-task-recorder.js';
-import {
-  evaluateTrajectory,
-  formatStoreResults,
-  type ItEval,
-  printResults,
-  ResultStore,
-} from './report/evaluators.js';
 import {
   PROJECT_ID,
   type RunOutcomeStatus,
@@ -32,7 +25,10 @@ import {
   uploadRunLog,
   uploadRunStarted,
 } from './report/gcs-upload.js';
+import {judgeExpectations} from './report/grading-judge.js';
+import {type GradingItem, loadTaskGrading, type TaskGrading} from './report/grading-loader.js';
 import {aggregateRunMetrics, buildRunTags, formatError, generateRunId} from './report/report-helpers.js';
+import {CheckSource, formatCheckTable, type GradingCheckRow, scoreChecks, type ScoreResult} from './report/scorer.js';
 import {
   calculateTrajectoryTokens,
   calculateTrajectoryToolCalls,
@@ -55,7 +51,6 @@ export interface AiEvalConfig {
   type?: string;
   label: string;
   taskId: string;
-  evals?: ItEval[];
 }
 
 export interface ExecutePromptOptions {
@@ -67,7 +62,6 @@ export class EvalTaskHandle {
   readonly type: string;
   readonly taskId: string;
   readonly label: string;
-  readonly evals: ItEval[];
   readonly isConfigured: boolean;
   readonly trajectoryBuilder: TrajectoryBuilder;
   readonly #devToolsPage: DevToolsPage;
@@ -82,15 +76,10 @@ export class EvalTaskHandle {
     this.type = config.type ?? DEFAULT_EVAL_TYPE;
     this.taskId = config.taskId;
     this.label = config.label;
-    this.evals = [...(config.evals ?? [])];
     this.isConfigured = isConfigured;
     this.trajectoryBuilder = new TrajectoryBuilder({taskId: this.taskId});
     this.#devToolsPage = devToolsPage;
     this.#logger = logger;
-  }
-
-  itEval(config: ItEval): void {
-    this.evals.push(config);
   }
 
   /**
@@ -147,9 +136,26 @@ export interface AiEvalState extends E2EState {
 }
 
 interface TaskGradingResult {
-  customScore: number|null;
   gradingOutput?: string;
   gradingDurationSeconds: number;
+  /** Set when the task has expectations and weights files to grade against. */
+  grading?: ScoreResult;
+}
+
+/**
+ * Asks the LLM judge for a verdict on each expectation and scores the verdicts with the weights.
+ */
+async function judgeAndScore(trajectory: Trajectory, items: GradingItem[]): Promise<ScoreResult> {
+  const judged = await judgeExpectations({evalsDir: EVALS_DIR, trajectory, expectations: items});
+  if ('gradingError' in judged) {
+    return scoreChecks([], judged.gradingError);
+  }
+  // Verdicts come in the order of the expectations.
+  const checks = items.map((item, index): GradingCheckRow => {
+    const {verdict, reason} = judged.verdicts[index];
+    return {id: item.id, source: CheckSource.JUDGE, verdict, weight: item.weight, critical: item.critical, reason};
+  });
+  return scoreChecks(checks);
 }
 
 /**
@@ -163,12 +169,13 @@ export class AiEvalStateProvider extends StateProvider {
   #runId = '';
   #runStartTimestamp = '';
   #tempOutputDir = '';
-  #logger = new EvalLogger();
+  #logger = new EvalLogger({verbose: TestConfig.verbose > 0});
   #taskStatuses: TaskStatus[] = [];
   #taskToolCallStats = new Map<string, ToolCallStats>();
   #taskTokens = new Map<string, TurnTokens>();
   #resolvedModel: string|null = null;
-  #resultStores: ResultStore[] = [];
+  #chromeVersion?: string;
+  #runStartedUploaded = false;
   // Target types of all registered eval tests. Suites are registered while the test files
   // are loaded, i.e. before `startEvalRun` is called from the global setup.
   #evalTypes = new Set<string>();
@@ -183,29 +190,39 @@ export class AiEvalStateProvider extends StateProvider {
     }
   }
 
-  startEvalRun(): void {
-    this.#runId = generateRunId();
-    this.#runStartTimestamp = new Date().toISOString();
-    this.#tempOutputDir = createTempEvalDir();
-    this.#logger = new EvalLogger();
-    this.#taskStatuses = [];
-    this.#taskToolCallStats = new Map();
-    this.#taskTokens = new Map();
-    this.#resolvedModel = null;
-    this.#resultStores = [];
-    this.#visitedOrigins = new Set();
+  #ensureRunStarted(): void {
+    if (this.#runStartedUploaded || !this.#runId) {
+      return;
+    }
+    this.#runStartedUploaded = true;
     const targets = [...this.#evalTypes];
     const agent = targets.length === 1 ? `devtools-${targets[0]}` : MIXED_TARGETS_AGENT;
-    this.#logger.append(`Evaluation run started for ${this.#runId} at ${this.#runStartTimestamp}`);
-    this.#logger.append(`Target: ${targets.join(', ')}, Agent: ${agent}`);
     uploadRunStarted({
       project: PROJECT_ID,
       runId: this.#runId,
       agent,
       startTime: this.#runStartTimestamp,
       status: 'RUNNING',
-      tags: buildRunTags(targets),
+      tags: buildRunTags(targets, this.#chromeVersion),
     });
+  }
+
+  startEvalRun(): void {
+    this.#runId = generateRunId();
+    this.#runStartTimestamp = new Date().toISOString();
+    this.#tempOutputDir = createTempEvalDir();
+    this.#logger = new EvalLogger({verbose: TestConfig.verbose > 0});
+    this.#taskStatuses = [];
+    this.#taskToolCallStats = new Map();
+    this.#taskTokens = new Map();
+    this.#resolvedModel = null;
+    this.#chromeVersion = undefined;
+    this.#runStartedUploaded = false;
+    this.#visitedOrigins = new Set();
+    const targets = [...this.#evalTypes];
+    const agent = targets.length === 1 ? `devtools-${targets[0]}` : MIXED_TARGETS_AGENT;
+    this.#logger.append(`Evaluation run started for ${this.#runId} at ${this.#runStartTimestamp}`);
+    this.#logger.append(`Target: ${targets.join(', ')}, Agent: ${agent}`);
     this.#logger.head(`Running examples sequentially... (run: ${this.#runId})`);
   }
 
@@ -213,15 +230,15 @@ export class AiEvalStateProvider extends StateProvider {
     if (!this.#runId) {
       return;
     }
+    this.#ensureRunStarted();
     const totalTasks = this.#taskStatuses.length;
     const failedTasks = this.#taskStatuses.filter(t => t.status === 'FAILED').length;
     const passedTasks = totalTasks - failedTasks;
     const status: RunOutcomeStatus = (failedTasks > 0 || totalTasks === 0) ? 'FAILED' : 'COMPLETED';
     const metrics = aggregateRunMetrics(this.#taskToolCallStats.values(), this.#taskTokens.values());
     this.#logger.head(`\nTotal tasks: ${totalTasks}, Passed: ${passedTasks}, Failed: ${failedTasks}`);
-    this.#logger.head(`Model: ${this.#resolvedModel ?? 'unknown'}, Tool calls: ${
-        metrics.totalToolCalls ??
-        0}, Total tokens: ${metrics.totalTokens ?? 0}, Elapsed: ${this.#logger.formatElapsedTime()}`);
+    this.#logger.head(`Model: ${this.#resolvedModel ?? 'unknown'}, Total tokens: ${
+        metrics.totalTokens ?? 0}, Elapsed: ${this.#logger.formatElapsedTime()}`);
     this.#logger.append(`Run completed with status: ${status}`);
     uploadRunLog(this.#runId, this.#logger.getRunLogContent());
     uploadRunCompleted({
@@ -231,7 +248,7 @@ export class AiEvalStateProvider extends StateProvider {
       startTime: this.#runStartTimestamp,
       endTime: new Date().toISOString(),
       model: this.#resolvedModel ?? 'unknown',
-      tags: buildRunTags(this.#evalTypes),
+      tags: buildRunTags(this.#evalTypes, this.#chromeVersion),
       totalTasks,
       passedTasks,
       failedTasks,
@@ -247,13 +264,22 @@ export class AiEvalStateProvider extends StateProvider {
     if (!enabledFeatures.includes('DevToolsUseGcaApi') && !settings.disabledFeatures?.includes('DevToolsUseGcaApi')) {
       enabledFeatures.push('DevToolsUseGcaApi');
     }
-    return await Launcher.browserSetup({
+    const browser = await Launcher.browserSetup({
       ...settings,
       enabledFeatures,
       chromeUsername: TestConfig.otaUsername ?? getDefaultOtaAccount(),
       chromePassword: TestConfig.otaPassword,
     },
-                                       StateProvider.serverPort);
+                                                StateProvider.serverPort);
+    if (!this.#chromeVersion) {
+      try {
+        this.#chromeVersion = await browser.browser.version();
+      } catch {
+        // Best-effort metadata: proceed without version tags if CDP query fails.
+      }
+    }
+    this.#ensureRunStarted();
+    return browser;
   }
 
   override async browsingContext(browser: BrowserWrapper): Promise<puppeteer.BrowserContext> {
@@ -301,6 +327,7 @@ export class AiEvalStateProvider extends StateProvider {
   }
 
   #recordPreparationFailure(evalConfig: AiEvalConfig, error: unknown): void {
+    this.#ensureRunStarted();
     const errorMessage = formatError(error);
     this.#logger.taskError(evalConfig.taskId, `Preparation failed.\n${errorMessage}`);
     handleTaskFailure({
@@ -389,24 +416,31 @@ export class AiEvalStateProvider extends StateProvider {
   }
 
   async #gradeTaskTrajectory(evalTask: EvalTaskHandle, trajectory: Trajectory): Promise<TaskGradingResult> {
-    if (evalTask.hasFailed || evalTask.evals.length === 0) {
-      return {customScore: null, gradingDurationSeconds: 0};
+    if (evalTask.hasFailed) {
+      return {gradingDurationSeconds: 0};
     }
+    let taskGrading: TaskGrading|null = null;
+    let configError: string|undefined;
+    try {
+      taskGrading = loadTaskGrading(EVALS_DIR, evalTask.taskId, evalTask.type);
+    } catch (error) {
+      configError = formatError(error);
+    }
+    if (!taskGrading && !configError) {
+      return {gradingDurationSeconds: 0};
+    }
+
     const gradingStart = performance.now();
-    const store = new ResultStore(evalTask.type, evalTask.label);
-    const dateFolder = (this.#runStartTimestamp || new Date().toISOString()).slice(0, 10);
-    const customScore = await evaluateTrajectory(trajectory, evalTask.evals, store, dateFolder);
+    // Invalid grading files are a grading error: the score is null, not 0.
+    const grading =
+        configError ? scoreChecks([], configError) : await judgeAndScore(trajectory, taskGrading?.items ?? []);
     const gradingDurationSeconds = Number(((performance.now() - gradingStart) / 1000).toFixed(3));
-    let gradingOutput: string|undefined;
-    if (store.results.size > 0) {
-      this.#resultStores.push(store);
-      printResults(store);
-      gradingOutput = formatStoreResults(store);
-      evalTask.log(`Graded: score=${customScore ?? 'N/A'} (${gradingDurationSeconds}s)`);
-      this.#logger.append(
-          `[Task ${evalTask.taskId}] Graded: score=${customScore ?? 'N/A'} (${gradingDurationSeconds}s)`);
-    }
-    return {customScore, gradingOutput, gradingDurationSeconds};
+    const gradingOutput = formatCheckTable(grading);
+    const summary =
+        `Graded: score=${grading.score ?? 'null'}, pass=${grading.pass ?? 'null'} (${gradingDurationSeconds}s)`;
+    evalTask.log(summary);
+    this.#logger.head(`[Task ${evalTask.taskId}] ${summary}\n${gradingOutput}`);
+    return {gradingOutput, gradingDurationSeconds, grading};
   }
 
   async #finalizeConfiguredTask(evalTask: EvalTaskHandle): Promise<void> {
@@ -439,8 +473,7 @@ export class AiEvalStateProvider extends StateProvider {
       }
       this.#taskToolCallStats.set(evalTask.taskId, calculateTrajectoryToolCalls(trajectory));
       this.#taskTokens.set(evalTask.taskId, calculateTrajectoryTokens(trajectory));
-      const {customScore, gradingOutput, gradingDurationSeconds} =
-          await this.#gradeTaskTrajectory(evalTask, trajectory);
+      const {gradingOutput, gradingDurationSeconds, grading} = await this.#gradeTaskTrajectory(evalTask, trajectory);
       finalizeEvalTask({
         runId: this.#runId,
         taskId: evalTask.taskId,
@@ -456,9 +489,9 @@ export class AiEvalStateProvider extends StateProvider {
         taskTokens: this.#taskTokens,
         hasError: evalTask.hasFailed,
         errorMessage: evalTask.failureError,
-        customScore,
         gradingOutput,
         gradingDurationSeconds,
+        grading,
       });
     } catch (err) {
       const errorMessage = formatError(err);

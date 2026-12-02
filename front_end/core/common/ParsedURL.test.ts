@@ -832,13 +832,17 @@ describe('Parsed URL', () => {
     it('returns true for privileged browser and local schemes and blob URLs wrapping them', () => {
       const privilegedUrls = [
         urlString`chrome://settings`,
+        urlString`chrome-distiller://example`,
         urlString`chrome-error://crash`,
         urlString`chrome-extension://abcdefghijklmnop/page.html`,
         urlString`chrome-search://local-ntp/local-ntp.html`,
         urlString`chrome-untrusted://terminal/html/terminal.html`,
         urlString`devtools://devtools/bundled/inspector.html`,
         urlString`file:///etc/passwd`,
+        urlString`externalfile:drive-user/root/file.txt`,
         urlString`isolated-app://abcdefghijklmnop/index.html`,
+        urlString`content://com.android.providers.downloads.documents/document/1`,
+        urlString`chrome-native://newtab/`,
         urlString`blob:chrome-extension://abcdefghijklmnop/550e8400-e29b-41d4-a716-446655440000`,
         urlString`filesystem:chrome-extension://abcdefghijklmnop/persistent/file.txt`,
         urlString`blob:filesystem:chrome-extension://abcdefghijklmnop/persistent/file.txt`,

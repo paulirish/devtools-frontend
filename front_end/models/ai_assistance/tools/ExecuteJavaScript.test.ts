@@ -40,6 +40,23 @@ describe('ExecuteJavaScriptTool', () => {
     element.securityOrigin.returns(SDK.SecurityOrigin.SecurityOrigin.create('https://example.com'));
   });
 
+  function createContext(observation: string) {
+    return {
+      getExecutionContextNode: () => element,
+      execJs: sinon.stub().resolves(observation),
+      changeManager:
+          new AiAssistance.ChangeManager.ChangeManager(sinon.createStubInstance(SDK.TargetManager.TargetManager)),
+      createExtensionScope: sinon.stub().returns({
+        install: sinon.stub().resolves(),
+        uninstall: sinon.stub().resolves(),
+      }),
+      getOriginLock: (): AiAssistance.Tool.OriginLockState => ({
+        status: 'ESTABLISHED_ORIGIN',
+        origin: SDK.SecurityOrigin.SecurityOrigin.create('https://example.com'),
+      }),
+    };
+  }
+
   it('successfully executes JS code', async () => {
     const tool = new AiAssistance.ExecuteJavaScript.ExecuteJavaScriptTool();
     const mockExecJs = sinon.stub().resolves('{"success": true}');
@@ -51,7 +68,8 @@ describe('ExecuteJavaScriptTool', () => {
     const context = {
       getExecutionContextNode: () => element,
       execJs: mockExecJs,
-      changeManager: new AiAssistance.ChangeManager.ChangeManager(),
+      changeManager:
+          new AiAssistance.ChangeManager.ChangeManager(sinon.createStubInstance(SDK.TargetManager.TargetManager)),
       createExtensionScope: sinon.stub().returns(mockScope),
       getOriginLock: (): AiAssistance.Tool.OriginLockState => ({
         status: 'ESTABLISHED_ORIGIN',
@@ -87,22 +105,6 @@ describe('ExecuteJavaScriptTool', () => {
       code: 'console.log("test")',
     };
 
-    function createContext(execJsOutput: string) {
-      return {
-        getExecutionContextNode: () => element,
-        execJs: sinon.stub().resolves(execJsOutput),
-        changeManager: new AiAssistance.ChangeManager.ChangeManager(),
-        createExtensionScope: sinon.stub().returns({
-          install: sinon.stub().resolves(),
-          uninstall: sinon.stub().resolves(),
-        }),
-        getOriginLock: (): AiAssistance.Tool.OriginLockState => ({
-          status: 'ESTABLISHED_ORIGIN',
-          origin: SDK.SecurityOrigin.SecurityOrigin.create('https://example.com'),
-        }),
-      };
-    }
-
     it('returns successful result when output is exactly 8000 bytes', async () => {
       const tool = new AiAssistance.ExecuteJavaScript.ExecuteJavaScriptTool();
       const context = createContext('a'.repeat(8_000));
@@ -126,14 +128,16 @@ describe('ExecuteJavaScriptTool', () => {
 
   it('returns error when execution context node is missing', async () => {
     const tool = new AiAssistance.ExecuteJavaScript.ExecuteJavaScriptTool();
+    const mockExecJs = sinon.stub();
     const context = {
       getExecutionContextNode: () => null,
-      execJs: sinon.stub(),
-      changeManager: new AiAssistance.ChangeManager.ChangeManager(),
+      execJs: mockExecJs,
+      changeManager:
+          new AiAssistance.ChangeManager.ChangeManager(sinon.createStubInstance(SDK.TargetManager.TargetManager)),
       createExtensionScope: sinon.stub(),
       getOriginLock: (): AiAssistance.Tool.OriginLockState => ({
         status: 'ESTABLISHED_ORIGIN',
-        origin: SDK.SecurityOrigin.SecurityOrigin.create('https://example.com'),
+        origin: SDK.SecurityOrigin.SecurityOrigin.create('https://cdn.example.net'),
       }),
     };
 
@@ -145,7 +149,10 @@ describe('ExecuteJavaScriptTool', () => {
                                         context);
 
     assertIsError(response);
-    assert.strictEqual(response.error, 'Error: Could not find the context node for execution.');
+    assert.match(response.error, /^Error: Could not find the context node for execution\./);
+    assert.include(response.error, 'https://cdn.example.net');
+    assert.include(response.error, 'do not retry executeJavaScript');
+    sinon.assert.notCalled(mockExecJs);
   });
 
   it('returns error when user denies execution', async () => {
@@ -153,7 +160,8 @@ describe('ExecuteJavaScriptTool', () => {
     const context = {
       getExecutionContextNode: () => element,
       execJs: sinon.stub(),
-      changeManager: new AiAssistance.ChangeManager.ChangeManager(),
+      changeManager:
+          new AiAssistance.ChangeManager.ChangeManager(sinon.createStubInstance(SDK.TargetManager.TargetManager)),
       createExtensionScope: sinon.stub().returns({
         install: sinon.stub().resolves(),
         uninstall: sinon.stub().resolves(),
@@ -186,7 +194,8 @@ describe('ExecuteJavaScriptTool', () => {
     const context = {
       getExecutionContextNode: () => element,
       execJs: sinon.stub(),
-      changeManager: new AiAssistance.ChangeManager.ChangeManager(),
+      changeManager:
+          new AiAssistance.ChangeManager.ChangeManager(sinon.createStubInstance(SDK.TargetManager.TargetManager)),
       createExtensionScope: sinon.stub().returns({
         install: sinon.stub().resolves(),
         uninstall: sinon.stub().resolves(),
@@ -225,7 +234,8 @@ describe('ExecuteJavaScriptTool', () => {
        const context = {
          getExecutionContextNode: () => element,
          execJs: mockExecJs,
-         changeManager: new AiAssistance.ChangeManager.ChangeManager(),
+         changeManager:
+             new AiAssistance.ChangeManager.ChangeManager(sinon.createStubInstance(SDK.TargetManager.TargetManager)),
          createExtensionScope: sinon.stub().returns(mockScope),
          getOriginLock: (): AiAssistance.Tool.OriginLockState => ({
            status: 'ESTABLISHED_ORIGIN',
@@ -254,7 +264,8 @@ describe('ExecuteJavaScriptTool', () => {
     const context = {
       getExecutionContextNode: () => element,
       execJs: mockExecJs,
-      changeManager: new AiAssistance.ChangeManager.ChangeManager(),
+      changeManager:
+          new AiAssistance.ChangeManager.ChangeManager(sinon.createStubInstance(SDK.TargetManager.TargetManager)),
       createExtensionScope: sinon.stub().returns(mockScope),
       getOriginLock: (): AiAssistance.Tool.OriginLockState => ({
         status: 'ESTABLISHED_ORIGIN',
@@ -290,7 +301,8 @@ describe('ExecuteJavaScriptTool', () => {
       const context = {
         getExecutionContextNode: () => element,
         execJs: mockExecJs,
-        changeManager: new AiAssistance.ChangeManager.ChangeManager(),
+        changeManager:
+            new AiAssistance.ChangeManager.ChangeManager(sinon.createStubInstance(SDK.TargetManager.TargetManager)),
         createExtensionScope: sinon.stub().returns(mockScope),
         getOriginLock: (): AiAssistance.Tool.OriginLockState => ({
           status: 'ESTABLISHED_ORIGIN',
@@ -320,7 +332,8 @@ describe('ExecuteJavaScriptTool', () => {
       const context = {
         getExecutionContextNode: () => element,
         execJs: mockExecJs,
-        changeManager: new AiAssistance.ChangeManager.ChangeManager(),
+        changeManager:
+            new AiAssistance.ChangeManager.ChangeManager(sinon.createStubInstance(SDK.TargetManager.TargetManager)),
         createExtensionScope: sinon.stub().returns(mockScope),
         getOriginLock: (): AiAssistance.Tool.OriginLockState => ({
           status: 'ESTABLISHED_ORIGIN',
@@ -354,7 +367,8 @@ describe('ExecuteJavaScriptTool', () => {
       const context = {
         getExecutionContextNode: () => element,
         execJs: mockExecJs,
-        changeManager: new AiAssistance.ChangeManager.ChangeManager(),
+        changeManager:
+            new AiAssistance.ChangeManager.ChangeManager(sinon.createStubInstance(SDK.TargetManager.TargetManager)),
         createExtensionScope: sinon.stub().returns(mockScope),
         getOriginLock: (): AiAssistance.Tool.OriginLockState => ({
           status: 'ESTABLISHED_ORIGIN',
@@ -449,12 +463,12 @@ const data = ads.map(el => ({tag: el.tagName, id: el.id, class: el.className}));
       assert.isUndefined(validateCode(code));
     });
 
-    it('returns an error with the line count when code exceeds 40 lines', () => {
-      const longCode = Array.from({length: 45}, (_, i) => `const var${i} = ${i};`).join('\n');
+    it('returns an error with the line count when code exceeds 50 lines', () => {
+      const longCode = Array.from({length: 55}, (_, i) => `const var${i} = ${i};`).join('\n');
       assert.strictEqual(
           validateCode(longCode),
           `${SIZE_ERROR_HEADER}\n` +
-              '- The code is 45 lines (max 40). Split the logic into smaller calls and return intermediate results in `data`.',
+              '- The code is 55 lines (max 50). Split the logic into smaller calls and return intermediate results in `data`.',
       );
     });
 
@@ -501,20 +515,20 @@ const data = ads.map(el => ({tag: el.tagName, id: el.id, class: el.className}));
     it('reports every exceeded limit in one error', () => {
       const code = [
         `const longVar = "${'a'.repeat(160)}";`,
-        ...Array.from({length: 40}, (_, i) => `const var${i} = "${'x'.repeat(50)}";`),
+        ...Array.from({length: 50}, (_, i) => `const var${i} = "${'x'.repeat(50)}";`),
       ].join('\n');
       assert.strictEqual(
           validateCode(code),
           `${SIZE_ERROR_HEADER}\n` +
-              '- The code is 41 lines (max 40). Split the logic into smaller calls and return intermediate results in `data`.\n' +
+              '- The code is 51 lines (max 50). Split the logic into smaller calls and return intermediate results in `data`.\n' +
               `${LONG_LINES_ADVICE}\n` +
               `  - Line 1 is 179 characters: \`const longVar = "${'a'.repeat(42)}…\`\n` +
-              '- The code is 2889 characters (max 2500). Remove unneeded code or split the logic into smaller calls.',
+              '- The code is 3569 characters (max 2500). Remove unneeded code or split the logic into smaller calls.',
       );
     });
 
-    it('accepts code that is exactly 40 lines', () => {
-      const code = Array.from({length: 40}, (_, i) => `const var${i} = ${i};`).join('\n');
+    it('accepts code that is exactly 50 lines', () => {
+      const code = Array.from({length: 50}, (_, i) => `const var${i} = ${i};`).join('\n');
       assert.isUndefined(validateCode(code));
     });
 
@@ -526,10 +540,22 @@ const data = ads.map(el => ({tag: el.tagName, id: el.id, class: el.className}));
       assert.isUndefined(validateCode(code));
     });
 
-    it('keeps the 120-character soft target in the prompt description to encourage readability', () => {
+    it('keeps the 40-line and 120-character soft targets in the prompt description to encourage readability', () => {
       const tool = new AiAssistance.ExecuteJavaScript.ExecuteJavaScriptTool();
+      assert.include(tool.parameters.properties.code.description, 'max 40 lines');
       assert.include(tool.parameters.properties.code.description, 'max 120 characters per line');
     });
+  });
+
+  it('advertises DOM Element uid serialization for numeric uid tools without naming setElementStyles', () => {
+    const tool = new AiAssistance.ExecuteJavaScript.ExecuteJavaScriptTool();
+    const {description} = tool.parameters.properties.code;
+    assert.include(description, 'DOM `Element`');
+    assert.include(description, '(uid=<backendNodeId>)');
+    assert.include(description, '(uid=15) <div id="card">...</div>');
+    assert.include(description, `up to ${AiAssistance.EvaluateAction.MAX_SERIALIZED_ELEMENT_UIDS} elements per call`);
+    assert.include(description, 'numeric element `uid`s');
+    assert.notInclude(description, 'setElementStyles');
   });
 
   it('validates code and executes successfully when V2 architecture is enabled', async () => {
@@ -542,7 +568,8 @@ const data = ads.map(el => ({tag: el.tagName, id: el.id, class: el.className}));
     const context = {
       getExecutionContextNode: () => element,
       execJs: sinon.stub().resolves('undefined'),
-      changeManager: new AiAssistance.ChangeManager.ChangeManager(),
+      changeManager:
+          new AiAssistance.ChangeManager.ChangeManager(sinon.createStubInstance(SDK.TargetManager.TargetManager)),
       createExtensionScope: sinon.stub().returns(mockScope),
       getOriginLock: (): AiAssistance.Tool.OriginLockState => ({
         status: 'ESTABLISHED_ORIGIN',
@@ -564,7 +591,7 @@ const data = ads.map(el => ({tag: el.tagName, id: el.id, class: el.className}));
 
   it('returns error result when V2 architecture is enabled and code violates limits', async () => {
     updateHostConfig({devToolsAiV2Architecture: {enabled: true}});
-    const longCode = Array.from({length: 45}, (_, i) => `const var${i} = ${i};`).join('\n');
+    const longCode = Array.from({length: 55}, (_, i) => `const var${i} = ${i};`).join('\n');
     const tool = new AiAssistance.ExecuteJavaScript.ExecuteJavaScriptTool();
     const mockScope = {
       install: sinon.stub().resolves(),
@@ -573,7 +600,8 @@ const data = ads.map(el => ({tag: el.tagName, id: el.id, class: el.className}));
     const context = {
       getExecutionContextNode: () => element,
       execJs: sinon.stub().resolves('undefined'),
-      changeManager: new AiAssistance.ChangeManager.ChangeManager(),
+      changeManager:
+          new AiAssistance.ChangeManager.ChangeManager(sinon.createStubInstance(SDK.TargetManager.TargetManager)),
       createExtensionScope: sinon.stub().returns(mockScope),
       getOriginLock: (): AiAssistance.Tool.OriginLockState => ({
         status: 'ESTABLISHED_ORIGIN',
@@ -591,7 +619,7 @@ const data = ads.map(el => ({tag: el.tagName, id: el.id, class: el.className}));
     );
 
     assertIsError(response);
-    assert.match(response.error, /The code is 45 lines \(max 40\)/);
+    assert.match(response.error, /The code is 55 lines \(max 50\)/);
   });
 
   describe('blocked network requests', () => {
@@ -603,22 +631,6 @@ const data = ads.map(el => ({tag: el.tagName, id: el.id, class: el.className}));
       title: 'Fetching reviews',
       code: 'const data = await fetch("/api/reviews");',
     };
-
-    function createContext(observation: string) {
-      return {
-        getExecutionContextNode: () => element,
-        execJs: sinon.stub().resolves(observation),
-        changeManager: new AiAssistance.ChangeManager.ChangeManager(),
-        createExtensionScope: sinon.stub().returns({
-          install: sinon.stub().resolves(),
-          uninstall: sinon.stub().resolves(),
-        }),
-        getOriginLock: (): AiAssistance.Tool.OriginLockState => ({
-          status: 'ESTABLISHED_ORIGIN',
-          origin: SDK.SecurityOrigin.SecurityOrigin.create('https://example.com'),
-        }),
-      };
-    }
 
     describe('with the V2 architecture', () => {
       beforeEach(() => {
@@ -687,8 +699,294 @@ const data = ads.map(el => ({tag: el.tagName, id: el.id, class: el.className}));
     });
   });
 
+  describe('isolated world', () => {
+    const ISOLATED_WORLD_HINT =
+        'JavaScript run by this tool executes in an isolated world: it shares the page DOM, while globals, framework instances, and customElements defined by page scripts cannot be read. If this identifier is defined by page scripts, do not assume it is missing; inspect DOM attributes, <script> tags, or loaded sources instead.';
+
+    const defaultArgs = {
+      explanation: 'Check page globals',
+      title: 'Checking page globals',
+      code: 'const data = sap.ui.getCore();',
+    };
+
+    it('documents the isolated-world constraint in the code parameter description', () => {
+      const tool = new AiAssistance.ExecuteJavaScript.ExecuteJavaScriptTool();
+      assert.include(
+          tool.parameters.properties.code.description,
+          '**CRITICAL** Code runs in an isolated world: it shares the page DOM, while globals, framework instances, and `customElements` defined by page scripts cannot be read.',
+      );
+    });
+
+    it('appends the isolated-world hint to stack-annotated ReferenceError output', async () => {
+      const tool = new AiAssistance.ExecuteJavaScript.ExecuteJavaScriptTool();
+      const wrappedCode = `async function ($0, data) {\n  try {\n    ${
+          defaultArgs.code}\n  } catch (error) {\n    return error;\n  }\n}`;
+      const referenceError = AiAssistance.EvaluateAction.EvaluateAction.stringifyError(
+          {
+            message: 'sap is not defined',
+            stack: 'ReferenceError: sap is not defined\n    at async <anonymous> (<anonymous>:3:18)',
+          },
+          wrappedCode,
+      );
+      const response = await tool.handler(defaultArgs, createContext(referenceError));
+
+      assertIsResult(response);
+      assert.strictEqual(
+          response.result,
+          `Error: executing the line "const data = sap.ui.getCore();" failed with the following error:\nsap is not defined\n${
+              ISOLATED_WORLD_HINT}`,
+      );
+    });
+
+    it('appends the isolated-world hint to single-line ReferenceError output', async () => {
+      const tool = new AiAssistance.ExecuteJavaScript.ExecuteJavaScriptTool();
+      const referenceError =
+          AiAssistance.EvaluateAction.EvaluateAction.stringifyError({message: 'sap is not defined'}, defaultArgs.code);
+      const response = await tool.handler(defaultArgs, createContext(referenceError));
+
+      assertIsResult(response);
+      assert.strictEqual(response.result, `Error: sap is not defined\n${ISOLATED_WORLD_HINT}`);
+    });
+
+    it('leaves non-ReferenceError error output unchanged', async () => {
+      const tool = new AiAssistance.ExecuteJavaScript.ExecuteJavaScriptTool();
+      const typeError =
+          'Error: executing the line "el.foo()" failed with the following error:\nCannot read properties of null (reading \'foo\')';
+      const response = await tool.handler(defaultArgs, createContext(typeError));
+
+      assertIsResult(response);
+      assert.strictEqual(response.result, typeError);
+    });
+
+    it('leaves normal returned string data unchanged', async () => {
+      const tool = new AiAssistance.ExecuteJavaScript.ExecuteJavaScriptTool();
+      const returnedString = '\'Error: sap is not defined\'';
+      const response = await tool.handler(defaultArgs, createContext(returnedString));
+
+      assertIsResult(response);
+      assert.strictEqual(response.result, returnedString);
+    });
+  });
+
+  it('appends stop-retry guidance when execJs fails to resolve the remote object', async () => {
+    const tool = new AiAssistance.ExecuteJavaScript.ExecuteJavaScriptTool();
+    const context = createContext('');
+    context.execJs = sinon.stub().rejects(
+        new Error('Cannot execute JavaScript because remote object cannot be resolved'),
+    );
+
+    const response = await tool.handler(
+        {
+          explanation: 'Inspect page state',
+          title: 'Inspecting page state',
+          code: 'const data = document.title;',
+        },
+        context,
+    );
+
+    assertIsResult(response);
+    assert.isString(response.result);
+    assert.include(response.result, 'Error: Cannot execute JavaScript because remote object cannot be resolved\n');
+    assert.include(response.result, 'Do not retry executeJavaScript');
+  });
+
+  describe('CSSStyleDeclaration hint', () => {
+    const CSS_STYLE_DECLARATION_V2_HINT =
+        'To inspect CSS styles for an element, load the `styling` skill with `learnSkills` if it is not loaded yet, then use `getStyles` with specific property names.';
+
+    const defaultArgs = {
+      explanation: 'Inspect element styles',
+      title: 'Inspecting element styles',
+      code: 'const data = getComputedStyle($0);',
+    };
+
+    it('warns against raw CSSStyleDeclaration objects in the code parameter description without V2 tool names', () => {
+      const tool = new AiAssistance.ExecuteJavaScript.ExecuteJavaScriptTool();
+      const {description} = tool.parameters.properties.code;
+      assert.include(description, 'getComputedStyle()');
+      assert.include(description, 'el.style');
+      assert.notInclude(description, 'learnSkills');
+      assert.notInclude(description, 'getStyles');
+    });
+
+    it('appends the V2 styling hint when an observation contains the CSSStyleDeclaration placeholder', async () => {
+      updateHostConfig({devToolsAiV2Architecture: {enabled: true}});
+      const tool = new AiAssistance.ExecuteJavaScript.ExecuteJavaScriptTool();
+      const observation = JSON.stringify({styles: AiAssistance.DOMHelpers.CSS_STYLE_DECLARATION_PLACEHOLDER});
+      const response = await tool.handler(defaultArgs, createContext(observation));
+
+      assertIsResult(response);
+      assert.strictEqual(response.result, `${observation}\n${CSS_STYLE_DECLARATION_V2_HINT}`);
+    });
+
+    it('leaves an observation containing the CSSStyleDeclaration placeholder unchanged in V1', async () => {
+      const tool = new AiAssistance.ExecuteJavaScript.ExecuteJavaScriptTool();
+      const observation = JSON.stringify({styles: AiAssistance.DOMHelpers.CSS_STYLE_DECLARATION_PLACEHOLDER});
+      const response = await tool.handler(defaultArgs, createContext(observation));
+
+      assertIsResult(response);
+      assert.strictEqual(response.result, observation);
+      assert.notInclude(response.result, 'learnSkills');
+      assert.notInclude(response.result, 'getStyles');
+    });
+
+    it('leaves a normal JSON observation unchanged in V2', async () => {
+      updateHostConfig({devToolsAiV2Architecture: {enabled: true}});
+      const tool = new AiAssistance.ExecuteJavaScript.ExecuteJavaScriptTool();
+      const observation = '{"display":"flex"}';
+      const response = await tool.handler(defaultArgs, createContext(observation));
+
+      assertIsResult(response);
+      assert.strictEqual(response.result, observation);
+    });
+  });
+
+  describe('missing top-level data hint', () => {
+    const MISSING_TOP_LEVEL_DATA_HINT =
+        'No top-level `data` variable was assigned. Assign a top-level `data` variable directly (use top-level `await` instead of `.then()` or an IIFE; do not rely on inner `return` statements, bare expressions, or `data` declared inside a block).';
+
+    async function runSnippet(
+        code: string,
+        options?: {approved?: boolean},
+        observation = 'undefined',
+        ): Promise<string> {
+      const tool = new AiAssistance.ExecuteJavaScript.ExecuteJavaScriptTool();
+      const response = await tool.handler(
+          {
+            explanation: 'Inspect element',
+            title: 'Inspecting element',
+            code,
+          },
+          createContext(observation),
+          options,
+      );
+      assertIsResult(response);
+      if (typeof response.result !== 'string') {
+        assert.fail('Expected string result');
+      }
+      return response.result;
+    }
+
+    it('documents top-level await and top-level data constraints in the code parameter description', () => {
+      const tool = new AiAssistance.ExecuteJavaScript.ExecuteJavaScriptTool();
+      const {description} = tool.parameters.properties.code;
+      assert.include(description, 'define a top-level `data` variable');
+      assert.include(description, '**CRITICAL** Top-level `await` works directly');
+      assert.include(description, 'IIFE');
+      assert.include(description, 'inner `return` statements');
+      assert.include(description, 'bare expression');
+    });
+
+    it('appends the missing top-level data hint for an unapproved bare expression', async () => {
+      const result = await runSnippet('document.title');
+      assert.strictEqual(result, `undefined\n${MISSING_TOP_LEVEL_DATA_HINT}`);
+    });
+
+    it('appends the missing top-level data hint for an unapproved arrow parameter named data', async () => {
+      const result = await runSnippet('data => data.id');
+      assert.strictEqual(result, `undefined\n${MISSING_TOP_LEVEL_DATA_HINT}`);
+    });
+
+    it('does not append the missing top-level data hint when unapproved top-level data evaluates to undefined',
+       async () => {
+         const result = await runSnippet('const data = $0?.dataset.missing;');
+         assert.strictEqual(result, 'undefined');
+       });
+
+    it('does not append the missing top-level data hint for an unapproved multiline top-level data assignment',
+       async () => {
+         const result = await runSnippet('const data =\n  $0?.dataset.missing;');
+         assert.strictEqual(result, 'undefined');
+       });
+
+    it('does not append the missing top-level data hint for unapproved uniformly indented top-level data', async () => {
+      const result = await runSnippet('  const el = $0;\n  const data = el?.id;');
+      assert.strictEqual(result, 'undefined');
+    });
+
+    it('does not append the missing top-level data hint for unapproved hoisted top-level data assigned in a branch',
+       async () => {
+         const result = await runSnippet('let data;\nif ($0) {\n  data = $0.dataset.missing;\n}');
+         assert.strictEqual(result, 'undefined');
+       });
+
+    it('appends the missing top-level data hint when hoisted top-level data is shadowed inside a branch', async () => {
+      const result = await runSnippet('let data;\nif ($0) {\n  const data = $0.id;\n}');
+      assert.strictEqual(result, `undefined\n${MISSING_TOP_LEVEL_DATA_HINT}`);
+    });
+
+    it('appends the missing top-level data hint when hoisted top-level data is assigned inside then', async () => {
+      const result = await runSnippet('let data;\ndoWork().then(r => { data = r; });');
+      assert.strictEqual(result, `undefined\n${MISSING_TOP_LEVEL_DATA_HINT}`);
+    });
+
+    it('appends the missing top-level data hint when hoisted top-level data is never assigned and only a data property is written',
+       async () => {
+         const result = await runSnippet('let data;\ntextNode.data = \'x\';');
+         assert.strictEqual(result, `undefined\n${MISSING_TOP_LEVEL_DATA_HINT}`);
+       });
+
+    it('does not append the missing top-level data hint for an approved plain void mutation', async () => {
+      const result = await runSnippet('$0.style.color = \'red\';', {approved: true});
+      assert.strictEqual(result, 'undefined');
+    });
+
+    it('does not append the missing top-level data hint for an approved arrow callback with a bare return guard and regex groups',
+       async () => {
+         const result = await runSnippet(
+             'els.forEach(el => { if (!el) return; el.textContent = el.textContent.replace(/(foo)(bar)/, \'$1-$2\'); });',
+             {approved: true},
+         );
+         assert.strictEqual(result, 'undefined');
+       });
+
+    it('does not append the missing top-level data hint for an approved semicolon-less bare return across lines',
+       async () => {
+         const result = await runSnippet('if (!el)\n  return\nel.click();', {approved: true});
+         assert.strictEqual(result, 'undefined');
+       });
+
+    it('does not append the missing top-level data hint for an approved mutation containing return in a string literal',
+       async () => {
+         const result = await runSnippet('$0.textContent = \'click to return home\';', {approved: true});
+         assert.strictEqual(result, 'undefined');
+       });
+
+    it('appends the missing top-level data hint for an approved IIFE with an inner value return', async () => {
+      const result = await runSnippet('(function() { $0.click(); return $0.id; })()', {approved: true});
+      assert.strictEqual(result, `undefined\n${MISSING_TOP_LEVEL_DATA_HINT}`);
+    });
+
+    it('appends the missing top-level data hint for approved nested const data', async () => {
+      const result = await runSnippet('if ($0) {\n  const data = $0.id;\n}', {approved: true});
+      assert.strictEqual(result, `undefined\n${MISSING_TOP_LEVEL_DATA_HINT}`);
+    });
+
+    it('appends the missing top-level data hint for an approved un-awaited async IIFE assigning bare data', async () => {
+      const result = await runSnippet(
+          '(async () => {\n  $0.click();\n  await new Promise(r => setTimeout(r, 100));\n  data = {id: $0.id};\n})();',
+          {approved: true},
+      );
+      assert.strictEqual(result, `undefined\n${MISSING_TOP_LEVEL_DATA_HINT}`);
+    });
+
+    it('appends the missing top-level data hint for an approved un-awaited then chain', async () => {
+      const result = await runSnippet('doWork().then(r => { console.log(r); });', {approved: true});
+      assert.strictEqual(result, `undefined\n${MISSING_TOP_LEVEL_DATA_HINT}`);
+    });
+
+    it('does not append the missing top-level data hint when the observation is not undefined', async () => {
+      const result = await runSnippet('(function() { return document.title; })()', undefined, '\'ok\'');
+      assert.strictEqual(result, '\'ok\'');
+    });
+  });
+
   describe('origin locking', () => {
-    function createContext(originLock: AiAssistance.Tool.OriginLockState) {
+    function createContext(
+        originLock: AiAssistance.Tool.OriginLockState,
+        executionNode: SDK.DOMModel.DOMNode|null = element,
+    ) {
+      const getExecutionContextNode = sinon.stub().returns(executionNode);
       const mockExecJs = sinon.stub().resolves('{"success": true}');
       const mockScope = {
         install: sinon.stub().resolves(),
@@ -696,12 +994,14 @@ const data = ads.map(el => ({tag: el.tagName, id: el.id, class: el.className}));
       };
       return {
         context: {
-          getExecutionContextNode: () => element,
+          getExecutionContextNode,
           execJs: mockExecJs,
-          changeManager: new AiAssistance.ChangeManager.ChangeManager(),
+          changeManager:
+              new AiAssistance.ChangeManager.ChangeManager(sinon.createStubInstance(SDK.TargetManager.TargetManager)),
           createExtensionScope: sinon.stub().returns(mockScope),
           getOriginLock: () => originLock,
         },
+        getExecutionContextNode,
         mockExecJs,
       };
     }
@@ -733,7 +1033,11 @@ const data = ads.map(el => ({tag: el.tagName, id: el.id, class: el.className}));
 
       const response = await tool.handler(defaultArgs, context);
 
-      assertIsError(response, 'Error: Cannot execute JavaScript on cross-origin target.');
+      assertIsError(response);
+      assert.match(response.error, /^Error: Cannot execute JavaScript on cross-origin target\./);
+      assert.include(response.error, 'https://victim.example');
+      assert.notInclude(response.error, 'attacker.example');
+      assert.include(response.error, 'Do not retry executeJavaScript');
       sinon.assert.notCalled(mockExecJs);
     });
 
@@ -745,7 +1049,10 @@ const data = ads.map(el => ({tag: el.tagName, id: el.id, class: el.className}));
 
       const response = await tool.handler(defaultArgs, context);
 
-      assertIsError(response, 'Error: Cannot execute JavaScript on cross-origin target.');
+      assertIsError(response);
+      assert.include(response.error, 'no valid security origin');
+      assert.include(response.error, 'Do not retry executeJavaScript');
+      assert.notInclude(response.error, 'cross-origin');
       sinon.assert.notCalled(mockExecJs);
     });
 
@@ -757,38 +1064,55 @@ const data = ads.map(el => ({tag: el.tagName, id: el.id, class: el.className}));
 
       const response = await tool.handler(defaultArgs, context);
 
-      assertIsError(response, 'Error: Cannot execute JavaScript on cross-origin target.');
+      assertIsError(response);
+      assert.include(response.error, 'no valid security origin');
+      assert.include(response.error, 'Do not retry executeJavaScript');
+      assert.notInclude(response.error, 'cross-origin');
       sinon.assert.notCalled(mockExecJs);
     });
 
     it('returns error when origin lock is not established', async () => {
       const tool = new AiAssistance.ExecuteJavaScript.ExecuteJavaScriptTool();
-      const {context, mockExecJs} = createContext({status: 'UNINITIALIZED'});
+      const {context, getExecutionContextNode, mockExecJs} = createContext({status: 'UNINITIALIZED'}, null);
 
       const response = await tool.handler(defaultArgs, context);
 
-      assertIsError(response, 'Error: Cannot execute JavaScript on cross-origin target.');
+      assertIsError(
+          response,
+          'Error: No origin established for this conversation. Do not retry executeJavaScript; ask the user to start a new chat.',
+      );
+      sinon.assert.notCalled(getExecutionContextNode);
       sinon.assert.notCalled(mockExecJs);
     });
 
     it('returns error when cross-origin navigation occurred', async () => {
       const tool = new AiAssistance.ExecuteJavaScript.ExecuteJavaScriptTool();
-      const {context, mockExecJs} = createContext({status: 'BLOCKED_BY_NAVIGATION'});
+      const {context, getExecutionContextNode, mockExecJs} = createContext({status: 'BLOCKED_BY_NAVIGATION'}, null);
 
       const response = await tool.handler(defaultArgs, context);
 
-      assertIsError(response, 'Error: Cannot execute JavaScript on cross-origin target.');
+      assertIsError(
+          response,
+          'Error: Cross-origin access blocked due to navigation. Do not retry executeJavaScript; ask the user to start a new chat.',
+      );
+      sinon.assert.notCalled(getExecutionContextNode);
       sinon.assert.notCalled(mockExecJs);
     });
 
     it('returns error when established origin is opaque', async () => {
       const tool = new AiAssistance.ExecuteJavaScript.ExecuteJavaScriptTool();
-      const {context, mockExecJs} =
-          createContext({status: 'ESTABLISHED_ORIGIN', origin: SDK.SecurityOrigin.SecurityOrigin.createUniqueOpaque()});
+      const {context, getExecutionContextNode, mockExecJs} = createContext(
+          {status: 'ESTABLISHED_ORIGIN', origin: SDK.SecurityOrigin.SecurityOrigin.createUniqueOpaque()},
+          null,
+      );
 
       const response = await tool.handler(defaultArgs, context);
 
-      assertIsError(response, 'Error: Cannot execute JavaScript on cross-origin target.');
+      assertIsError(
+          response,
+          'Error: No origin available or not allowed. Do not retry executeJavaScript; ask the user to start a new chat.',
+      );
+      sinon.assert.notCalled(getExecutionContextNode);
       sinon.assert.notCalled(mockExecJs);
     });
   });

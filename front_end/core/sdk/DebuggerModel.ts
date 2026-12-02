@@ -661,6 +661,21 @@ export class DebuggerModel extends SDKModel<EventTypes> {
   }
 
   /**
+   * Call this after running code in the paused target that can assign to variables (e.g. a console evaluation).
+   * The scope chains of the paused call frames are re-fetched on demand afterwards. Listeners are expected to
+   * recompute whatever they derived from a scope chain, similar to what happens after a step.
+   */
+  invalidateScopeChains(): void {
+    const callFrames = this.#debuggerPausedDetails?.callFrames ?? [];
+    for (const callFrame of callFrames) {
+      callFrame.markScopeChainStale();
+    }
+    if (callFrames.length > 0) {
+      this.dispatchEventToListeners(Events.ScopeChainsInvalidated, this);
+    }
+  }
+
+  /**
    * @returns null if the pause was presented, or the step to issue instead, as decided by the before-paused callback.
    */
   private async setDebuggerPausedDetails(debuggerPausedDetails: DebuggerPausedDetails): Promise<AutoStep|null> {
@@ -739,14 +754,11 @@ export class DebuggerModel extends SDKModel<EventTypes> {
   }
 
   parsedScriptSource(scriptId: Protocol.Runtime.ScriptId, sourceURL: Platform.DevToolsPath.UrlString, startLine: number,
-                     startColumn: number, endLine: number, endColumn: number,
-                     // TODO(crbug.com/1172300) Ignored during the jsdoc to ts migration
-                     // eslint-disable-next-line @typescript-eslint/no-explicit-any
-                     executionContextId: number, hash: string, executionContextAuxData: any,
-                     sourceMapURL: string|undefined, hasSourceURLComment: boolean, hasSyntaxError: boolean,
-                     length: number, isModule: boolean|null, originStackTrace: Protocol.Runtime.StackTrace|null,
-                     codeOffset: number|null, scriptLanguage: string|null,
-                     debugSymbols: Protocol.Debugger.DebugSymbols[]|null,
+                     startColumn: number, endLine: number, endColumn: number, executionContextId: number, hash: string,
+                     executionContextAuxData: Record<string, unknown>|null|undefined, sourceMapURL: string|undefined,
+                     hasSourceURLComment: boolean, hasSyntaxError: boolean, length: number, isModule: boolean|null,
+                     originStackTrace: Protocol.Runtime.StackTrace|null, codeOffset: number|null,
+                     scriptLanguage: string|null, debugSymbols: Protocol.Debugger.DebugSymbols[]|null,
                      embedderName: Platform.DevToolsPath.UrlString|null, buildId: string|null): Script {
     const knownScript = this.#scripts.get(scriptId);
     if (knownScript) {
@@ -1067,6 +1079,7 @@ export enum Events {
   GlobalObjectCleared = 'GlobalObjectCleared',
   CallFrameSelected = 'CallFrameSelected',
   DebuggerIsReadyToPause = 'DebuggerIsReadyToPause',
+  ScopeChainsInvalidated = 'ScopeChainsInvalidated',
   /* eslint-enable @typescript-eslint/naming-convention */
 }
 
@@ -1081,6 +1094,7 @@ export interface EventTypes {
   [Events.CallFrameSelected]: DebuggerModel;
   [Events.DebuggerIsReadyToPause]: DebuggerModel;
   [Events.DebugInfoAttached]: Script;
+  [Events.ScopeChainsInvalidated]: DebuggerModel;
 }
 
 class DebuggerDispatcher implements ProtocolProxyApi.DebuggerDispatcher {
@@ -1261,7 +1275,9 @@ export class CallFrame {
   readonly script: Script;
   payload: Protocol.Debugger.CallFrame;
   readonly #location: Location;
-  readonly #scopeChain: Scope[];
+  /** Shared with the virtual call frames of this call frame, as they share the payload. */
+  #scopeChainState: {stale: boolean, refetch?: Promise<void>} = {stale: false};
+  #scopes?: {payload: Protocol.Debugger.Scope[], chain: Scope[]};
   readonly inlineFrameIndex: number;
   readonly functionName: string;
   readonly #functionLocation: Location|undefined;
@@ -1277,14 +1293,10 @@ export class CallFrame {
     this.script = script;
     this.payload = payload;
     this.#location = Location.fromPayload(debuggerModel, payload.location, inlineFrameIndex);
-    this.#scopeChain = [];
     this.inlineFrameIndex = inlineFrameIndex || 0;
     this.functionName = functionName ?? payload.functionName;
     this.canBeRestarted = Boolean(payload.canBeRestarted);
     this.exception = exception;
-    for (let i = 0; i < payload.scopeChain.length; ++i) {
-      this.#scopeChain.push(new Scope(this, i));
-    }
     if (payload.functionLocation) {
       this.#functionLocation = Location.fromPayload(debuggerModel, payload.functionLocation);
     }
@@ -1308,15 +1320,50 @@ export class CallFrame {
   }
 
   createVirtualCallFrame(inlineFrameIndex: number, name: string): CallFrame {
-    return new CallFrame(this.debuggerModel, this.script, this.payload, inlineFrameIndex, name, this.exception);
+    const callFrame =
+        new CallFrame(this.debuggerModel, this.script, this.payload, inlineFrameIndex, name, this.exception);
+    callFrame.#scopeChainState = this.#scopeChainState;
+    return callFrame;
   }
 
   get id(): Protocol.Debugger.CallFrameId {
     return this.payload.callFrameId;
   }
 
+  /**
+   * Call this after running code in the paused target that can assign to variables. The scope chain V8
+   * reported with the pause is a snapshot, so it is re-fetched the next time it is requested.
+   */
+  markScopeChainStale(): void {
+    this.#scopeChainState.stale = true;
+  }
+
   async scopeChain(): Promise<Scope[]> {
-    return this.#scopeChain;
+    const state = this.#scopeChainState;
+    while (state.stale || state.refetch) {
+      if (!state.refetch) {
+        state.stale = false;
+        state.refetch = this.#refetchScopeChain();
+      }
+      await state.refetch;
+    }
+    const payload = this.payload.scopeChain;
+    if (this.#scopes?.payload !== payload) {
+      this.#scopes = {payload, chain: payload.map((_, ordinal) => new Scope(this, ordinal))};
+    }
+    return this.#scopes.chain;
+  }
+
+  async #refetchScopeChain(): Promise<void> {
+    try {
+      const response = await this.debuggerModel.agent.invoke_getScopeChain({callFrameId: this.id});
+      // Older backends don't support `Debugger.getScopeChain`. We stick with the scope chain we have then.
+      if (!response.getError()) {
+        this.payload.scopeChain = response.scopeChain;
+      }
+    } finally {
+      this.#scopeChainState.refetch = undefined;
+    }
   }
 
   thisObject(): RemoteObject|null {
@@ -1334,15 +1381,19 @@ export class CallFrame {
 
     const evaluateResponse = await this.debuggerModel.agent.invoke_evaluateOnCallFrame(
         {callFrameId: this.id, expression, silent: true, objectGroup: 'backtrace'});
-    if (evaluateResponse.getError() || evaluateResponse.exceptionDetails) {
+    if (evaluateResponse.getError()) {
+      return null;
+    }
+    if (evaluateResponse.exceptionDetails) {
+      this.debuggerModel.invalidateScopeChains();
       return null;
     }
     const response = await this.debuggerModel.agent.invoke_setReturnValue({newValue: evaluateResponse.result});
-    if (response.getError()) {
-      return null;
+    if (!response.getError()) {
+      this.#returnValue = this.debuggerModel.runtimeModel().createRemoteObject(evaluateResponse.result);
     }
-    this.#returnValue = this.debuggerModel.runtimeModel().createRemoteObject(evaluateResponse.result);
-    return this.#returnValue;
+    this.debuggerModel.invalidateScopeChains();
+    return response.getError() ? null : this.#returnValue;
   }
 
   location(): Location {

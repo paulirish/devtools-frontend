@@ -1,7 +1,6 @@
 // Copyright 2021 The Chromium Authors
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
-/* eslint-disable @devtools/no-imperative-dom-api */
 
 /*
  * Copyright (C) 2007, 2008 Apple Inc.  All rights reserved.
@@ -36,6 +35,9 @@
 // TODO(crbug.com/1172300) Ignored during the jsdoc to ts migration)
 /* eslint-disable @typescript-eslint/naming-convention */
 
+import '../../ui/components/buttons/buttons.js';
+import '../../ui/kit/kit.js';
+
 import * as Common from '../../core/common/common.js';
 import * as Host from '../../core/host/host.js';
 import * as i18n from '../../core/i18n/i18n.js';
@@ -49,14 +51,16 @@ import * as Logs from '../../models/logs/logs.js';
 import type * as NetworkTimeCalculator from '../../models/network_time_calculator/network_time_calculator.js';
 import * as StackTrace from '../../models/stack_trace/stack_trace.js';
 import * as NetworkForward from '../../panels/network/forward/forward.js';
-import * as Buttons from '../../ui/components/buttons/buttons.js';
-import {createIcon} from '../../ui/kit/kit.js';
+import * as Tooltips from '../../ui/components/tooltips/tooltips.js';
 import * as DataGrid from '../../ui/legacy/components/data_grid/data_grid.js';
 import * as PerfUI from '../../ui/legacy/components/perf_ui/perf_ui.js';
 import * as Components from '../../ui/legacy/components/utils/utils.js';
 import * as UI from '../../ui/legacy/legacy.js';
-import {render} from '../../ui/lit/lit.js';
+import {Directives, html, type LitTemplate, nothing, render} from '../../ui/lit/lit.js';
+import * as VisualLogging from '../../ui/visual_logging/visual_logging.js';
 import {PanelUtils} from '../utils/utils.js';
+
+const {classMap, ifDefined} = Directives;
 
 const UIStrings = {
   /**
@@ -354,6 +358,26 @@ const UIStrings = {
    * from the Console.
    */
   requestOriginatedFromConsole: 'Request originated from Console',
+  /**
+   * @description Title of a section in the ad provenance tooltip in the Network panel. Lists the ad script(s)
+   * responsible for initiating this request.
+   */
+  creatorAdScriptAncestry: 'Creator ad script ancestry',
+  /**
+   * @description Title of a section in the ad provenance tooltip in the Network panel. The filter list rule that
+   * flagged the root script in 'Creator ad script ancestry' as an ad.
+   */
+  rootScriptFilterListRule: 'Root script filter list rule',
+  /**
+   * @description Title of a section in the ad provenance tooltip in the Network panel. The filter list rule that
+   * directly matched this request's URL.
+   */
+  filterListRule: 'Filter list rule',
+  /**
+   * @description Title of a section in the ad provenance tooltip in the Network panel when the request was
+   * identified as ad-related, but no provenance data is available.
+   */
+  noProvenanceAvailable: 'No provenance data is available',
 
 } as const;
 const str_ = i18n.i18n.registerUIStrings('panels/network/NetworkDataGridNode.ts', UIStrings);
@@ -417,17 +441,17 @@ export interface NetworkLogViewInterface extends Common.EventTarget.EventTarget<
 }
 
 export class NetworkNode extends DataGrid.SortableDataGrid.SortableDataGridNode<NetworkNode> {
-  private readonly parentViewInternal: NetworkLogViewInterface;
-  private isHovered: boolean;
-  private showingInitiatorChainInternal: boolean;
-  private requestOrFirstKnownChildRequestInternal: SDK.NetworkRequest.NetworkRequest|null;
+  readonly #parentViewInternal: NetworkLogViewInterface;
+  #isHovered: boolean;
+  #showingInitiatorChainInternal: boolean;
+  #requestOrFirstKnownChildRequestInternal: SDK.NetworkRequest.NetworkRequest|null;
 
   constructor(parentView: NetworkLogViewInterface) {
     super({});
-    this.parentViewInternal = parentView;
-    this.isHovered = false;
-    this.showingInitiatorChainInternal = false;
-    this.requestOrFirstKnownChildRequestInternal = null;
+    this.#parentViewInternal = parentView;
+    this.#isHovered = false;
+    this.#showingInitiatorChainInternal = false;
+    this.#requestOrFirstKnownChildRequestInternal = null;
   }
 
   displayName(): string {
@@ -495,7 +519,7 @@ export class NetworkNode extends DataGrid.SortableDataGrid.SortableDataGridNode<
       return;
     }
     element.style.backgroundColor = `var(${this.backgroundColor()})`;
-    this.parentViewInternal.stylesChanged();
+    this.#parentViewInternal.stylesChanged();
   }
 
   override setStriped(isStriped: boolean): void {
@@ -506,46 +530,46 @@ export class NetworkNode extends DataGrid.SortableDataGrid.SortableDataGridNode<
   override select(suppressSelectedEvent?: boolean): void {
     super.select(suppressSelectedEvent);
     this.updateBackgroundColor();
-    this.parentViewInternal.updateNodeSelectedClass(/* isSelected */ true);
+    this.#parentViewInternal.updateNodeSelectedClass(/* isSelected */ true);
   }
 
   override deselect(suppressSelectedEvent?: boolean): void {
     super.deselect(suppressSelectedEvent);
     this.updateBackgroundColor();
-    this.parentViewInternal.updateNodeSelectedClass(/* isSelected */ false);
+    this.#parentViewInternal.updateNodeSelectedClass(/* isSelected */ false);
   }
 
   parentView(): NetworkLogViewInterface {
-    return this.parentViewInternal;
+    return this.#parentViewInternal;
   }
 
   hovered(): boolean {
-    return this.isHovered;
+    return this.#isHovered;
   }
 
   showingInitiatorChain(): boolean {
-    return this.showingInitiatorChainInternal;
+    return this.#showingInitiatorChainInternal;
   }
 
   override nodeSelfHeight(): number {
-    return this.parentViewInternal.rowHeight();
+    return this.#parentViewInternal.rowHeight();
   }
 
   setHovered(hovered: boolean, showInitiatorChain: boolean): void {
-    if (this.isHovered === hovered && this.showingInitiatorChainInternal === showInitiatorChain) {
+    if (this.#isHovered === hovered && this.#showingInitiatorChainInternal === showInitiatorChain) {
       return;
     }
-    if (this.isHovered !== hovered) {
-      this.isHovered = hovered;
+    if (this.#isHovered !== hovered) {
+      this.#isHovered = hovered;
       if (this.attached()) {
         this.element().classList.toggle('hover', hovered);
       }
     }
-    if (this.showingInitiatorChainInternal !== showInitiatorChain) {
-      this.showingInitiatorChainInternal = showInitiatorChain;
+    if (this.#showingInitiatorChainInternal !== showInitiatorChain) {
+      this.#showingInitiatorChainInternal = showInitiatorChain;
       this.showingInitiatorChainChanged();
     }
-    this.parentViewInternal.stylesChanged();
+    this.#parentViewInternal.stylesChanged();
     this.updateBackgroundColor();
   }
 
@@ -570,17 +594,17 @@ export class NetworkNode extends DataGrid.SortableDataGrid.SortableDataGridNode<
 
   override clearFlatNodes(): void {
     super.clearFlatNodes();
-    this.requestOrFirstKnownChildRequestInternal = null;
+    this.#requestOrFirstKnownChildRequestInternal = null;
   }
 
   requestOrFirstKnownChildRequest(): SDK.NetworkRequest.NetworkRequest|null {
-    if (this.requestOrFirstKnownChildRequestInternal) {
-      return this.requestOrFirstKnownChildRequestInternal;
+    if (this.#requestOrFirstKnownChildRequestInternal) {
+      return this.#requestOrFirstKnownChildRequestInternal;
     }
     let request = this.request();
     if (request || !this.hasChildren()) {
-      this.requestOrFirstKnownChildRequestInternal = request;
-      return this.requestOrFirstKnownChildRequestInternal;
+      this.#requestOrFirstKnownChildRequestInternal = request;
+      return this.#requestOrFirstKnownChildRequestInternal;
     }
 
     let firstChildRequest: (SDK.NetworkRequest.NetworkRequest|null)|null = null;
@@ -591,8 +615,8 @@ export class NetworkNode extends DataGrid.SortableDataGrid.SortableDataGridNode<
         firstChildRequest = request;
       }
     }
-    this.requestOrFirstKnownChildRequestInternal = firstChildRequest;
-    return this.requestOrFirstKnownChildRequestInternal;
+    this.#requestOrFirstKnownChildRequestInternal = firstChildRequest;
+    return this.#requestOrFirstKnownChildRequestInternal;
   }
 }
 
@@ -631,36 +655,275 @@ function isFirstPrimaryColumn(dataGrid: DataGrid.DataGrid.DataGridImpl<unknown>|
   return firstPrimary.id === columnId;
 }
 
-export class NetworkRequestNode extends NetworkNode {
-  private initiatorCell: Element|null;
-  private requestInternal: SDK.NetworkRequest.NetworkRequest;
-  private readonly isNavigationRequestInternal: boolean;
-  override selectable: boolean;
-  private isOnInitiatorPathInternal: boolean;
-  private isOnInitiatedPathInternal: boolean;
-  private linkifiedInitiatorAnchor?: HTMLElement;
+interface PrimaryCellViewInput {
+  icon: LitTemplate;
+  leftPadding: number;
+  isConsoleOriginated: boolean;
+  aiButton?: {iconName: string, title: string};
+  onAiButtonClick: () => void;
+  onDoubleClick: () => void;
+  onMouseDown: (button: number) => void;
+  onFocus: () => void;
+}
 
-  private static readonly requestNumberByRequest = new WeakMap<SDK.NetworkRequest.NetworkRequest, number>();
+/** A link to a URL, with an optional line and column. */
+interface UrlLink {
+  kind: 'url';
+  url: Platform.DevToolsPath.UrlString;
+  options?: Components.Linkifier.LinkifyURLOptions;
+}
+
+/** A link that reveals another network request. It shows the icon if `iconName` is set, and the text if not. */
+interface RevealLink {
+  kind: 'reveal';
+  text?: string;
+  iconName?: string;
+  title?: string;
+  className?: string;
+  jslogContext: string;
+  onClick: () => void;
+}
+
+/** A link to a script location. The linkifier keeps the link text in sync with source maps. */
+interface ScriptLocationLink {
+  kind: 'script-location';
+  linkifier: Components.Linkifier.Linkifier;
+  target: SDK.Target.Target|null;
+  /** If set, the link points to the top frame of this stack trace. */
+  stackTrace: Protocol.Runtime.StackTrace|null;
+  scriptId: Protocol.Runtime.ScriptId|null;
+  url: Platform.DevToolsPath.UrlString;
+  lineNumber?: number;
+  columnNumber?: number;
+}
+
+type CellLink = UrlLink|RevealLink|ScriptLocationLink;
+
+interface CellViewInput {
+  text: string;
+  title?: string;
+  subtitle?: string;
+  subtitleTitle?: string;
+  /** Shows the subtitle also when the grid uses small rows. */
+  subtitleAlwaysVisible?: boolean;
+  /** Renders the text as a link. */
+  onLinkClick?: () => void;
+  /** The visual logging context of the link. */
+  linkJslogContext?: string;
+  dimmed?: boolean;
+  /** A link that the view places after the text. */
+  link?: CellLink;
+  scriptInitiated?: boolean;
+  /** Set for the cell of a group node that shows the expand arrow. */
+  disclosure?: {leftPadding: number};
+  /** Set for the time cell of a request that a throttling rule slowed down. */
+  throttling?: {title: string, onClick: () => void};
+  /** Set for the first visible name, path or URL cell. This cell owns the icons and the row click handlers. */
+  primary?: PrimaryCellViewInput;
+  /** Set for the ad-related cell to show ad provenance details in a rich tooltip. */
+  adProvenance?: {
+    tooltipId: string,
+    target: SDK.Target.Target|null,
+    provenance?: Protocol.Network.AdProvenance,
+  };
+}
+
+// Prevents that a click on the AI button opens the request of the row.
+const stopPropagationInCapture = {
+  handleEvent: (event: Event) => event.stopPropagation(),
+  capture: true,
+};
+
+function renderCellLink(link: CellLink): LitTemplate {
+  switch (link.kind) {
+    case 'url':
+      return Components.Linkifier.Linkifier.renderLinkifiedUrl(link.url, link.options);
+    case 'reveal': {
+      const onClick = (event: Event): void => {
+        event.consume(true);
+        link.onClick();
+      };
+      // The data grid activates the selected row on Enter and Space. Consume these keys to reveal the linked request.
+      const onKeyDown = (event: KeyboardEvent): void => {
+        if (Platform.KeyboardUtilities.isEnterOrSpaceKey(event)) {
+          onClick(event);
+        }
+      };
+      const classes = `devtools-link text-button link-style ${link.className ?? ''}`;
+      // clang-format off
+      return html`
+        <button class=${classes} tabindex="-1" role="link" title=${ifDefined(link.title)}
+                aria-label=${ifDefined(link.iconName ? link.title : undefined)}
+                jslog=${VisualLogging.link(link.jslogContext).track({click: true})}
+                @click=${onClick} @keydown=${onKeyDown}>${link.iconName ?
+                  html`<devtools-icon name=${link.iconName}></devtools-icon>` : link.text}</button>`;
+      // clang-format on
+    }
+    case 'script-location':
+      // The linkifier owns the element, because it updates the link text when the live location changes.
+      return html`${
+          link.stackTrace ? link.linkifier.linkifyStackTraceTopFrame(link.target, link.stackTrace) :
+                            link.linkifier.linkifyScriptLocation(link.target, link.scriptId, link.url, link.lineNumber,
+                                                                 {columnNumber: link.columnNumber})}`;
+  }
+}
+
+const AD_SCRIPT_LINKIFIER_OPTIONS: Components.Linkifier.LinkifyOptions = {
+  jslogContext: 'ad-script',
+};
+
+const stopEventPropagation = (event: Event): void => {
+  event.stopPropagation();
+};
+
+function renderAdProvenanceTooltip(
+    adProvenance: NonNullable<CellViewInput['adProvenance']>,
+    ): LitTemplate {
+  const {tooltipId, provenance, target} = adProvenance;
+  const hasAncestry = Boolean(provenance?.adScriptAncestry?.ancestryChain.length);
+  // clang-format off
+  return html`
+    <devtools-tooltip
+      id=${tooltipId}
+      variant="rich"
+      @copy=${stopEventPropagation}
+      @mousedown=${stopEventPropagation}
+      @contextmenu=${stopEventPropagation}>
+      ${Tooltips.Tooltip.ifExpanded(() => html`
+        <div class="ad-provenance-tooltip">
+          ${provenance?.filterlistRule ? html`
+            <div class="ad-provenance-tooltip-title">${i18nString(UIStrings.filterListRule)}</div>
+            <div class="ad-provenance-tooltip-content ad-provenance-tooltip-rule">${provenance.filterlistRule}</div>
+          ` : nothing}
+          ${hasAncestry && provenance?.adScriptAncestry ? html`
+            <div class="ad-provenance-tooltip-title">${i18nString(UIStrings.creatorAdScriptAncestry)}</div>
+            <div class="ad-provenance-tooltip-content">
+              ${provenance.adScriptAncestry.ancestryChain.map(script => html`
+                <div>
+                  ${target ? UI.Widget.widget(Components.Linkifier.ScriptLocationLink, {
+                    target,
+                    scriptId: script.scriptId,
+                    sourceURL: script.name as Platform.DevToolsPath.UrlString,
+                    options: AD_SCRIPT_LINKIFIER_OPTIONS,
+                  }) : script.name}
+                </div>
+              `)}
+            </div>
+            ${provenance.adScriptAncestry.rootScriptFilterlistRule ? html`
+              <div class="ad-provenance-tooltip-title">${i18nString(UIStrings.rootScriptFilterListRule)}</div>
+              <div class="ad-provenance-tooltip-content ad-provenance-tooltip-rule">
+                ${provenance.adScriptAncestry.rootScriptFilterlistRule}
+              </div>
+            ` : nothing}
+          ` : nothing}
+          ${!hasAncestry && !provenance?.filterlistRule ? html`
+            <div class="ad-provenance-tooltip-title">${i18nString(UIStrings.noProvenanceAvailable)}</div>
+          ` : nothing}
+        </div>
+      `)}
+    </devtools-tooltip>`;
+  // clang-format on
+}
+
+const CELL_VIEW = (input: CellViewInput, _output: undefined, target: HTMLElement): void => {
+  const primary = input.primary;
+  const onAiButtonClick = {
+    handleEvent: (event: Event) => {
+      event.stopPropagation();
+      primary?.onAiButtonClick();
+    },
+    capture: true,
+  };
+  const classes = [];
+  if (input.dimmed) {
+    classes.push('network-dim-cell');
+  }
+  if (input.scriptInitiated) {
+    classes.push('network-script-initiated');
+  }
+  if (input.disclosure) {
+    classes.push('disclosure');
+  }
+  const attributes: Record<string, string|undefined> = {title: input.title};
+  if (primary) {
+    attributes.tabindex = '-1';
+  }
+  if (input.adProvenance) {
+    attributes['aria-details'] = input.adProvenance.tooltipId;
+  }
+  const leftPadding = (primary ?? input.disclosure)?.leftPadding;
+  if (leftPadding !== undefined) {
+    attributes.style = leftPadding ? `padding-left: ${leftPadding}px` : undefined;
+  }
+  // clang-format off
+  render(html`
+    ${primary?.icon ?? nothing}
+    ${primary?.isConsoleOriginated ? html`
+      <devtools-icon name="terminal" class="network-console-icon"
+                     title=${i18nString(UIStrings.requestOriginatedFromConsole)}></devtools-icon>` : nothing}
+    ${primary?.aiButton ? html`
+      <span class="ai-button-container">
+        <devtools-floating-button icon-name=${primary.aiButton.iconName} title=${primary.aiButton.title}
+                                  jslogcontext="ask-ai"
+                                  @click=${onAiButtonClick}
+                                  @dblclick=${stopPropagationInCapture}
+                                  @mousedown=${stopPropagationInCapture}></devtools-floating-button>
+      </span>` : nothing}
+    ${input.throttling ? html`
+      <devtools-icon name="watch" title=${input.throttling.title}
+                     @click=${input.throttling.onClick}></devtools-icon>` : nothing}
+    ${input.onLinkClick ? html`
+      <button class="devtools-link text-button link-style" tabindex="-1"
+              jslog=${VisualLogging.link(input.linkJslogContext).track({click: true})}
+              @click=${input.onLinkClick}>${input.text}</button>` : input.text}
+    ${input.link ? renderCellLink(input.link) : nothing}
+    ${input.subtitle !== undefined ? html`
+      <div class=${classMap({'network-cell-subtitle': true, 'always-visible': Boolean(input.subtitleAlwaysVisible)})}
+           title=${ifDefined(input.subtitleTitle)}>${input.subtitle}</div>` : nothing}
+    ${input.adProvenance ? renderAdProvenanceTooltip(input.adProvenance) : nothing}`,
+    target, {
+      container: {
+        classes,
+        attributes,
+        listeners: primary ? {
+          dblclick: () => primary.onDoubleClick(),
+          mousedown: event => primary.onMouseDown((event as MouseEvent).button),
+          focus: () => primary.onFocus(),
+        } : undefined,
+      },
+    });
+  // clang-format on
+};
+
+export class NetworkRequestNode extends NetworkNode {
+  #requestInternal: SDK.NetworkRequest.NetworkRequest;
+  readonly #isNavigationRequestInternal: boolean;
+  override selectable: boolean;
+  #isOnInitiatorPathInternal: boolean;
+  #isOnInitiatedPathInternal: boolean;
+
+  static readonly #requestNumberByRequest = new WeakMap<SDK.NetworkRequest.NetworkRequest, number>();
+  static #nextAdTooltipId = 0;
+  readonly #adTooltipId = `ad-provenance-tooltip-${++NetworkRequestNode.#nextAdTooltipId}`;
 
   constructor(parentView: NetworkLogViewInterface, request: SDK.NetworkRequest.NetworkRequest) {
     super(parentView);
-    this.initiatorCell = null;
-    this.requestInternal = request;
-    this.isNavigationRequestInternal = false;
+    this.#requestInternal = request;
+    this.#isNavigationRequestInternal = false;
     this.selectable = true;
-    this.isOnInitiatorPathInternal = false;
-    this.isOnInitiatedPathInternal = false;
+    this.#isOnInitiatorPathInternal = false;
+    this.#isOnInitiatedPathInternal = false;
   }
 
-  private static requestNumber(request: SDK.NetworkRequest.NetworkRequest): number {
-    const cachedRequestNumber = NetworkRequestNode.requestNumberByRequest.get(request);
+  static #requestNumber(request: SDK.NetworkRequest.NetworkRequest): number {
+    const cachedRequestNumber = NetworkRequestNode.#requestNumberByRequest.get(request);
     if (cachedRequestNumber !== undefined) {
       return cachedRequestNumber;
     }
 
     const requestNumber = Logs.NetworkLog.NetworkLog.instance().requests().indexOf(request) + 1;
     if (requestNumber > 0) {
-      NetworkRequestNode.requestNumberByRequest.set(request, requestNumber);
+      NetworkRequestNode.#requestNumberByRequest.set(request, requestNumber);
       return requestNumber;
     }
 
@@ -723,8 +986,8 @@ export class NetworkRequestNode extends NetworkNode {
       return !aRequest ? !bRequest ? 0 : -1 : 1;
     }
 
-    const aRequestNumber = NetworkRequestNode.requestNumber(aRequest);
-    const bRequestNumber = NetworkRequestNode.requestNumber(bRequest);
+    const aRequestNumber = NetworkRequestNode.#requestNumber(aRequest);
+    const bRequestNumber = NetworkRequestNode.#requestNumber(bRequest);
     return (aRequestNumber - bRequestNumber) || aRequest.identityCompare(bRequest);
   }
 
@@ -754,22 +1017,31 @@ export class NetworkRequestNode extends NetworkNode {
     if (!aRequest || !bRequest) {
       return !aRequest ? !bRequest ? 0 : -1 : 1;
     }
-    const aHasInitiatorCell = a instanceof NetworkRequestNode && a.initiatorCell;
-    const bHasInitiatorCell = b instanceof NetworkRequestNode && b.initiatorCell;
-    if (!aHasInitiatorCell || !bHasInitiatorCell) {
-      return !aHasInitiatorCell ? -1 : 1;
-    }
-    // `a` and `b` are guaranteed NetworkRequestNodes with present initiatorCell elements.
-    const networkRequestNodeA = (a);
-    const networkRequestNodeB = (b);
+    return NetworkRequestNode.#initiatorSortKey(aRequest).localeCompare(NetworkRequestNode.#initiatorSortKey(bRequest));
+  }
 
-    const aText = networkRequestNodeA.linkifiedInitiatorAnchor ?
-        networkRequestNodeA.linkifiedInitiatorAnchor.textContent || '' :
-        (networkRequestNodeA.initiatorCell as HTMLElement).title;
-    const bText = networkRequestNodeB.linkifiedInitiatorAnchor ?
-        networkRequestNodeB.linkifiedInitiatorAnchor.textContent || '' :
-        (networkRequestNodeB.initiatorCell as HTMLElement).title;
-    return aText.localeCompare(bText);
+  /**
+   * Returns the text that the initiator column sorts by. The text comes from
+   * the initiator data, so that the sort order does not depend on rendered cells.
+   */
+  static #initiatorSortKey(request: SDK.NetworkRequest.NetworkRequest): string {
+    const initiator = Logs.NetworkLog.NetworkLog.instance().initiatorInfoForRequest(request);
+    switch (initiator.type) {
+      case SDK.NetworkRequest.InitiatorType.SCRIPT: {
+        const name = Bindings.ResourceUtils.displayNameForURL(initiator.url);
+        return initiator.lineNumber === undefined ? name : `${name}:${initiator.lineNumber + 1}`;
+      }
+      case SDK.NetworkRequest.InitiatorType.REDIRECT:
+        return initiator.url;
+      case SDK.NetworkRequest.InitiatorType.PRELOAD:
+        return i18nString(UIStrings.preload);
+      case SDK.NetworkRequest.InitiatorType.PARSER:
+      case SDK.NetworkRequest.InitiatorType.SIGNED_EXCHANGE:
+      case SDK.NetworkRequest.InitiatorType.PREFLIGHT:
+        return '';
+      default:
+        return request.fromEarlyHints() ? i18nString(UIStrings.earlyHints) : i18nString(UIStrings.otherC);
+    }
   }
 
   static InitiatorAddressSpaceComparator(a: NetworkNode, b: NetworkNode): number {
@@ -1062,63 +1334,63 @@ export class NetworkRequestNode extends NetworkNode {
     return StackTrace.StackTrace.isConsoleOriginated(initiator.stack);
   }
 
-  private isConsoleOriginated(): boolean {
-    return NetworkRequestNode.isConsoleOriginated(this.requestInternal);
+  #isConsoleOriginated(): boolean {
+    return NetworkRequestNode.isConsoleOriginated(this.#requestInternal);
   }
 
   override showingInitiatorChainChanged(): void {
     const showInitiatorChain = this.showingInitiatorChain();
 
-    const initiatorGraph = Logs.NetworkLog.NetworkLog.instance().initiatorGraphForRequest(this.requestInternal);
+    const initiatorGraph = Logs.NetworkLog.NetworkLog.instance().initiatorGraphForRequest(this.#requestInternal);
     for (const request of initiatorGraph.initiators) {
-      if (request === this.requestInternal) {
+      if (request === this.#requestInternal) {
         continue;
       }
       const node = this.parentView().nodeForRequest(request);
       if (!node) {
         continue;
       }
-      node.setIsOnInitiatorPath(showInitiatorChain);
+      node.#setIsOnInitiatorPath(showInitiatorChain);
     }
     for (const request of initiatorGraph.initiated.keys()) {
-      if (request === this.requestInternal) {
+      if (request === this.#requestInternal) {
         continue;
       }
       const node = this.parentView().nodeForRequest(request);
       if (!node) {
         continue;
       }
-      node.setIsOnInitiatedPath(showInitiatorChain);
+      node.#setIsOnInitiatedPath(showInitiatorChain);
     }
   }
 
-  private setIsOnInitiatorPath(isOnInitiatorPath: boolean): void {
-    if (this.isOnInitiatorPathInternal === isOnInitiatorPath || !this.attached()) {
+  #setIsOnInitiatorPath(isOnInitiatorPath: boolean): void {
+    if (this.#isOnInitiatorPathInternal === isOnInitiatorPath || !this.attached()) {
       return;
     }
-    this.isOnInitiatorPathInternal = isOnInitiatorPath;
+    this.#isOnInitiatorPathInternal = isOnInitiatorPath;
     this.updateBackgroundColor();
   }
 
   override isOnInitiatorPath(): boolean {
-    return this.isOnInitiatorPathInternal;
+    return this.#isOnInitiatorPathInternal;
   }
 
-  private setIsOnInitiatedPath(isOnInitiatedPath: boolean): void {
-    if (this.isOnInitiatedPathInternal === isOnInitiatedPath || !this.attached()) {
+  #setIsOnInitiatedPath(isOnInitiatedPath: boolean): void {
+    if (this.#isOnInitiatedPathInternal === isOnInitiatedPath || !this.attached()) {
       return;
     }
-    this.isOnInitiatedPathInternal = isOnInitiatedPath;
+    this.#isOnInitiatedPathInternal = isOnInitiatedPath;
     this.updateBackgroundColor();
   }
 
   override isOnInitiatedPath(): boolean {
-    return this.isOnInitiatedPathInternal;
+    return this.#isOnInitiatedPathInternal;
   }
 
   override displayType(): string {
-    const mimeType = this.requestInternal.mimeType || this.requestInternal.requestContentType() || '';
-    const resourceType = this.requestInternal.resourceType();
+    const mimeType = this.#requestInternal.mimeType || this.#requestInternal.requestContentType() || '';
+    const resourceType = this.#requestInternal.resourceType();
     let simpleType = resourceType.name();
 
     if (resourceType === Common.ResourceType.resourceTypes.Other ||
@@ -1126,7 +1398,7 @@ export class NetworkRequestNode extends NetworkNode {
       simpleType = mimeType.replace(/^(application|image)\//, '');
     }
 
-    if (this.requestInternal.isRedirect()) {
+    if (this.#requestInternal.isRedirect()) {
       simpleType += ' / ' + i18nString(UIStrings.redirect);
     }
 
@@ -1134,206 +1406,208 @@ export class NetworkRequestNode extends NetworkNode {
   }
 
   override displayName(): string {
-    return this.requestInternal.name();
+    return this.#requestInternal.name();
   }
 
   override request(): SDK.NetworkRequest.NetworkRequest {
-    return this.requestInternal;
+    return this.#requestInternal;
   }
 
   override isNavigationRequest(): boolean {
-    const pageLoad = SDK.PageLoad.PageLoad.forRequest(this.requestInternal);
-    return pageLoad ? pageLoad.mainRequest === this.requestInternal : false;
+    const pageLoad = SDK.PageLoad.PageLoad.forRequest(this.#requestInternal);
+    return pageLoad ? pageLoad.mainRequest === this.#requestInternal : false;
   }
 
   override nodeSelfHeight(): number {
     return this.parentView().rowHeight();
   }
 
-  private isPrefetch(): boolean {
-    return this.requestInternal.resourceType() === Common.ResourceType.resourceTypes.Prefetch;
+  #isPrefetch(): boolean {
+    return this.#requestInternal.resourceType() === Common.ResourceType.resourceTypes.Prefetch;
   }
 
-  private isPreload(): boolean {
-    return this.requestInternal.isPreloadRequest();
+  #isPreload(): boolean {
+    return this.#requestInternal.isPreloadRequest();
   }
 
   throttlingConditions(): SDK.NetworkManager.AppliedNetworkConditions|undefined {
-    return SDK.NetworkManager.MultitargetNetworkManager.instance().appliedRequestConditions(this.requestInternal);
+    return SDK.NetworkManager.MultitargetNetworkManager.instance().appliedRequestConditions(this.#requestInternal);
   }
 
   override isWarning(): boolean {
-    return this.isFailed() && (this.isPrefetch() || this.isPreload());
+    return this.#isFailed() && (this.#isPrefetch() || this.#isPreload());
   }
 
   override isError(): boolean {
-    return this.isFailed() && !this.isPrefetch() && !this.isPreload();
+    return this.#isFailed() && !this.#isPrefetch() && !this.#isPreload();
   }
 
   override createCells(trElement: HTMLElement): void {
-    this.initiatorCell = null;
-
-    trElement.setAttribute('data-network-request-id', this.requestInternal.requestId());
+    trElement.setAttribute('data-network-request-id', this.#requestInternal.requestId());
     trElement.classList.toggle('network-throttled-row', Boolean(this.throttlingConditions()?.urlPattern));
     trElement.classList.toggle('network-warning-row', this.isWarning());
     trElement.classList.toggle('network-error-row', this.isError());
-    trElement.classList.toggle('network-navigation-row', this.isNavigationRequestInternal);
+    trElement.classList.toggle('network-navigation-row', this.#isNavigationRequestInternal);
     super.createCells(trElement);
     this.updateBackgroundColor();
   }
 
-  private setTextAndTitle(element: HTMLElement, text: string, title?: string): void {
-    UI.UIUtils.createTextChild(element, text);
-    UI.Tooltip.Tooltip.install(element, title || text);
+  #renderTextCell(cell: HTMLElement, text: string, title?: string): void {
+    CELL_VIEW({text, title: title || text}, undefined, cell);
   }
 
-  private setTextAndTitleAsLink(element: HTMLElement, cellText: string, titleText: string, handler: () => void): void {
-    const link = document.createElement('span');
-    link.classList.add('devtools-link');
-    link.textContent = cellText;
-    link.addEventListener('click', handler);
-    element.appendChild(link);
-    UI.Tooltip.Tooltip.install(element, titleText);
+  #renderIsAdRelatedCell(cell: HTMLElement): void {
+    const isAdRelated = this.#requestInternal.isAdRelated();
+    const text = isAdRelated.toLocaleString();
+    if (!isAdRelated) {
+      this.#renderTextCell(cell, text);
+      return;
+    }
+    const target = SDK.NetworkManager.NetworkManager.forRequest(this.#requestInternal)?.target() || null;
+    CELL_VIEW({
+      text,
+      adProvenance: {
+        tooltipId: this.#adTooltipId,
+        provenance: this.#requestInternal.adProvenance(),
+        target,
+      },
+    },
+              undefined, cell);
   }
 
   override renderCell(c: Element, columnId: string): void {
     const cell = (c as HTMLElement);
     switch (columnId) {
       case 'name': {
-        this.renderPrimaryCell(cell, columnId);
+        this.#renderPrimaryCell(cell, columnId);
         break;
       }
       case 'path': {
-        this.renderPrimaryCell(cell, columnId, this.requestInternal.pathname);
+        this.#renderPrimaryCell(cell, columnId, this.#requestInternal.pathname);
         break;
       }
       case 'url': {
-        this.renderPrimaryCell(cell, columnId, this.requestInternal.url());
+        this.#renderPrimaryCell(cell, columnId, this.#requestInternal.url());
         break;
       }
       case 'request-number': {
-        const requestNumber = NetworkRequestNode.requestNumber(this.requestInternal);
-        this.setTextAndTitle(cell, requestNumber ? String(requestNumber) : '');
+        const requestNumber = NetworkRequestNode.#requestNumber(this.#requestInternal);
+        this.#renderTextCell(cell, requestNumber ? String(requestNumber) : '');
         break;
       }
       case 'method': {
-        const preflightRequest = this.requestInternal.preflightRequest();
+        const preflightRequest = this.#requestInternal.preflightRequest();
         if (preflightRequest) {
-          this.setTextAndTitle(
-              cell, `${this.requestInternal.requestMethod} + `,
-              i18nString(UIStrings.sPreflight, {PH1: this.requestInternal.requestMethod}));
-          cell.appendChild(Components.Linkifier.Linkifier.linkifyRevealable(
-              preflightRequest, i18nString(UIStrings.preflight), undefined,
-              i18nString(UIStrings.selectPreflightRequest), undefined, 'preflight-request'));
+          CELL_VIEW({
+            text: `${this.#requestInternal.requestMethod} + `,
+            title: i18nString(UIStrings.sPreflight, {PH1: this.#requestInternal.requestMethod}),
+            link: {
+              kind: 'reveal',
+              text: i18nString(UIStrings.preflight),
+              title: i18nString(UIStrings.selectPreflightRequest),
+              jslogContext: 'preflight-request',
+              onClick: () => void Common.Revealer.reveal(preflightRequest),
+            },
+          },
+                    undefined, cell);
         } else {
-          this.setTextAndTitle(cell, this.requestInternal.requestMethod);
+          this.#renderTextCell(cell, this.#requestInternal.requestMethod);
         }
         break;
       }
       case 'status': {
-        this.renderStatusCell(cell);
+        this.#renderStatusCell(cell);
         break;
       }
       case 'protocol': {
-        this.renderProtocolCell(cell);
+        this.#renderProtocolCell(cell);
         break;
       }
       case 'scheme': {
-        this.setTextAndTitle(cell, this.requestInternal.scheme);
+        this.#renderTextCell(cell, this.#requestInternal.scheme);
         break;
       }
       case 'domain': {
-        this.setTextAndTitle(cell, this.requestInternal.domain);
+        this.#renderTextCell(cell, this.#requestInternal.domain);
         break;
       }
       case 'remote-address': {
-        this.setTextAndTitle(cell, this.requestInternal.remoteAddress());
+        this.#renderTextCell(cell, this.#requestInternal.remoteAddress());
         break;
       }
       case 'remote-address-space': {
-        this.renderAddressSpaceCell(cell, this.requestInternal.remoteAddressSpace());
+        this.#renderAddressSpaceCell(cell, this.#requestInternal.remoteAddressSpace());
         break;
       }
       case 'is-ad-related': {
-        this.setTextAndTitle(cell, this.requestInternal.isAdRelated().toLocaleString());
+        this.#renderIsAdRelatedCell(cell);
         break;
       }
       case 'is-preloaded': {
-        this.setTextAndTitle(cell, this.requestInternal.isLinkPreload().toLocaleString());
+        this.#renderTextCell(cell, this.#requestInternal.isLinkPreload().toLocaleString());
         break;
       }
       case 'render-blocking': {
-        this.renderRenderBlockingCell(cell);
+        this.#renderRenderBlockingCell(cell);
         break;
       }
       case 'cookies': {
-        this.setTextAndTitle(cell, this.arrayLength(this.requestInternal.includedRequestCookies()));
+        this.#renderTextCell(cell, this.#arrayLength(this.#requestInternal.includedRequestCookies()));
         break;
       }
       case 'set-cookies': {
-        this.setTextAndTitle(cell, this.arrayLength(this.requestInternal.nonBlockedResponseCookies()));
+        this.#renderTextCell(cell, this.#arrayLength(this.#requestInternal.nonBlockedResponseCookies()));
         break;
       }
       case 'priority': {
-        const priority = this.requestInternal.priority();
-        const initialPriority = this.requestInternal.initialPriority();
-        if (priority && initialPriority) {
-          this.setTextAndTitle(
-              cell,
-              PerfUI.NetworkPriorities.uiLabelForNetworkPriority(priority),
-              i18nString(
-                  UIStrings.initialPriorityToolTip,
-                  {
-                    PH1: PerfUI.NetworkPriorities.uiLabelForNetworkPriority(priority),
-                    PH2: PerfUI.NetworkPriorities.uiLabelForNetworkPriority(initialPriority),
-                  },
-                  ),
-          );
-        } else {
-          this.setTextAndTitle(cell, priority ? PerfUI.NetworkPriorities.uiLabelForNetworkPriority(priority) : '');
-        }
-        this.appendSubtitle(
-            cell, initialPriority ? PerfUI.NetworkPriorities.uiLabelForNetworkPriority(initialPriority) : '');
+        const priority = this.#requestInternal.priority();
+        const initialPriority = this.#requestInternal.initialPriority();
+        const text = priority ? PerfUI.NetworkPriorities.uiLabelForNetworkPriority(priority) : '';
+        const subtitle = initialPriority ? PerfUI.NetworkPriorities.uiLabelForNetworkPriority(initialPriority) : '';
+        const title = priority && initialPriority ?
+            i18nString(UIStrings.initialPriorityToolTip, {PH1: text, PH2: subtitle}) :
+            text;
+        CELL_VIEW({text, title, subtitle}, undefined, cell);
         break;
       }
       case 'connection-id': {
-        this.setTextAndTitle(cell, this.requestInternal.connectionId === '0' ? '' : this.requestInternal.connectionId);
+        this.#renderTextCell(cell,
+                             this.#requestInternal.connectionId === '0' ? '' : this.#requestInternal.connectionId);
         break;
       }
       case 'type': {
-        this.setTextAndTitle(cell, this.displayType());
+        this.#renderTextCell(cell, this.displayType());
         break;
       }
       case 'initiator': {
-        this.renderInitiatorCell(cell);
+        this.#renderInitiatorCell(cell);
         break;
       }
       case 'initiator-address-space': {
-        const clientSecurityState = this.requestInternal.clientSecurityState();
-        this.renderAddressSpaceCell(
-            cell,
-            clientSecurityState ? clientSecurityState.initiatorIPAddressSpace :
-                                  Protocol.Network.IPAddressSpace.Unknown);
+        const clientSecurityState = this.#requestInternal.clientSecurityState();
+        this.#renderAddressSpaceCell(cell,
+                                     clientSecurityState ? clientSecurityState.initiatorIPAddressSpace :
+                                                           Protocol.Network.IPAddressSpace.Unknown);
         break;
       }
       case 'size': {
-        this.renderSizeCell(cell);
+        this.#renderSizeCell(cell);
         break;
       }
       case 'time': {
-        this.renderTimeCell(cell);
+        this.#renderTimeCell(cell);
         break;
       }
       case 'timeline': {
-        this.setTextAndTitle(cell, '');
+        this.#renderTextCell(cell, '');
         break;
       }
       case 'has-overrides': {
-        this.setTextAndTitle(cell, this.requestInternal.overrideTypes.join(', '));
+        this.#renderTextCell(cell, this.#requestInternal.overrideTypes.join(', '));
         break;
       }
       case 'execution-context': {
-        this.renderExecutionContextCell(cell);
+        this.#renderExecutionContextCell(cell);
         break;
       }
       default: {
@@ -1343,123 +1617,120 @@ export class NetworkRequestNode extends NetworkNode {
           let headerValue = '';
           if (columnConfig.id.startsWith('request-header-')) {
             headerName = columnId.substring('request-header-'.length);
-            headerValue = this.requestInternal.requestHeaderValue(headerName) || '';
+            headerValue = this.#requestInternal.requestHeaderValue(headerName) || '';
           } else {
             headerName = columnId.substring('response-header-'.length);
-            headerValue = this.requestInternal.responseHeaderValue(headerName) || '';
+            headerValue = this.#requestInternal.responseHeaderValue(headerName) || '';
           }
-          this.setTextAndTitle(cell, headerValue);
+          this.#renderTextCell(cell, headerValue);
         } else {
-          this.setTextAndTitle(cell, '');
+          this.#renderTextCell(cell, '');
         }
         break;
       }
     }
   }
 
-  private arrayLength(array: unknown[]|null): string {
+  #arrayLength(array: unknown[]|null): string {
     return array ? String(array.length) : '';
   }
 
   override select(suppressSelectedEvent?: boolean): void {
     super.select(suppressSelectedEvent);
-    this.parentView().dispatchEventToListeners(Events.RequestSelected, this.requestInternal);
+    this.parentView().dispatchEventToListeners(Events.RequestSelected, this.#requestInternal);
   }
 
-  private openInNewTab(): void {
+  #openInNewTab(): void {
     // Only open URLs with web-safe schemes. Do not open privileged or other non-web-safe
     // schemes (such as `chrome:`, `devtools:`, `file:`, or `blob:devtools:`).
-    if (!Common.ParsedURL.hasWebSafeScheme(this.requestInternal.url())) {
+    if (!Common.ParsedURL.hasWebSafeScheme(this.#requestInternal.url())) {
       return;
     }
     Host.InspectorFrontendHost.InspectorFrontendHostInstance.openInNewTab(
-        this.requestInternal.url(), Components.Linkifier.openInNewTabInitiatorId(this.requestInternal));
+        this.#requestInternal.url(), Components.Linkifier.openInNewTabInitiatorId(this.#requestInternal));
   }
 
-  private isFailed(): boolean {
-    return PanelUtils.isFailedNetworkRequest(this.requestInternal);
+  #isFailed(): boolean {
+    return PanelUtils.isFailedNetworkRequest(this.#requestInternal);
   }
 
-  private renderPrimaryCell(cell: HTMLElement, columnId: string, text?: string): void {
+  #renderPrimaryCell(cell: HTMLElement, columnId: string, text = ''): void {
+    const input: CellViewInput = {text};
     const dataGrid = this.dataGrid as DataGrid.DataGrid.DataGridImpl<unknown>| null;
     if (isFirstPrimaryColumn(dataGrid, columnId)) {
-      const leftPadding = this.leftPadding ? this.leftPadding + 'px' : '';
-      cell.style.setProperty('padding-left', leftPadding);
-      cell.tabIndex = -1;
-      cell.addEventListener('dblclick', this.openInNewTab.bind(this), false);
-      cell.addEventListener('mousedown', (event: MouseEvent) => {
-        // When the request panel isn't visible yet, firing the RequestActivated event
-        // doesn't make it visible if no request is selected. So we'll select it first.
-        this.select();
-        // Only open panel on mousedown with left mouse button.
-        const showPanel = event.button ? RequestPanelBehavior.Unchanged : RequestPanelBehavior.ShowPanel;
-        this.parentView().dispatchEventToListeners(Events.RequestActivated, {showPanel});
-      });
-      cell.addEventListener('focus', () => this.parentView().resetFocus());
-
-      // render icons
-
-      const iconElement = PanelUtils.getIconForNetworkRequest(this.requestInternal);
-      // eslint-disable-next-line @devtools/no-lit-render-outside-of-view
-      render(iconElement, cell);
-
-      // render Console icon if this request originated from Console
-      if (this.isConsoleOriginated()) {
-        const consoleIcon = createIcon('terminal', 'network-console-icon');
-        UI.Tooltip.Tooltip.install(consoleIcon, i18nString(UIStrings.requestOriginatedFromConsole));
-        cell.appendChild(consoleIcon);
-      }
-
-      // render Ask AI button
-      const aiButtonContainer = this.createAiButtonIfAvailable();
-      if (aiButtonContainer) {
-        cell.appendChild(aiButtonContainer);
-      }
+      const actionRegistry = UI.ActionRegistry.ActionRegistry.instance();
+      const aiAction = actionRegistry.hasAction('drjones.network-floating-button') ?
+          actionRegistry.getAction('drjones.network-floating-button') :
+          undefined;
+      input.primary = {
+        icon: PanelUtils.getIconForNetworkRequest(this.#requestInternal),
+        leftPadding: this.leftPadding,
+        isConsoleOriginated: this.#isConsoleOriginated(),
+        aiButton: aiAction ? {iconName: AiAssistance.AiUtils.getIconName(), title: aiAction.title()} : undefined,
+        onAiButtonClick: () => {
+          this.select();
+          void aiAction?.execute();
+        },
+        onDoubleClick: () => this.#openInNewTab(),
+        onMouseDown: button => {
+          // When the request panel isn't visible yet, firing the RequestActivated event
+          // doesn't make it visible if no request is selected. So we'll select it first.
+          this.select();
+          // Only open panel on mousedown with left mouse button.
+          const showPanel = button ? RequestPanelBehavior.Unchanged : RequestPanelBehavior.ShowPanel;
+          this.parentView().dispatchEventToListeners(Events.RequestActivated, {showPanel});
+        },
+        onFocus: () => this.parentView().resetFocus(),
+      };
     }
 
     if (columnId === 'name') {
-      const name = Platform.StringUtilities.trimMiddle(this.requestInternal.name(), 100);
-      const networkManager = SDK.NetworkManager.NetworkManager.forRequest(this.requestInternal);
-      UI.UIUtils.createTextChild(cell, networkManager ? networkManager.target().decorateLabel(name) : name);
-      this.appendSubtitle(cell, this.requestInternal.path());
-      if (!this.requestInternal.url().startsWith('data')) {
+      const name = Platform.StringUtilities.trimMiddle(this.#requestInternal.name(), 100);
+      const networkManager = SDK.NetworkManager.NetworkManager.forRequest(this.#requestInternal);
+      input.text = networkManager ? networkManager.target().decorateLabel(name) : name;
+      input.subtitle = this.#requestInternal.path();
+      if (!this.#requestInternal.url().startsWith('data')) {
         // Show the URL as tooltip unless it's a data URL.
-        UI.Tooltip.Tooltip.install(cell, this.requestInternal.url());
+        input.title = this.#requestInternal.url();
       }
-    } else if (text) {
-      UI.UIUtils.createTextChild(cell, text);
     }
+    CELL_VIEW(input, undefined, cell);
   }
 
-  private renderStatusCell(cell: HTMLElement): void {
-    cell.classList.toggle(
-        'network-dim-cell', !this.isFailed() && (this.requestInternal.cached() || !this.requestInternal.statusCode));
+  #renderStatusCell(cell: HTMLElement): void {
+    const request = this.#requestInternal;
+    const input: CellViewInput = {
+      text: '',
+      dimmed: !this.#isFailed() && (request.cached() || !request.statusCode),
+    };
+    const setTextAndTitle = (text: string, title?: string): void => {
+      input.text = text;
+      input.title = title || text;
+    };
 
-    const corsErrorStatus = this.requestInternal.corsErrorStatus();
+    const corsErrorStatus = request.corsErrorStatus();
 
-    if (this.requestInternal.failed && !this.requestInternal.canceled && !this.requestInternal.wasBlocked() &&
-        !corsErrorStatus) {
+    if (request.failed && !request.canceled && !request.wasBlocked() && !corsErrorStatus) {
       const failText = i18nString(UIStrings.failed);
-      if (this.requestInternal.localizedFailDescription) {
-        UI.UIUtils.createTextChild(cell, failText);
-        this.appendSubtitle(cell, this.requestInternal.localizedFailDescription, true);
-        UI.Tooltip.Tooltip.install(cell, failText + ' ' + this.requestInternal.localizedFailDescription);
+      if (request.localizedFailDescription) {
+        setTextAndTitle(failText, failText + ' ' + request.localizedFailDescription);
+        input.subtitle = request.localizedFailDescription;
+        input.subtitleAlwaysVisible = true;
       } else {
-        this.setTextAndTitle(cell, failText);
+        setTextAndTitle(failText);
       }
-    } else if (this.requestInternal.statusCode && this.requestInternal.statusCode >= 400) {
-      const statusText = this.requestInternal.getInferredStatusText();
-      UI.UIUtils.createTextChild(cell, String(this.requestInternal.statusCode));
-      this.appendSubtitle(cell, statusText);
-      UI.Tooltip.Tooltip.install(cell, this.requestInternal.statusCode + ' ' + statusText);
-    } else if (!this.requestInternal.statusCode && this.requestInternal.parsedURL.isDataURL()) {
-      this.setTextAndTitle(cell, i18nString(UIStrings.data));
-    } else if (!this.requestInternal.statusCode && this.requestInternal.canceled) {
-      this.setTextAndTitle(cell, i18nString(UIStrings.canceled));
-    } else if (this.requestInternal.wasBlocked()) {
+    } else if (request.statusCode && request.statusCode >= 400) {
+      const statusText = request.getInferredStatusText();
+      setTextAndTitle(String(request.statusCode), request.statusCode + ' ' + statusText);
+      input.subtitle = statusText;
+    } else if (!request.statusCode && request.parsedURL.isDataURL()) {
+      setTextAndTitle(i18nString(UIStrings.data));
+    } else if (!request.statusCode && request.canceled) {
+      setTextAndTitle(i18nString(UIStrings.canceled));
+    } else if (request.wasBlocked()) {
       let reason = i18nString(UIStrings.other);
       let displayShowHeadersLink = false;
-      switch (this.requestInternal.blockedReason()) {
+      switch (request.blockedReason()) {
         case Protocol.Network.BlockedReason.Other:
           reason = i18nString(UIStrings.other);
           break;
@@ -1507,187 +1778,187 @@ export class NetworkRequestNode extends NetworkNode {
           break;
       }
       if (displayShowHeadersLink) {
-        this.setTextAndTitleAsLink(
-            cell, i18nString(UIStrings.blockeds, {PH1: reason}), i18nString(UIStrings.blockedTooltip), () => {
-              this.parentView().dispatchEventToListeners(Events.RequestActivated, {
-                showPanel: RequestPanelBehavior.ShowPanel,
-                tab: NetworkForward.UIRequestLocation.UIRequestTabs.HEADERS_COMPONENT,
-              });
-            });
+        setTextAndTitle(i18nString(UIStrings.blockeds, {PH1: reason}), i18nString(UIStrings.blockedTooltip));
+        input.linkJslogContext = 'headers-component';
+        input.onLinkClick = () => {
+          this.parentView().dispatchEventToListeners(Events.RequestActivated, {
+            showPanel: RequestPanelBehavior.ShowPanel,
+            tab: NetworkForward.UIRequestLocation.UIRequestTabs.HEADERS_COMPONENT,
+          });
+        };
       } else {
-        this.setTextAndTitle(cell, i18nString(UIStrings.blockeds, {PH1: reason}));
+        setTextAndTitle(i18nString(UIStrings.blockeds, {PH1: reason}));
       }
     } else if (corsErrorStatus) {
-      this.setTextAndTitle(
-          cell, i18nString(UIStrings.corsError),
-          i18nString(UIStrings.crossoriginResourceSharingErrorS, {PH1: corsErrorStatus.corsError}));
-    } else if (this.requestInternal.statusCode) {
-      UI.UIUtils.createTextChild(cell, String(this.requestInternal.statusCode));
-      const statusText = this.requestInternal.getInferredStatusText();
-      this.appendSubtitle(cell, statusText);
-      UI.Tooltip.Tooltip.install(cell, this.requestInternal.statusCode + ' ' + statusText);
-    } else if (this.requestInternal.statusText) {
-      this.setTextAndTitle(cell, this.requestInternal.statusText);
-    } else if (this.requestInternal.finished) {
-      this.setTextAndTitle(cell, i18nString(UIStrings.finished));
-    } else if (this.requestInternal.preserved) {
-      this.setTextAndTitle(cell, i18nString(UIStrings.unknown), i18nString(UIStrings.unknownExplanation));
+      setTextAndTitle(i18nString(UIStrings.corsError),
+                      i18nString(UIStrings.crossoriginResourceSharingErrorS, {PH1: corsErrorStatus.corsError}));
+    } else if (request.statusCode) {
+      const statusText = request.getInferredStatusText();
+      setTextAndTitle(String(request.statusCode), request.statusCode + ' ' + statusText);
+      input.subtitle = statusText;
+    } else if (request.statusText) {
+      setTextAndTitle(request.statusText);
+    } else if (request.finished) {
+      setTextAndTitle(i18nString(UIStrings.finished));
+    } else if (request.preserved) {
+      setTextAndTitle(i18nString(UIStrings.unknown), i18nString(UIStrings.unknownExplanation));
     } else {
-      this.setTextAndTitle(cell, i18nString(UIStrings.pendingq));
+      setTextAndTitle(i18nString(UIStrings.pendingq));
     }
+    CELL_VIEW(input, undefined, cell);
   }
 
-  private renderProtocolCell(cell: HTMLElement): void {
-    UI.UIUtils.createTextChild(cell, this.requestInternal.protocol);
+  #renderProtocolCell(cell: HTMLElement): void {
+    let title: string = this.#requestInternal.protocol;
 
-    switch (this.requestInternal.alternateProtocolUsage) {
+    switch (this.#requestInternal.alternateProtocolUsage) {
       case Protocol.Network.AlternateProtocolUsage.AlternativeJobWonWithoutRace: {
-        UI.Tooltip.Tooltip.install(cell, UIStrings.alternativeJobWonWithoutRace);
+        title = UIStrings.alternativeJobWonWithoutRace;
         break;
       }
 
       case Protocol.Network.AlternateProtocolUsage.AlternativeJobWonRace: {
-        UI.Tooltip.Tooltip.install(cell, UIStrings.alternativeJobWonRace);
+        title = UIStrings.alternativeJobWonRace;
         break;
       }
 
       case Protocol.Network.AlternateProtocolUsage.MainJobWonRace: {
-        UI.Tooltip.Tooltip.install(cell, UIStrings.mainJobWonRace);
+        title = UIStrings.mainJobWonRace;
         break;
       }
 
       case Protocol.Network.AlternateProtocolUsage.MappingMissing: {
-        UI.Tooltip.Tooltip.install(cell, UIStrings.mappingMissing);
+        title = UIStrings.mappingMissing;
         break;
       }
 
       case Protocol.Network.AlternateProtocolUsage.Broken: {
-        UI.Tooltip.Tooltip.install(cell, UIStrings.broken);
+        title = UIStrings.broken;
         break;
       }
 
       case Protocol.Network.AlternateProtocolUsage.DnsAlpnH3JobWonWithoutRace: {
-        UI.Tooltip.Tooltip.install(cell, UIStrings.dnsAlpnH3JobWonWithoutRace);
+        title = UIStrings.dnsAlpnH3JobWonWithoutRace;
         break;
       }
 
       case Protocol.Network.AlternateProtocolUsage.DnsAlpnH3JobWonRace: {
-        UI.Tooltip.Tooltip.install(cell, UIStrings.dnsAlpnH3JobWonRace);
-        break;
-      }
-
-      default: {
-        UI.Tooltip.Tooltip.install(cell, this.requestInternal.protocol);
+        title = UIStrings.dnsAlpnH3JobWonRace;
         break;
       }
     }
+    CELL_VIEW({text: this.#requestInternal.protocol, title}, undefined, cell);
   }
 
-  private renderRenderBlockingCell(cell: HTMLElement): void {
-    switch (this.requestInternal.renderBlockingBehavior()) {
+  #renderRenderBlockingCell(cell: HTMLElement): void {
+    let text = '';
+    switch (this.#requestInternal.renderBlockingBehavior()) {
       case Protocol.Network.RenderBlockingBehavior.Blocking:
-        UI.UIUtils.createTextChild(cell, i18nString(UIStrings.blocking));
+        text = i18nString(UIStrings.blocking);
         break;
       case Protocol.Network.RenderBlockingBehavior.InBodyParserBlocking:
-        UI.UIUtils.createTextChild(cell, i18nString(UIStrings.inBodyParserBlocking));
+        text = i18nString(UIStrings.inBodyParserBlocking);
         break;
       case Protocol.Network.RenderBlockingBehavior.NonBlocking:
-        UI.UIUtils.createTextChild(cell, i18nString(UIStrings.nonBlocking));
+        text = i18nString(UIStrings.nonBlocking);
         break;
       case Protocol.Network.RenderBlockingBehavior.NonBlockingDynamic:
-        UI.UIUtils.createTextChild(cell, i18nString(UIStrings.nonBlockingDynamic));
+        text = i18nString(UIStrings.nonBlockingDynamic);
         break;
       case Protocol.Network.RenderBlockingBehavior.PotentiallyBlocking:
-        UI.UIUtils.createTextChild(cell, i18nString(UIStrings.potentiallyBlocking));
-        break;
-      default:
-        UI.UIUtils.createTextChild(cell, '');
+        text = i18nString(UIStrings.potentiallyBlocking);
         break;
     }
+    CELL_VIEW({text}, undefined, cell);
   }
 
   #getLinkifierMetric(): Host.UserMetrics.Action|undefined {
-    if (this.requestInternal.resourceType().isStyleSheet()) {
+    if (this.#requestInternal.resourceType().isStyleSheet()) {
       return Host.UserMetrics.Action.StyleSheetInitiatorLinkClicked;
     }
     return undefined;
   }
 
-  private renderInitiatorCell(cell: HTMLElement): void {
-    this.initiatorCell = cell;
-    const request = this.requestInternal;
+  #renderInitiatorCell(cell: HTMLElement): void {
+    const request = this.#requestInternal;
     const initiator = Logs.NetworkLog.NetworkLog.instance().initiatorInfoForRequest(request);
 
-    const timing = request.timing;
-    if (timing?.pushStart) {
-      cell.appendChild(document.createTextNode(i18nString(UIStrings.push)));
-    }
+    const input: CellViewInput = {text: request.timing?.pushStart ? i18nString(UIStrings.push) : ''};
     switch (initiator.type) {
       case SDK.NetworkRequest.InitiatorType.PARSER: {
-        cell.appendChild(Components.Linkifier.Linkifier.linkifyURL(initiator.url, {
-          lineNumber: initiator.lineNumber,
-          columnNumber: initiator.columnNumber,
-          userMetric: this.#getLinkifierMetric(),
-        }));
-        this.appendSubtitle(cell, i18nString(UIStrings.parser));
+        input.link = {
+          kind: 'url',
+          url: initiator.url,
+          options: {
+            lineNumber: initiator.lineNumber,
+            columnNumber: initiator.columnNumber,
+            userMetric: this.#getLinkifierMetric(),
+          },
+        };
+        input.subtitle = i18nString(UIStrings.parser);
         break;
       }
 
       case SDK.NetworkRequest.InitiatorType.REDIRECT: {
-        UI.Tooltip.Tooltip.install(cell, initiator.url);
+        input.title = initiator.url;
         const redirectSource = (request.redirectSource() as SDK.NetworkRequest.NetworkRequest);
         console.assert(redirectSource !== null);
         if (this.parentView().nodeForRequest(redirectSource)) {
-          cell.appendChild(Components.Linkifier.Linkifier.linkifyRevealable(
-              redirectSource, Bindings.ResourceUtils.displayNameForURL(redirectSource.url()), undefined, undefined,
-              undefined, 'redirect-source-request'));
+          input.link = {
+            kind: 'reveal',
+            text: Platform.StringUtilities.trimMiddle(Bindings.ResourceUtils.displayNameForURL(redirectSource.url()),
+                                                      UI.UIUtils.MaxLengthForDisplayedURLs),
+            jslogContext: 'redirect-source-request',
+            onClick: () => void Common.Revealer.reveal(redirectSource),
+          };
         } else {
-          cell.appendChild(Components.Linkifier.Linkifier.linkifyURL(
-              redirectSource.url(), {jslogContext: 'redirect-source-request-url'}));
+          input.link = {kind: 'url', url: redirectSource.url(), options: {jslogContext: 'redirect-source-request-url'}};
         }
-        this.appendSubtitle(cell, i18nString(UIStrings.redirect));
+        input.subtitle = i18nString(UIStrings.redirect);
         break;
       }
 
       case SDK.NetworkRequest.InitiatorType.SCRIPT: {
-        const target = SDK.NetworkManager.NetworkManager.forRequest(request)?.target() || null;
-        const linkifier = this.parentView().linkifier();
-        if (initiator.stack?.callFrames.length) {
-          this.linkifiedInitiatorAnchor = linkifier.linkifyStackTraceTopFrame(target, initiator.stack);
-        } else {
-          this.linkifiedInitiatorAnchor = linkifier.linkifyScriptLocation(
-              target, initiator.scriptId, initiator.url, initiator.lineNumber, {columnNumber: initiator.columnNumber});
-        }
-        UI.Tooltip.Tooltip.install((this.linkifiedInitiatorAnchor), '');
-        cell.appendChild(this.linkifiedInitiatorAnchor);
-        this.appendSubtitle(cell,
-                            this.isConsoleOriginated() ? i18nString(UIStrings.console) : i18nString(UIStrings.script));
-        cell.classList.add('network-script-initiated');
+        input.link = {
+          kind: 'script-location',
+          linkifier: this.parentView().linkifier(),
+          target: SDK.NetworkManager.NetworkManager.forRequest(request)?.target() || null,
+          stackTrace: initiator.stack?.callFrames.length ? initiator.stack : null,
+          scriptId: initiator.scriptId,
+          url: initiator.url,
+          lineNumber: initiator.lineNumber,
+          columnNumber: initiator.columnNumber,
+        };
+        input.subtitle = this.#isConsoleOriginated() ? i18nString(UIStrings.console) : i18nString(UIStrings.script);
+        input.scriptInitiated = true;
         break;
       }
 
       case SDK.NetworkRequest.InitiatorType.PRELOAD: {
-        UI.Tooltip.Tooltip.install(cell, i18nString(UIStrings.preload));
-        cell.classList.add('network-dim-cell');
-        cell.appendChild(document.createTextNode(i18nString(UIStrings.preload)));
+        input.title = i18nString(UIStrings.preload);
+        input.dimmed = true;
+        input.text += i18nString(UIStrings.preload);
         break;
       }
 
       case SDK.NetworkRequest.InitiatorType.SIGNED_EXCHANGE: {
-        cell.appendChild(Components.Linkifier.Linkifier.linkifyURL(initiator.url));
-        this.appendSubtitle(cell, i18nString(UIStrings.signedexchange));
+        input.link = {kind: 'url', url: initiator.url};
+        input.subtitle = i18nString(UIStrings.signedexchange);
         break;
       }
 
       case SDK.NetworkRequest.InitiatorType.PREFLIGHT: {
-        cell.appendChild(document.createTextNode(i18nString(UIStrings.preflight)));
-        if (initiator.initiatorRequest) {
-          const icon = createIcon('arrow-up-down-circle');
-          const link = Components.Linkifier.Linkifier.linkifyRevealable(
-              initiator.initiatorRequest, icon, undefined, i18nString(UIStrings.selectTheRequestThatTriggered),
-              'trailing-link-icon', 'initator-request');
-          UI.ARIAUtils.setLabel(link, i18nString(UIStrings.selectTheRequestThatTriggered));
-          cell.appendChild(link);
+        input.text += i18nString(UIStrings.preflight);
+        const initiatorRequest = initiator.initiatorRequest;
+        if (initiatorRequest) {
+          input.link = {
+            kind: 'reveal',
+            iconName: 'arrow-up-down-circle',
+            title: i18nString(UIStrings.selectTheRequestThatTriggered),
+            className: 'trailing-link-icon',
+            jslogContext: 'initator-request',
+            onClick: () => void Common.Revealer.reveal(initiatorRequest),
+          };
         }
         break;
       }
@@ -1701,142 +1972,106 @@ export class NetworkRequestNode extends NetworkNode {
         const initiatorText =
             request.fromEarlyHints() ? i18nString(UIStrings.earlyHints) : i18nString(UIStrings.otherC);
 
-        UI.Tooltip.Tooltip.install(cell, initiatorText);
-        cell.classList.add('network-dim-cell');
-        cell.appendChild(document.createTextNode(initiatorText));
+        input.title = initiatorText;
+        input.dimmed = true;
+        input.text += initiatorText;
       }
     }
+    CELL_VIEW(input, undefined, cell);
   }
 
-  private renderAddressSpaceCell(cell: HTMLElement, ipAddressSpace: Protocol.Network.IPAddressSpace): void {
-    if (ipAddressSpace !== Protocol.Network.IPAddressSpace.Unknown) {
-      UI.UIUtils.createTextChild(cell, ipAddressSpace);
-    }
+  #renderAddressSpaceCell(cell: HTMLElement, ipAddressSpace: Protocol.Network.IPAddressSpace): void {
+    const text = ipAddressSpace !== Protocol.Network.IPAddressSpace.Unknown ? ipAddressSpace : '';
+    CELL_VIEW({text}, undefined, cell);
   }
 
-  private renderSizeCell(cell: HTMLElement): void {
-    const resourceSize = i18n.ByteUtilities.formatBytesToKb(this.requestInternal.resourceSize);
+  #renderSizeCell(cell: HTMLElement): void {
+    const resourceSize = i18n.ByteUtilities.formatBytesToKb(this.#requestInternal.resourceSize);
+    const input: CellViewInput = {text: '', subtitle: resourceSize};
 
-    if (this.requestInternal.cachedInMemory()) {
-      UI.UIUtils.createTextChild(cell, i18nString(UIStrings.memoryCache));
-      UI.Tooltip.Tooltip.install(cell, i18nString(UIStrings.servedFromMemoryCacheResource, {PH1: resourceSize}));
-      cell.classList.add('network-dim-cell');
-    } else if (this.requestInternal.hasMatchingServiceWorkerRouter()) {
-      const ruleIdMatched = this.requestInternal.serviceWorkerRouterInfo?.ruleIdMatched as number;
-      const matchedSourceType =
-          this.requestInternal.serviceWorkerRouterInfo?.matchedSourceType as Protocol.Network.ServiceWorkerRouterSource;
-      UI.UIUtils.createTextChild(cell, i18n.i18n.lockedString('(ServiceWorker router)'));
-      let tooltipText;
+    if (this.#requestInternal.cachedInMemory()) {
+      input.text = i18nString(UIStrings.memoryCache);
+      input.title = i18nString(UIStrings.servedFromMemoryCacheResource, {PH1: resourceSize});
+      input.dimmed = true;
+    } else if (this.#requestInternal.hasMatchingServiceWorkerRouter()) {
+      const ruleIdMatched = this.#requestInternal.serviceWorkerRouterInfo?.ruleIdMatched as number;
+      const matchedSourceType = this.#requestInternal.serviceWorkerRouterInfo?.matchedSourceType as
+          Protocol.Network.ServiceWorkerRouterSource;
+      input.text = i18n.i18n.lockedString('(ServiceWorker router)');
       if (matchedSourceType === Protocol.Network.ServiceWorkerRouterSource.Network) {
-        const transferSize = i18n.ByteUtilities.formatBytesToKb(this.requestInternal.transferSize);
-        tooltipText = i18nString(
-            UIStrings.matchedToServiceWorkerRouterWithNetworkSource,
-            {PH1: ruleIdMatched, PH2: transferSize, PH3: resourceSize});
+        const transferSize = i18n.ByteUtilities.formatBytesToKb(this.#requestInternal.transferSize);
+        input.title = i18nString(UIStrings.matchedToServiceWorkerRouterWithNetworkSource,
+                                 {PH1: ruleIdMatched, PH2: transferSize, PH3: resourceSize});
       } else {
-        tooltipText = i18nString(UIStrings.matchedToServiceWorkerRouter, {PH1: ruleIdMatched, PH2: resourceSize});
+        input.title = i18nString(UIStrings.matchedToServiceWorkerRouter, {PH1: ruleIdMatched, PH2: resourceSize});
       }
-      UI.Tooltip.Tooltip.install(cell, tooltipText);
-      cell.classList.add('network-dim-cell');
-    } else if (this.requestInternal.fetchedViaServiceWorker) {
+      input.dimmed = true;
+    } else if (this.#requestInternal.fetchedViaServiceWorker) {
       // Checked before the no-matching-route fallback below: a request that
       // matches no router rule falls back to the fetch handler, so it can
       // still be fulfilled by the ServiceWorker.
-      UI.UIUtils.createTextChild(cell, i18nString(UIStrings.serviceWorker));
-      UI.Tooltip.Tooltip.install(cell, i18nString(UIStrings.servedFromServiceWorkerResource, {PH1: resourceSize}));
-      cell.classList.add('network-dim-cell');
-    } else if (this.requestInternal.serviceWorkerRouterInfo) {
+      input.text = i18nString(UIStrings.serviceWorker);
+      input.title = i18nString(UIStrings.servedFromServiceWorkerResource, {PH1: resourceSize});
+      input.dimmed = true;
+    } else if (this.#requestInternal.serviceWorkerRouterInfo) {
       // ServiceWorker routers are registered, but the request fell back to the
       // network because no matching router rule was found and the fetch
       // handler did not provide the response.
-      const transferSize = i18n.ByteUtilities.formatBytesToKb(this.requestInternal.transferSize);
-      UI.UIUtils.createTextChild(cell, transferSize);
-      UI.Tooltip.Tooltip.install(
-          cell,
-          i18nString(UIStrings.servedFromNetworkMissingServiceWorkerRoute, {PH1: transferSize, PH2: resourceSize}));
-    } else if (this.requestInternal.redirectSourceSignedExchangeInfoHasNoErrors()) {
-      UI.UIUtils.createTextChild(cell, i18n.i18n.lockedString('(signed-exchange)'));
-      UI.Tooltip.Tooltip.install(cell, i18nString(UIStrings.servedFromSignedHttpExchange, {PH1: resourceSize}));
-      cell.classList.add('network-dim-cell');
-    } else if (this.requestInternal.fromPrefetchCache()) {
-      UI.UIUtils.createTextChild(cell, i18nString(UIStrings.prefetchCache));
-      UI.Tooltip.Tooltip.install(cell, i18nString(UIStrings.servedFromPrefetchCacheResource, {PH1: resourceSize}));
-      cell.classList.add('network-dim-cell');
-    } else if (this.requestInternal.cached()) {
-      UI.UIUtils.createTextChild(cell, i18nString(UIStrings.diskCache));
-      UI.Tooltip.Tooltip.install(cell, i18nString(UIStrings.servedFromDiskCacheResourceSizeS, {PH1: resourceSize}));
-      cell.classList.add('network-dim-cell');
+      const transferSize = i18n.ByteUtilities.formatBytesToKb(this.#requestInternal.transferSize);
+      input.text = transferSize;
+      input.title =
+          i18nString(UIStrings.servedFromNetworkMissingServiceWorkerRoute, {PH1: transferSize, PH2: resourceSize});
+    } else if (this.#requestInternal.redirectSourceSignedExchangeInfoHasNoErrors()) {
+      input.text = i18n.i18n.lockedString('(signed-exchange)');
+      input.title = i18nString(UIStrings.servedFromSignedHttpExchange, {PH1: resourceSize});
+      input.dimmed = true;
+    } else if (this.#requestInternal.fromPrefetchCache()) {
+      input.text = i18nString(UIStrings.prefetchCache);
+      input.title = i18nString(UIStrings.servedFromPrefetchCacheResource, {PH1: resourceSize});
+      input.dimmed = true;
+    } else if (this.#requestInternal.cached()) {
+      input.text = i18nString(UIStrings.diskCache);
+      input.title = i18nString(UIStrings.servedFromDiskCacheResourceSizeS, {PH1: resourceSize});
+      input.dimmed = true;
     } else {
-      const transferSize = i18n.ByteUtilities.formatBytesToKb(this.requestInternal.transferSize);
-      UI.UIUtils.createTextChild(cell, transferSize);
-      UI.Tooltip.Tooltip.install(cell, i18nString(UIStrings.servedFromNetwork, {PH1: transferSize, PH2: resourceSize}));
+      const transferSize = i18n.ByteUtilities.formatBytesToKb(this.#requestInternal.transferSize);
+      input.text = transferSize;
+      input.title = i18nString(UIStrings.servedFromNetwork, {PH1: transferSize, PH2: resourceSize});
     }
-    this.appendSubtitle(cell, resourceSize);
+    CELL_VIEW(input, undefined, cell);
   }
 
-  private renderTimeCell(cell: HTMLElement): void {
+  #renderTimeCell(cell: HTMLElement): void {
+    const input: CellViewInput = {text: ''};
     const throttlingConditions = this.throttlingConditions();
     if (throttlingConditions?.urlPattern) {
       const throttlingConditionsTitle = typeof throttlingConditions.conditions.title === 'string' ?
           throttlingConditions.conditions.title :
           throttlingConditions.conditions.title();
-      const icon = createIcon('watch');
-      icon.title = i18nString(UIStrings.wasThrottled, {PH1: throttlingConditionsTitle});
-      icon.addEventListener('click', () => void Common.Revealer.reveal(throttlingConditions));
-      cell.append(icon);
+      input.throttling = {
+        title: i18nString(UIStrings.wasThrottled, {PH1: throttlingConditionsTitle}),
+        onClick: () => void Common.Revealer.reveal(throttlingConditions),
+      };
     }
-    if (this.requestInternal.duration > 0) {
-      this.setTextAndTitle(cell, i18n.TimeUtilities.secondsToString(this.requestInternal.duration));
-      this.appendSubtitle(
-          cell, i18n.TimeUtilities.secondsToString(this.requestInternal.latency), false,
-          i18nString(UIStrings.timeSubtitleTooltipText));
-    } else if (this.requestInternal.preserved) {
-      this.setTextAndTitle(cell, i18nString(UIStrings.unknown), i18nString(UIStrings.unknownExplanation));
+    if (this.#requestInternal.duration > 0) {
+      input.text = i18n.TimeUtilities.secondsToString(this.#requestInternal.duration);
+      input.title = input.text;
+      input.subtitle = i18n.TimeUtilities.secondsToString(this.#requestInternal.latency);
+      input.subtitleTitle = i18nString(UIStrings.timeSubtitleTooltipText);
+    } else if (this.#requestInternal.preserved) {
+      input.text = i18nString(UIStrings.unknown);
+      input.title = i18nString(UIStrings.unknownExplanation);
     } else {
-      cell.classList.add('network-dim-cell');
-      this.setTextAndTitle(cell, i18nString(UIStrings.pending));
+      input.text = i18nString(UIStrings.pending);
+      input.title = input.text;
+      input.dimmed = true;
     }
+    CELL_VIEW(input, undefined, cell);
   }
 
-  private renderExecutionContextCell(cell: HTMLElement): void {
-    const contextDescription = NetworkRequestNode.getExecutionContextDescription(this.requestInternal);
-    this.setTextAndTitle(cell, contextDescription);
-  }
-
-  private appendSubtitle(cellElement: Element, subtitleText: string, alwaysVisible = false, tooltipText = ''): void {
-    const subtitleElement = document.createElement('div');
-    subtitleElement.classList.add('network-cell-subtitle');
-    if (alwaysVisible) {
-      subtitleElement.classList.add('always-visible');
-    }
-    subtitleElement.textContent = subtitleText;
-    if (tooltipText) {
-      UI.Tooltip.Tooltip.install(subtitleElement, tooltipText);
-    }
-    cellElement.appendChild(subtitleElement);
-  }
-
-  private createAiButtonIfAvailable(): HTMLSpanElement|void {
-    if (UI.ActionRegistry.ActionRegistry.instance().hasAction('drjones.network-floating-button')) {
-      const action = UI.ActionRegistry.ActionRegistry.instance().getAction('drjones.network-floating-button');
-      const aiButtonContainer = document.createElement('span');
-      aiButtonContainer.classList.add('ai-button-container');
-      const icon = AiAssistance.AiUtils.getIconName();
-      const floatingButton = Buttons.FloatingButton.create(icon, action.title(), 'ask-ai');
-      floatingButton.addEventListener('click', ev => {
-        ev.stopPropagation();
-        this.select();
-        void action.execute();
-      }, {capture: true});
-      // We need this as else the images get open under it.
-      floatingButton.addEventListener('dblclick', ev => {
-        ev.stopPropagation();
-      }, {capture: true});
-      floatingButton.addEventListener('mousedown', ev => {
-        ev.stopPropagation();
-      }, {capture: true});
-      aiButtonContainer.appendChild(floatingButton);
-      return aiButtonContainer;
-    }
+  #renderExecutionContextCell(cell: HTMLElement): void {
+    const contextDescription = NetworkRequestNode.getExecutionContextDescription(this.#requestInternal);
+    this.#renderTextCell(cell, contextDescription);
   }
 }
 
@@ -1856,9 +2091,7 @@ export class NetworkGroupNode extends NetworkNode {
     const primaryColumn = firstPrimaryColumn(dataGrid) ?? dataGrid.visibleColumnsArray[0];
     if (primaryColumn.id === columnId) {
       const cell = (c as HTMLElement);
-      const leftPadding = this.leftPadding ? this.leftPadding + 'px' : '';
-      cell.style.setProperty('padding-left', leftPadding);
-      cell.classList.add('disclosure');
+      CELL_VIEW({text: '', disclosure: {leftPadding: this.leftPadding}}, undefined, cell);
       this.setCellAccessibleName(cell.textContent || '', cell, columnId);
     }
   }

@@ -3,7 +3,7 @@
 // found in the LICENSE file.
 
 import {assert} from 'chai';
-import {after, afterEach, before, beforeEach, describe} from 'mocha';
+import {describe} from 'mocha';
 import sinon from 'sinon';
 
 import * as Common from '../core/common/common.js';
@@ -12,6 +12,7 @@ import * as Platform from '../core/platform/platform.js';
 import * as Root from '../core/root/root.js';
 import * as SDK from '../core/sdk/sdk.js';
 import * as Bindings from '../models/bindings/bindings.js';
+import * as Breakpoints from '../models/breakpoints/breakpoints.js';
 import * as EmulationModel from '../models/emulation/emulation.js';
 import * as Formatter from '../models/formatter/formatter.js';
 import * as IssuesManager from '../models/issues_manager/issues_manager.js';
@@ -23,6 +24,7 @@ import type * as UIModule from '../ui/legacy/legacy.js';
 import {deinitializeGlobalLocaleVars, initializeGlobalLocaleVars} from './LocaleHelpers.js';
 import {cleanupRuntime, setupRuntime} from './RuntimeHelpers.js';
 import {cleanupSettings, setupSettings} from './SettingsHelpers.js';
+import {beforeEachWithTeardown} from './TestTeardown.js';
 
 // Don't import UI at this stage because it will fail without
 // the environment. Instead we do the import at the end of the
@@ -31,6 +33,8 @@ import {cleanupSettings, setupSettings} from './SettingsHelpers.js';
 let UI: typeof UIModule;
 
 export {createTarget, waitForTarget} from './TargetHelpers.js';
+export {beforeEachWithTeardown, registerTestTeardown} from './TestTeardown.js';
+export {expectConsoleLogs} from './TrackConsoleLogs.js';
 
 export function registerActions(actions: UIModule.ActionRegistration.ActionRegistration[]): void {
   for (const action of actions) {
@@ -103,7 +107,9 @@ export async function deinitializeGlobalVars(): Promise<void> {
   Bindings.DebuggerWorkspaceBinding.DebuggerWorkspaceBinding.removeInstance();
   Bindings.CSSWorkspaceBinding.CSSWorkspaceBinding.removeInstance();
   Bindings.NetworkProject.NetworkProjectManager.removeInstance();
+  Breakpoints.BreakpointManager.BreakpointManager.removeInstance();
   IssuesManager.IssuesManager.IssuesManager.removeInstance();
+  Persistence.Persistence.PersistenceImpl.removeInstance();
   Persistence.IsolatedFileSystemManager.IsolatedFileSystemManager.removeInstance();
   Persistence.NetworkPersistenceManager.NetworkPersistenceManager.removeInstance();
   Formatter.FormatterWorkerPool.FormatterWorkerPool.removeInstance();
@@ -136,9 +142,8 @@ export function describeWithEnvironment(title: string, fn: (this: Mocha.Suite) =
   reset: true,
 }): Mocha.Suite {
   return describe(title, function() {
-    beforeEach(async () => await initializeGlobalVars(opts));
+    beforeEachWithTeardown(async () => await initializeGlobalVars(opts), deinitializeGlobalVars);
     fn.call(this);
-    afterEach(async () => await deinitializeGlobalVars());
   });
 }
 
@@ -148,9 +153,8 @@ export namespace describeWithEnvironment {
   }): Mocha.Suite {
     // eslint-disable-next-line mocha/no-exclusive-tests
     return describe.only(title, function() {
-      beforeEach(async () => await initializeGlobalVars(opts));
+      beforeEachWithTeardown(async () => await initializeGlobalVars(opts), deinitializeGlobalVars);
       fn.call(this);
-      afterEach(async () => await deinitializeGlobalVars());
     });
   }
 }
@@ -168,60 +172,20 @@ export function createFakeRegExpSetting(name: string, defaultValue: string): Com
 }
 
 export function setupActionRegistry(): void {
-  beforeEach(function() {
-    const actionRegistry = UI.ActionRegistry.ActionRegistry.instance();
-    UI.ShortcutRegistry.ShortcutRegistry.instance({
-      forceNew: true,
-      actionRegistry,
-    });
-  });
-  afterEach(function() {
-    if (UI) {
-      UI.ShortcutRegistry.ShortcutRegistry.removeInstance();
-      UI.ActionRegistry.ActionRegistry.removeInstance();
-    }
-  });
-}
-
-/** This needs to be invoked within a describe block, rather than within an it() block. **/
-export function expectConsoleLogs(expectedLogs: {warn?: string[], log?: string[], error?: string[]}): void {
-  const {error, warn, log} = console;
-  before(() => {
-    if (expectedLogs.log) {
-      // eslint-disable-next-line no-console
-      console.log = (...data: unknown[]) => {
-        if (!expectedLogs.log?.includes(data.join(' '))) {
-          log(...data);
+  beforeEachWithTeardown(
+      () => {
+        const actionRegistry = UI.ActionRegistry.ActionRegistry.instance();
+        UI.ShortcutRegistry.ShortcutRegistry.instance({
+          forceNew: true,
+          actionRegistry,
+        });
+      },
+      () => {
+        if (UI) {
+          UI.ShortcutRegistry.ShortcutRegistry.removeInstance();
+          UI.ActionRegistry.ActionRegistry.removeInstance();
         }
-      };
-    }
-    if (expectedLogs.warn) {
-      console.warn = (...data: unknown[]) => {
-        if (!expectedLogs.warn?.includes(data.join(' '))) {
-          warn(...data);
-        }
-      };
-    }
-    if (expectedLogs.error) {
-      console.error = (...data: unknown[]) => {
-        if (!expectedLogs.error?.includes(data.join(' '))) {
-          error(...data);
-        }
-      };
-    }
-  });
-  after(() => {
-    if (expectedLogs.log) {
-      // eslint-disable-next-line no-console
-      console.log = log;
-    }
-    if (expectedLogs.warn) {
-      console.warn = warn;
-    }
-    if (expectedLogs.error) {
-      console.error = error;
-    }
-  });
+      });
 }
 
 let userAgentStub: sinon.SinonStub|undefined;

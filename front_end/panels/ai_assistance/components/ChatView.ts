@@ -87,7 +87,7 @@ export interface Props {
   messages: Message[];
   context: AiAssistanceModel.AiAgent.ConversationContext<unknown>|null;
   isContextSelected: boolean;
-  canShowFeedbackForm: boolean;
+  canShowFreeFormFeedback: boolean;
   isLoading: boolean;
   conversationType: AiAssistanceModel.AiHistoryStorage.ConversationType;
   isReadOnly: boolean;
@@ -155,7 +155,7 @@ const DEFAULT_VIEW: View = (input, output, target) => {
                   message,
                   isLoading: input.isLoading && index === input.messages.length - 1,
                   isReadOnly: input.isReadOnly,
-                  canShowFeedbackForm: input.canShowFeedbackForm,
+                  canShowFreeFormFeedback: input.canShowFreeFormFeedback,
                   markdownRenderer: input.markdownRenderer,
                   isLastMessage: index === input.messages.length - 1,
                   isFirstMessage: index === 0,
@@ -255,6 +255,7 @@ export class ChatView extends HTMLElement {
    * This is true when:
    *   - The scroll is at the very bottom, allowing new messages to push the scroll down automatically.
    *   - The panel is initially rendered and the user hasn't scrolled yet.
+   *   - `scrollToBottom()` is called.
    *
    * It is set to false when the user scrolls up to view previous messages.
    */
@@ -317,7 +318,16 @@ export class ChatView extends HTMLElement {
     this.#setMainElementScrollTop(this.#scrollTop);
   }
 
+  /**
+   * Re-pins auto-scroll and jumps to the current bottom.
+   *
+   * Callers invoke this right after `requestUpdate()` before new messages
+   * render, so setting `#pinScrollToBottom` unconditionally lets
+   * `#messagesContainerResizeObserver` follow the post-render height increase
+   * even if `mainElement` is not mounted yet.
+   */
   scrollToBottom(): void {
+    this.#pinScrollToBottom = true;
     if (!this.#output.mainElement) {
       return;
     }
@@ -334,9 +344,7 @@ export class ChatView extends HTMLElement {
       return;
     }
 
-    if (this.#pinScrollToBottom) {
-      this.#setMainElementScrollTop(this.#output.mainElement.scrollHeight);
-    }
+    this.#setMainElementScrollTop(this.#output.mainElement.scrollHeight);
   }
 
   #setMainElementScrollTop(scrollTop: number): void {
@@ -344,9 +352,16 @@ export class ChatView extends HTMLElement {
       return;
     }
 
-    this.#scrollTop = scrollTop;
-    this.#isProgrammaticScroll = true;
+    const previousScrollTop = this.#output.mainElement.scrollTop;
     this.#output.mainElement.scrollTop = scrollTop;
+    const nextScrollTop = this.#output.mainElement.scrollTop;
+    // Browsers omit `scroll` events on no-op writes, which would leave
+    // `#isProgrammaticScroll` true and ignore the next user scroll, and
+    // clamping while hidden would erase the saved `#scrollTop`.
+    if (nextScrollTop !== previousScrollTop) {
+      this.#scrollTop = nextScrollTop;
+      this.#isProgrammaticScroll = true;
+    }
   }
 
   #handleMessageContainerRef = (el: Element|undefined): void => {

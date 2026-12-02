@@ -59,7 +59,6 @@ describeWithEnvironment('NetworkLogView', () => {
       syncedStorage: dummyStorage,
       globalStorage: dummyStorage,
       localStorage: dummyStorage,
-      settingRegistrations: Common.SettingRegistration.getRegisteredSettings(),
       console: Common.Console.Console.instance(),
     });
     registerNoopActions(['network.toggle-recording', 'inspector-main.reload']);
@@ -885,6 +884,42 @@ describeWithEnvironment('NetworkLogView', () => {
     assert.strictEqual((networkColumnWidget).showMode(), UI.SplitWidget.ShowMode.BOTH);
   });
 
+  it('preserves scroll position when showing waterfall column', async () => {
+    const columnSettings = Common.Settings.Settings.instance().createSetting('network-log-columns', {});
+    columnSettings.set({
+      waterfall: {visible: true, title: 'waterfall'},
+    });
+    for (let i = 0; i < 30; i++) {
+      createNetworkRequest(`https://example.com/request-${i}`, {finished: true});
+    }
+    networkLogView = createNetworkLogView();
+    renderElementIntoDOM(networkLogView, {includeCommonStyles: true, width: 600, height: 200});
+    const columns = networkLogView.columns();
+    const dataGrid = columns.dataGrid();
+
+    columns.switchViewMode(true);
+    await networkLogView.updateComplete;
+    await raf();
+    await RenderCoordinator.done();
+
+    columns.switchViewMode(false);
+    await networkLogView.updateComplete;
+    await raf();
+    await RenderCoordinator.done();
+
+    dataGrid.keepScrollingToBottom = false;
+    dataGrid.scrollContainer.scrollTop = 100;
+    assert.strictEqual(dataGrid.scrollContainer.scrollTop, 100);
+
+    columns.switchViewMode(true);
+    await networkLogView.updateComplete;
+    await raf();
+    await RenderCoordinator.done();
+
+    assert.isTrue(dataGrid.scrollContainer.classList.contains('network-waterfall-v-scroll'));
+    assert.strictEqual(dataGrid.scrollContainer.scrollTop, 100);
+  });
+
   it('persists waterfall and custom header column visibility across reloads', async () => {
     const columnSettings = Common.Settings.Settings.instance().createSetting<Record<string, {
       visible: boolean,
@@ -1556,6 +1591,59 @@ Invoke-WebRequest -UseBasicParsing -Uri "https://url-header-and-content-overridd
     sinon.assert.calledOnceWithExactly(revealStub, appliedConditions, false);
   });
 
+  it('renders large request rows with subtitles, an error row and a pending row', async () => {
+    Common.Settings.Settings.instance().createSetting('network-log-large-rows', false).set(true);
+    networkLogView = createNetworkLogView();
+    renderElementIntoDOM(networkLogView, {includeCommonStyles: true, width: 600, height: 200});
+    networkLogView.columns().switchViewMode(true);
+    networkLogView.setRecording(true);
+
+    const finishedRequest = createNetworkRequest(urlString`http://localhost/path/index.html`, {finished: true});
+    finishedRequest.setResourceType(Common.ResourceType.resourceTypes.Document);
+    finishedRequest.mimeType = 'text/html';
+    finishedRequest.statusCode = 200;
+    finishedRequest.statusText = 'OK';
+    finishedRequest.setIssueTime(1, 1);
+    finishedRequest.responseReceivedTime = 2;
+    finishedRequest.endTime = 3;
+    finishedRequest.resourceSize = 5678;
+    finishedRequest.setTransferSize(1234);
+
+    const failedRequest = createNetworkRequest(urlString`http://localhost/path/missing.js`, {finished: true});
+    failedRequest.setResourceType(Common.ResourceType.resourceTypes.Script);
+    failedRequest.statusCode = 404;
+    failedRequest.setIssueTime(1, 1);
+    failedRequest.responseReceivedTime = 2;
+    failedRequest.endTime = 3;
+
+    const cachedRequest = createNetworkRequest(urlString`http://localhost/path/cached.css`, {finished: true});
+    cachedRequest.setResourceType(Common.ResourceType.resourceTypes.Stylesheet);
+    cachedRequest.statusCode = 200;
+    cachedRequest.setFromMemoryCache();
+    cachedRequest.resourceSize = 100;
+
+    const pendingRequest = createNetworkRequest(urlString`http://localhost/path/pending.json`, {});
+
+    const networkManager = SDK.NetworkManager.NetworkManager.forRequest(finishedRequest);
+    assert.exists(networkManager);
+    networkLog.modelAdded(networkManager);
+    for (const request of [finishedRequest, failedRequest, cachedRequest]) {
+      networkManager.dispatchEventToListeners(SDK.NetworkManager.Events.LoadingFinished, request);
+    }
+    networkManager.dispatchEventToListeners(SDK.NetworkManager.Events.RequestUpdated, pendingRequest);
+    networkLogView.columns().dataGrid().updateInstantly();
+
+    await RenderCoordinator.done();
+    await raf();
+    networkLogView.columns().dataGrid().updateInstantly();
+
+    const rows = networkLogView.element.querySelectorAll('tr[data-network-request-id]');
+    assert.lengthOf(rows, 4);
+    assert.lengthOf(networkLogView.element.querySelectorAll('tr.network-error-row'), 1);
+
+    await assertScreenshot('network-log/large-request-rows.png');
+  });
+
   it('preserves selection when a WebSocket frame is received', async () => {
     const {rootNode, networkLogView} = createEnvironment();
 
@@ -1584,6 +1672,110 @@ Invoke-WebRequest -UseBasicParsing -Uri "https://url-header-and-content-overridd
 
     assert.strictEqual(dataGrid.selectedNode, node);
   });
+
+  it('reveals the linked request when pressing Enter or Space on a focused reveal link', async () => {
+    const initiatorRequest = createNetworkRequest(urlString`https://example.com/api`, {target});
+    const preflightRequest = createNetworkRequest(urlString`https://example.com/api`, {target});
+    preflightRequest.setPreflightInitiatorRequest(initiatorRequest);
+    sinon.stub(preflightRequest, 'initiator').returns({
+      type: Protocol.Network.InitiatorType.Preflight,
+    });
+
+    networkLogView = createNetworkLogView();
+    renderElementIntoDOM(networkLogView, {includeCommonStyles: true, width: 600, height: 200});
+    networkLogView.columns().switchViewMode(true);
+    await UI.Widget.Widget.allUpdatesComplete;
+    const dataGrid = networkLogView.columns().dataGrid();
+    dataGrid.updateInstantly();
+    const rootNode = dataGrid.rootNode();
+
+    const preflightNode =
+        rootNode.children.find(n => (n as Network.NetworkDataGridNode.NetworkNode).request() === preflightRequest);
+    assert.exists(preflightNode);
+    preflightNode.select();
+
+    dataGrid.element.dispatchEvent(new KeyboardEvent('keydown', {key: 'ArrowRight', bubbles: true}));
+    const link = preflightNode.element().querySelector('button.devtools-link');
+    assert.instanceOf(link, HTMLButtonElement);
+    assert.strictEqual(document.activeElement, link);
+
+    const revealStub = sinon.stub(Common.Revealer.RevealerRegistry.instance(), 'reveal');
+    const requestActivatedSpy = sinon.spy();
+    networkLogView.addEventListener(Network.NetworkDataGridNode.Events.RequestActivated, requestActivatedSpy);
+
+    link.dispatchEvent(new KeyboardEvent('keydown', {key: 'Enter', bubbles: true, cancelable: true}));
+    sinon.assert.calledOnceWithExactly(revealStub, initiatorRequest, false);
+    sinon.assert.notCalled(requestActivatedSpy);
+
+    revealStub.resetHistory();
+    link.dispatchEvent(new KeyboardEvent('keydown', {key: ' ', bubbles: true, cancelable: true}));
+    sinon.assert.calledOnceWithExactly(revealStub, initiatorRequest, false);
+    sinon.assert.notCalled(requestActivatedSpy);
+  });
+
+  describe('domain filter', () => {
+    async function domainSuggestions(domain: string): Promise<string[]> {
+      const setSuggestionProviderSpy = sinon.spy(UI.FilterBar.TextFilterUI.prototype, 'setSuggestionProvider');
+      const filterBar = new UI.FilterBar.FilterBar('network-panel', true);
+      networkLogView = createNetworkLogView(filterBar);
+      sinon.assert.calledOnce(setSuggestionProviderSpy);
+      const suggestionProvider = setSuggestionProviderSpy.firstCall.args[0];
+      setSuggestionProviderSpy.restore();
+      createNetworkRequest(`https://${domain}/`, {target});
+      const suggestions = await suggestionProvider('', 'domain:');
+      return suggestions.map(suggestion => suggestion.text);
+    }
+
+    function matchDomains(filterValue: string, domains: string[]): Array<{domain: string, matches: boolean}> {
+      const requests = domains.map(domain => createNetworkRequest(`https://${domain}/`, {target}));
+      const filterBar = new UI.FilterBar.FilterBar('network-panel', true);
+      networkLogView = createNetworkLogView(filterBar);
+      networkLogView.setTextFilterValue(`domain:${filterValue}`);
+      renderElementIntoDOM(networkLogView);
+      const visibleRequests = new Set(networkLogView.flatNodesList().map(node => node.request()));
+      return requests.map((request, index) => ({
+                            domain: domains[index],
+                            matches: visibleRequests.has(request),
+                          }));
+    }
+
+    it('computes domain filter suggestions with wildcard subdomains', async () => {
+      assert.deepEqual(await domainSuggestions('foo.bar.com'), [
+        'domain:*.bar.com',
+        'domain:*.com',
+        'domain:foo.bar.com',
+      ]);
+    });
+
+    it('computes domain filter suggestions for a single-label host', async () => {
+      assert.deepEqual(await domainSuggestions('thumbnails'), [
+        'domain:thumbnails',
+      ]);
+    });
+
+    it('filters requests by exact domain without wildcards', () => {
+      assert.deepEqual(matchDomains('bar.com', ['foo.bar.com', 'bar.com', 'com']), [
+        {domain: 'foo.bar.com', matches: false},
+        {domain: 'bar.com', matches: true},
+        {domain: 'com', matches: false},
+      ]);
+    });
+
+    it('filters requests by leading subdomain wildcard', () => {
+      assert.deepEqual(matchDomains('*.bar.com', ['foo.bar.com', 'bar.com']), [
+        {domain: 'foo.bar.com', matches: true},
+        {domain: 'bar.com', matches: false},
+      ]);
+    });
+
+    it('filters requests by multiple wildcards', () => {
+      assert.deepEqual(matchDomains('*.bar.*', ['foo.bar.com', 'baz.bar.org', 'bar.foo.net']), [
+        {domain: 'foo.bar.com', matches: true},
+        {domain: 'baz.bar.org', matches: true},
+        {domain: 'bar.foo.net', matches: false},
+      ]);
+    });
+  });
 });
 
 describeWithEnvironment('Edit and resend as fetch', () => {
@@ -1602,7 +1794,6 @@ describeWithEnvironment('Edit and resend as fetch', () => {
       syncedStorage: dummyStorage,
       globalStorage: dummyStorage,
       localStorage: dummyStorage,
-      settingRegistrations: Common.SettingRegistration.getRegisteredSettings(),
       console: Common.Console.Console.instance(),
     });
     registerNoopActions(['network.toggle-recording', 'inspector-main.reload']);
@@ -1719,9 +1910,10 @@ describeWithEnvironment('Edit and resend as fetch', () => {
 
     const item = findMenuItemWithLabel(contextMenu.debugSection(), 'Edit and resend as fetch');
     assert.exists(item);
+    const insertedIntoPrompt = expectCalled(fakeWidget.insertIntoPrompt);
     contextMenu.invokeHandler(item.id());
 
-    await new Promise(resolve => setTimeout(resolve, 0));
+    await insertedIntoPrompt;
 
     sinon.assert.calledOnce(fakeWidget.insertIntoPrompt);
     const injected = fakeWidget.insertIntoPrompt.firstCall.args[0] as string;
@@ -1754,9 +1946,10 @@ describeWithEnvironment('Edit and resend as fetch', () => {
 
     const item = findMenuItemWithLabel(contextMenu.debugSection(), 'Edit and resend as fetch');
     assert.exists(item);
+    const insertedIntoPrompt = expectCalled(fakeWidget.insertIntoPrompt);
     contextMenu.invokeHandler(item.id());
 
-    await new Promise(resolve => setTimeout(resolve, 0));
+    await insertedIntoPrompt;
 
     sinon.assert.calledOnce(addMessageSpy);
     const message = addMessageSpy.firstCall.args[0];
@@ -1789,9 +1982,10 @@ describeWithEnvironment('Edit and resend as fetch', () => {
 
     const item = findMenuItemWithLabel(contextMenu.debugSection(), 'Edit and resend as fetch');
     assert.exists(item);
+    const insertedIntoPrompt = expectCalled(fakeWidget.insertIntoPrompt);
     contextMenu.invokeHandler(item.id());
 
-    await new Promise(resolve => setTimeout(resolve, 0));
+    await insertedIntoPrompt;
 
     sinon.assert.calledOnce(addMessageSpy);
     const message = addMessageSpy.firstCall.args[0];

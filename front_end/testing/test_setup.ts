@@ -16,16 +16,20 @@ import * as Common from '../core/common/common.js';
 import * as Host from '../core/host/host.js';
 import * as Trace from '../models/trace/trace.js';
 import * as TraceSourceMapsResolver from '../models/trace_source_maps_resolver/trace_source_maps_resolver.js';
+import * as UI from '../ui/legacy/legacy.js';
 import * as ThemeSupport from '../ui/legacy/theme_support/theme_support.js';
 
 import {cleanTestDOM, setupTestDOM} from './DOMHooks.js';
 import {createFakeSetting, resetHostConfig} from './EnvironmentHelpers.js';
+import {hasPendingTestTeardowns, runTestTeardowns, setRootTeardownRunnerRegistered} from './TestTeardown.js';
 import {TraceLoader} from './TraceLoader.js';
 import {
   checkForPendingActivity,
+  flushPendingActivity,
   startTrackingAsyncActivity,
   stopTrackingAsyncActivity,
 } from './TrackAsyncOperations.js';
+import {checkForUnexpectedConsoleLogs, startTrackingConsoleLogs, stopTrackingConsoleLogs} from './TrackConsoleLogs.js';
 
 /**
  * `hasOnly` is not part of Mocha's public API.
@@ -47,6 +51,7 @@ async function setupTestFont() {
 before(async function() {
   // All setup function should manage their own timeout
   this.timeout(0);
+  setRootTeardownRunnerRegistered();
   await setupTestFont();
 
   // There is no way to provide after each file run via a test set up file.
@@ -69,6 +74,17 @@ beforeEach(async function(this: Mocha.Context) {
   // Clear out any Sinon stubs or spies between individual tests.
   sinon.restore();
   stopTrackingAsyncActivity();
+  stopTrackingConsoleLogs();
+  if (hasPendingTestTeardowns()) {
+    const title = this.currentTest?.fullTitle();
+    console.error(`Leftover test teardowns before "${
+        title}"; registerTestTeardown() must only be called while a test is running`);
+    try {
+      await runTestTeardowns();
+    } catch (err) {
+      console.error(`Error draining leftover test teardowns before "${title}":`, err);
+    }
+  }
   resetHostConfig();
   await setupTestDOM();
 
@@ -89,6 +105,7 @@ beforeEach(async function(this: Mocha.Context) {
   ThemeSupport.ThemeSupport.instance({forceNew: true, setting});
 
   startTrackingAsyncActivity();
+  startTrackingConsoleLogs();
 });
 
 afterEach(async function() {
@@ -104,11 +121,19 @@ afterEach(async function() {
     }
   };
 
+  // Invariant: everything that can still render (fake timers, DOM cleanup, pending async work)
+  // must run while the per-test environment (locale, settings, target manager, actions) is still
+  // intact.
   await run(() => cleanTestDOM(title));
-  // Flush and restore any Sinon fake timers before checking for pending activity,
-  // so fake timers do not intercept timeouts scheduled while flushing pending async work.
   await run(() => sinon.clock?.runToLast());
   await run(() => sinon.clock?.restore());
+  await run(() => flushPendingActivity(20));
+  await run(() => UI.Widget.Widget.flushPendingUpdatesForTesting());
+  await run(() => flushPendingActivity(20));
+
+  // Now that all pending renders have settled, run registered per-test teardowns (LIFO order).
+  await run(() => runTestTeardowns());
+
   // Only check for leaked async operations when the test completed normally.
   // Failed or timed-out tests abort mid-execution while async work is still in flight.
   if (this.currentTest?.state === 'passed') {
@@ -118,6 +143,10 @@ afterEach(async function() {
   // the order in the root beforeEach.
   await run(() => sinon.restore());
   await run(() => stopTrackingAsyncActivity());
+  if (this.currentTest?.state === 'passed') {
+    await run(() => checkForUnexpectedConsoleLogs(title));
+  }
+  await run(() => stopTrackingConsoleLogs());
 
   if (errors.length === 0) {
     return;

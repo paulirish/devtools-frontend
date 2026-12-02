@@ -6,6 +6,7 @@
 
 import type {OperatorFunction} from '../../third_party/rxjs/rxjs.js';
 import {
+  defer,
   filter,
   from,
   fromEvent,
@@ -13,6 +14,7 @@ import {
   mergeMap,
   NEVER,
   Observable,
+  of,
   timer,
 } from '../../third_party/rxjs/rxjs.js';
 import {URLPattern} from '../../third_party/urlpattern-polyfill/urlpattern-polyfill.js';
@@ -150,7 +152,12 @@ export const isNumber = (obj: unknown): obj is number => {
  * @internal
  */
 export const isPlainObject = (obj: unknown): obj is Record<any, unknown> => {
-  return typeof obj === 'object' && obj?.constructor === Object;
+  if (typeof obj !== 'object' || obj === null) {
+    return false;
+  }
+  // Objects with a null prototype, such as the ones returned by
+  // `Object.groupBy()`, have no `constructor` but are still plain objects.
+  return obj.constructor === Object || Object.getPrototypeOf(obj) === null;
 };
 
 /**
@@ -183,6 +190,17 @@ export function evaluationString(
   function serializeArgument(arg: unknown): string {
     if (Object.is(arg, undefined)) {
       return 'undefined';
+    }
+    // `JSON.stringify` turns these into `null` or `0`, or throws for bigint.
+    // Write them as literals, as `Page.evaluate` passes them.
+    if (Object.is(arg, -0)) {
+      return '-0';
+    }
+    if (typeof arg === 'number' && !Number.isFinite(arg)) {
+      return String(arg);
+    }
+    if (typeof arg === 'bigint') {
+      return `${arg}n`;
     }
     return JSON.stringify(arg);
   }
@@ -376,18 +394,20 @@ export function parsePDFOptions(
       convertPrintParameterToInches(options.margin?.right, lengthUnit) || 0,
   };
 
-  // Quirk https://bugs.chromium.org/p/chromium/issues/detail?id=840455#c44
-  if (options.outline) {
-    options.tagged = true;
-  }
-
-  return {
+  const parsed: ParsedPDFOptions = {
     ...defaults,
     ...options,
     width,
     height,
     margin,
   };
+
+  // Quirk https://bugs.chromium.org/p/chromium/issues/detail?id=840455#c44
+  if (options.outline) {
+    parsed.tagged = true;
+  }
+
+  return parsed;
 }
 
 /**
@@ -462,7 +482,9 @@ export function fromAbortSignal(
   cause?: Error,
 ): Observable<never> {
   return signal
-    ? fromEvent(signal, 'abort').pipe(
+    ? defer(() => {
+        return signal.aborted ? of(undefined) : fromEvent(signal, 'abort');
+      }).pipe(
         map(() => {
           if (signal.reason instanceof Error) {
             signal.reason.cause = cause;

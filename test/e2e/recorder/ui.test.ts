@@ -16,6 +16,7 @@ import {
   stopRecording,
   toggleCodeView,
 } from '../helpers/recorder-helpers.js';
+import {expectVeEvents, veClick, veImpression, veImpressionsUnder} from '../helpers/visual-logging-helpers.js';
 import type {DevToolsPage} from '../shared/DevToolsPage.js';
 import type {InspectedPage} from '../shared/InspectedPage.js';
 
@@ -56,7 +57,7 @@ describe('Recorder', function() {
 
         await inspectedPage.bringToFront();
         await devToolsPage.bringToFront();
-        await devToolsPage.page.waitForSelector('pierce/.settings');
+        await devToolsPage.waitFor('.settings');
         await inspectedPage.bringToFront();
         await inspectedPage.page.click('#test');
         await devToolsPage.bringToFront();
@@ -75,7 +76,7 @@ describe('Recorder', function() {
         await openRecorderAndStartRecording(devToolsPage, inspectedPage);
         await inspectedPage.bringToFront();
         await devToolsPage.bringToFront();
-        await devToolsPage.page.waitForSelector('pierce/.settings');
+        await devToolsPage.waitFor('.settings');
         await inspectedPage.bringToFront();
         const element = await inspectedPage.waitForSelector(
             'a[href="recorder2.html"]',
@@ -117,7 +118,7 @@ describe('Recorder', function() {
 
         await inspectedPage.bringToFront();
         await devToolsPage.bringToFront();
-        await devToolsPage.page.waitForSelector('pierce/.settings');
+        await devToolsPage.waitFor('.settings');
         await inspectedPage.bringToFront();
         await inspectedPage.page.click('#test');
         await devToolsPage.bringToFront();
@@ -145,10 +146,7 @@ describe('Recorder', function() {
           await devToolsPage.renderCoordinatorQueueEmpty();
 
           // Activate selector picker.
-          const picker = await devToolsPage.page.waitForSelector(
-              'pierce/.selector-picker',
-          );
-          await picker!.click();
+          await devToolsPage.click('.selector-picker');
 
           // Click element and wait for selector picking to stop.
           await inspectedPage.bringToFront();
@@ -168,7 +166,7 @@ describe('Recorder', function() {
           await openRecorderAndStartRecording(devToolsPage, inspectedPage);
 
           await devToolsPage.bringToFront();
-          await devToolsPage.page.waitForSelector('pierce/.settings');
+          await devToolsPage.waitFor('.settings');
 
           await inspectedPage.bringToFront();
           const element = await inspectedPage.waitForSelector(
@@ -204,7 +202,7 @@ describe('Recorder', function() {
         it('should select through the selector picker twice', async ({inspectedPage, devToolsPage}) => {
           await openRecorderAndStartRecording(devToolsPage, inspectedPage);
           await devToolsPage.bringToFront();
-          await devToolsPage.page.waitForSelector('pierce/.settings');
+          await devToolsPage.waitFor('.settings');
 
           await inspectedPage.bringToFront();
           const element = await inspectedPage.waitForSelector(
@@ -267,7 +265,7 @@ describe('Recorder', function() {
         it('should select through the selector picker during recording', async ({inspectedPage, devToolsPage}) => {
           await openRecorderAndStartRecording(devToolsPage, inspectedPage);
           await devToolsPage.bringToFront();
-          await devToolsPage.page.waitForSelector('pierce/.settings');
+          await devToolsPage.waitFor('.settings');
 
           await inspectedPage.bringToFront();
           const element = await inspectedPage.waitForSelector(
@@ -310,7 +308,7 @@ describe('Recorder', function() {
       it('should change network settings', async ({inspectedPage, devToolsPage}) => {
         await openRecorderAndStartRecording(devToolsPage, inspectedPage);
         await devToolsPage.bringToFront();
-        await devToolsPage.page.waitForSelector('pierce/.settings');
+        await devToolsPage.waitFor('.settings');
 
         await inspectedPage.bringToFront();
         await inspectedPage.page.click('#test');
@@ -405,7 +403,7 @@ describe('Recorder', function() {
       it('should toggle code view with shortcut', async ({inspectedPage, devToolsPage}) => {
         await openRecorderAndStartRecording(devToolsPage, inspectedPage);
         async function getSplitWidgetVisibility() {
-          const splitView = await devToolsPage.waitFor('devtools-split-view');
+          const splitView = await devToolsPage.waitFor('devtools-split-view:has(> #recording-code-pane)');
           return await splitView.evaluate(el => {
             return el.getAttribute('show');
           });
@@ -419,6 +417,29 @@ describe('Recorder', function() {
         await toggleCodeView(devToolsPage);
         assert.strictEqual(await getSplitWidgetVisibility(), 'main');
       });
+    });
+  });
+
+  describe('Visual logging', () => {
+    it('should log impressions and interactions under the Recorder panel', async ({devToolsPage, inspectedPage}) => {
+      await enableAndOpenRecorderPanel(devToolsPage, inspectedPage, 'recorder/recorder.html');
+      await expectVeEvents(
+          devToolsPage,
+          [veImpressionsUnder(
+              'Panel: chrome-recorder',
+              [
+                veImpression('Section', 'start-view', [veImpression('Link', 'learn-more')]),
+                veImpression('Toolbar', undefined, [veImpression('Action', 'chrome-recorder.create-recording')]),
+              ])],
+          undefined);
+
+      const button = await devToolsPage.waitForAria('Create recording');
+      await button.click();
+      await devToolsPage.waitForAria('RECORDING NAME');
+
+      await expectVeEvents(devToolsPage,
+                           [veClick('Panel: chrome-recorder > Toolbar > Action: chrome-recorder.create-recording')],
+                           undefined);
     });
   });
 

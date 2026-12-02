@@ -206,6 +206,7 @@ export class NetworkRequest extends Common.ObjectWrapper.ObjectWrapper<EventType
   #setCookieHeaders: Protocol.Fetch.HeaderEntry[] = [];
 
   #requestHeaders: NameValue[] = [];
+  #provisionalRequestHeaders: NameValue[] = [];
   #requestHeaderValues: Record<string, string|undefined> = {};
   #remoteAddress = '';
   #remoteAddressSpace: Protocol.Network.IPAddressSpace = Protocol.Network.IPAddressSpace.Unknown;
@@ -280,6 +281,7 @@ export class NetworkRequest extends Common.ObjectWrapper.ObjectWrapper<EventType
   directSocketInfo?: DirectSocketInfo;
   readonly #directSocketChunks: DirectSocketChunk[] = [];
   #isAdRelated: boolean;
+  #adProvenance?: Protocol.Network.AdProvenance;
   #isLinkPreload: boolean;
   #appliedNetworkConditionsId?: string;
   readonly #console: Common.Console.Console;
@@ -1026,6 +1028,22 @@ export class NetworkRequest extends Common.ObjectWrapper.ObjectWrapper<EventType
     this.#requestHeaders = headers;
 
     this.dispatchEventToListeners(Events.REQUEST_HEADERS_CHANGED);
+  }
+
+  /**
+   * The headers reported by `Network.requestWillBeSent`, i.e. before the
+   * network stack. Unlike `requestHeaders()`, these are not replaced by the
+   * headers the network stack actually sent, which can include headers the
+   * page never set (for example cached HTTP authentication credentials).
+   * They can still include headers a CDP client injected with
+   * `Network.setExtraHTTPHeaders`.
+   */
+  provisionalRequestHeaders(): NameValue[] {
+    return this.#provisionalRequestHeaders;
+  }
+
+  setProvisionalRequestHeaders(headers: NameValue[]): void {
+    this.#provisionalRequestHeaders = headers;
   }
 
   requestHeadersText(): string|undefined {
@@ -1977,6 +1995,14 @@ export class NetworkRequest extends Common.ObjectWrapper.ObjectWrapper<EventType
 
   isAdRelated(): boolean {
     return this.#isAdRelated;
+  }
+
+  setAdProvenance(adProvenance: Protocol.Network.AdProvenance|undefined): void {
+    this.#adProvenance = adProvenance;
+  }
+
+  adProvenance(): Protocol.Network.AdProvenance|undefined {
+    return this.#adProvenance;
   }
 
   setIsLinkPreload(isLinkPreload: boolean): void {

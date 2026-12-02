@@ -444,6 +444,40 @@ describe('ScopeRemoteObject', () => {
     const properties = await remoteObject.getAllProperties(false, false);
     assert.deepEqual(properties.properties?.map(p => p.writable), [true, true, true]);
   });
+
+  describe('setting a variable', () => {
+    function setup({succeeds}: {succeeds: boolean}) {
+      const connection = new MockCDPConnection();
+      connection.setSuccessHandler('Runtime.evaluate',
+                                   () => ({result: {type: Protocol.Runtime.RemoteObjectType.Number, value: 42}}));
+      connection.setHandler('Debugger.setVariableValue',
+                            () => succeeds ? {result: {}} : {error: {message: 'Failed', code: -32000}});
+      const target = universe.createTarget({connection});
+      const debuggerModel = target.model(SDK.DebuggerModel.DebuggerModel)!;
+      const invalidateScopeChains = sinon.stub(debuggerModel, 'invalidateScopeChains');
+      const remoteObject = new SDK.RemoteObject.ScopeRemoteObject(
+          target.model(SDK.RuntimeModel.RuntimeModel)!, 'scope' as Protocol.Runtime.RemoteObjectId,
+          new SDK.RemoteObject.ScopeRef(0, 'frame-id' as Protocol.Debugger.CallFrameId),
+          Protocol.Runtime.RemoteObjectType.Object, undefined, undefined);
+      return {remoteObject, invalidateScopeChains};
+    }
+
+    it('invalidates the scope chains, as others hold on to the previous value', async () => {
+      const {remoteObject, invalidateScopeChains} = setup({succeeds: true});
+
+      assert.isUndefined(await remoteObject.setPropertyValue('a', '42'));
+
+      sinon.assert.calledOnce(invalidateScopeChains);
+    });
+
+    it('does not invalidate the scope chains if the variable could not be set', async () => {
+      const {remoteObject, invalidateScopeChains} = setup({succeeds: false});
+
+      assert.strictEqual(await remoteObject.setPropertyValue('a', '42'), 'Failed');
+
+      sinon.assert.notCalled(invalidateScopeChains);
+    });
+  });
 });
 
 describe('RemoteError', () => {
@@ -631,5 +665,76 @@ describe('LocalJSONObject', () => {
       const result = await localObject.callFunction(guessWhat, undefined);
       assert.strictEqual(result.object?.description, '42');
     });
+  });
+});
+
+describe('RemoteObjectImpl', () => {
+  setupLocaleHooks();
+  setupSettingsHooks();
+  setupRuntimeHooks();
+
+  let universe: TestUniverse;
+  beforeEach(() => {
+    universe = new TestUniverse();
+  });
+
+  function setup() {
+    const connection = new MockCDPConnection();
+    const evaluate = sinon.stub().returns({
+      result: {result: {type: Protocol.Runtime.RemoteObjectType.Number, value: 42}},
+    });
+    const callFunctionOn = sinon.stub().returns({
+      result: {result: {type: Protocol.Runtime.RemoteObjectType.Boolean, value: true}},
+    });
+    connection.setHandler('Runtime.evaluate', evaluate);
+    connection.setHandler('Runtime.callFunctionOn', callFunctionOn);
+    const target = universe.createTarget({connection});
+    const debuggerModel = target.model(SDK.DebuggerModel.DebuggerModel)!;
+    const invalidateScopeChains = sinon.stub(debuggerModel, 'invalidateScopeChains');
+    const remoteObject = new SDK.RemoteObject.RemoteObjectImpl(
+        target.model(SDK.RuntimeModel.RuntimeModel)!, 'obj' as Protocol.Runtime.RemoteObjectId,
+        Protocol.Runtime.RemoteObjectType.Object, undefined, undefined);
+    return {remoteObject, callFunctionOn, invalidateScopeChains};
+  }
+
+  it('invalidates scope chains after setting a property', async () => {
+    const {remoteObject, invalidateScopeChains} = setup();
+
+    assert.isUndefined(await remoteObject.setPropertyValue('a', '42'));
+
+    sinon.assert.calledOnce(invalidateScopeChains);
+  });
+
+  it('does not invalidate scope chains when setting a property fails', async () => {
+    const {remoteObject, callFunctionOn, invalidateScopeChains} = setup();
+    callFunctionOn.returns({
+      result: {
+        result: {type: Protocol.Runtime.RemoteObjectType.Object, description: 'TypeError'},
+        exceptionDetails: {exceptionId: 1, text: 'Uncaught', lineNumber: 0, columnNumber: 0},
+      },
+    });
+
+    assert.strictEqual(await remoteObject.setPropertyValue('a', '42'), 'TypeError');
+
+    sinon.assert.notCalled(invalidateScopeChains);
+  });
+
+  it('invalidates scope chains after deleting a property', async () => {
+    const {remoteObject, invalidateScopeChains} = setup();
+
+    assert.isUndefined(await remoteObject.deleteProperty({value: 'a'}));
+
+    sinon.assert.calledOnce(invalidateScopeChains);
+  });
+
+  it('does not invalidate scope chains when deleting a property fails', async () => {
+    const {remoteObject, callFunctionOn, invalidateScopeChains} = setup();
+    callFunctionOn.returns({
+      result: {result: {type: Protocol.Runtime.RemoteObjectType.Boolean, value: false}},
+    });
+
+    assert.strictEqual(await remoteObject.deleteProperty({value: 'a'}), 'Failed to delete property.');
+
+    sinon.assert.notCalled(invalidateScopeChains);
   });
 });

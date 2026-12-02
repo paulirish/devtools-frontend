@@ -11,15 +11,18 @@ import * as Host from '../core/host/host.js';
 import type * as Root from '../core/root/root.js';
 import * as SDK from '../core/sdk/sdk.js';
 import type * as Protocol from '../generated/protocol.js';
+import * as DevToolsState from '../models/devtools_state/devtools_state.js';
+import * as Persistence from '../models/persistence/persistence.js';
+import {setupLocaleHooks} from '../testing/LocaleHelpers.js';
 import {MockCDPConnection} from '../testing/MockCDPConnection.js';
 import {setupRuntimeHooks} from '../testing/RuntimeHelpers.js';
-import {DEFAULT_SETTING_REGISTRATIONS_FOR_TEST} from '../testing/SettingsHelpers.js';
 import {createTarget} from '../testing/TargetHelpers.js';
 import {TestUniverse} from '../testing/TestUniverse.js';
 
 import * as Foundation from './foundation.js';
 
 describe('Universe', () => {
+  setupLocaleHooks();
   setupRuntimeHooks();
 
   function createSettingsCreationOptions() {
@@ -27,7 +30,6 @@ describe('Universe', () => {
       syncedStorage: new Common.Settings.SettingsStorage({}),
       globalStorage: new Common.Settings.SettingsStorage({}),
       localStorage: new Common.Settings.SettingsStorage({}),
-      settingRegistrations: [...DEFAULT_SETTING_REGISTRATIONS_FOR_TEST],
     };
   }
 
@@ -278,5 +280,127 @@ describe('Universe', () => {
     universe.dispose();
 
     sinon.assert.calledOnce(disposeSpy);
+  });
+
+  it('wires StateManager to settings changes', () => {
+    const universe = new Foundation.Universe.Universe({
+      settingsCreationOptions: createSettingsCreationOptions(),
+      hostConfig: {} as Root.Runtime.HostConfig,
+      inspectorFrontendHost: Host.InspectorFrontendHost.InspectorFrontendHostInstance,
+      supportsEmulation: false,
+    });
+    const listener = sinon.spy();
+    universe.stateManager.addEventListener(DevToolsState.State.Events.STATE_CHANGED, listener);
+
+    universe.settings.resolve(SDK.SDKSettings.cacheDisabledSettingDescriptor).set(true);
+
+    sinon.assert.calledOnce(listener);
+    assert.deepEqual(universe.stateManager.nonDefaultStates(), [
+      {kind: DevToolsState.State.StateKind.CACHE_DISABLED, value: true, isDefault: false},
+    ]);
+
+    universe.stateManager.reset(DevToolsState.State.StateKind.CACHE_DISABLED);
+    assert.deepEqual(universe.stateManager.nonDefaultStates(), []);
+    universe.dispose();
+
+    listener.resetHistory();
+    universe.settings.resolve(SDK.SDKSettings.cacheDisabledSettingDescriptor).set(true);
+    sinon.assert.notCalled(listener);
+  });
+
+  it('wires StateManager to CPU throttling changes', () => {
+    const universe = new Foundation.Universe.Universe({
+      settingsCreationOptions: createSettingsCreationOptions(),
+      hostConfig: {} as Root.Runtime.HostConfig,
+      inspectorFrontendHost: Host.InspectorFrontendHost.InspectorFrontendHostInstance,
+      supportsEmulation: false,
+    });
+    const listener = sinon.spy();
+    universe.stateManager.addEventListener(DevToolsState.State.Events.STATE_CHANGED, listener);
+
+    universe.cpuThrottlingManager.setCPUThrottlingRate(4);
+
+    sinon.assert.calledOnce(listener);
+    assert.deepEqual(universe.stateManager.nonDefaultStates(), [
+      {kind: DevToolsState.State.StateKind.CPU_THROTTLING, value: 4, isDefault: false},
+    ]);
+
+    universe.stateManager.reset(DevToolsState.State.StateKind.CPU_THROTTLING);
+    assert.deepEqual(universe.stateManager.nonDefaultStates(), []);
+    universe.dispose();
+
+    listener.resetHistory();
+    universe.cpuThrottlingManager.setCPUThrottlingRate(4);
+    sinon.assert.notCalled(listener);
+  });
+
+  it('wires StateManager to user agent changes', () => {
+    const universe = new Foundation.Universe.Universe({
+      settingsCreationOptions: createSettingsCreationOptions(),
+      hostConfig: {} as Root.Runtime.HostConfig,
+      inspectorFrontendHost: Host.InspectorFrontendHost.InspectorFrontendHostInstance,
+      supportsEmulation: false,
+    });
+    const listener = sinon.spy();
+    universe.stateManager.addEventListener(DevToolsState.State.Events.STATE_CHANGED, listener);
+
+    universe.get(SDK.NetworkManager.MultitargetNetworkManager).setCustomUserAgentOverride('CustomAgent');
+
+    sinon.assert.calledOnce(listener);
+    assert.deepEqual(universe.stateManager.nonDefaultStates(), [
+      {kind: DevToolsState.State.StateKind.USER_AGENT, value: 'CustomAgent', isDefault: false},
+    ]);
+
+    universe.stateManager.reset(DevToolsState.State.StateKind.USER_AGENT);
+    assert.deepEqual(universe.stateManager.nonDefaultStates(), []);
+    universe.dispose();
+
+    listener.resetHistory();
+    universe.get(SDK.NetworkManager.MultitargetNetworkManager).setCustomUserAgentOverride('CustomAgent');
+    sinon.assert.notCalled(listener);
+  });
+
+  it('wires StateManager to network throttling changes', () => {
+    const universe = new Foundation.Universe.Universe({
+      settingsCreationOptions: createSettingsCreationOptions(),
+      hostConfig: {} as Root.Runtime.HostConfig,
+      inspectorFrontendHost: Host.InspectorFrontendHost.InspectorFrontendHostInstance,
+      supportsEmulation: false,
+    });
+    const listener = sinon.spy();
+    universe.stateManager.addEventListener(DevToolsState.State.Events.STATE_CHANGED, listener);
+
+    universe.get(SDK.NetworkManager.MultitargetNetworkManager)
+        .setNetworkConditions(SDK.NetworkManager.Slow3GConditions);
+
+    sinon.assert.calledOnce(listener);
+    assert.deepEqual(universe.stateManager.nonDefaultStates(), [
+      {kind: DevToolsState.State.StateKind.NETWORK_THROTTLING, value: '3G', isDefault: false},
+    ]);
+
+    universe.stateManager.reset(DevToolsState.State.StateKind.NETWORK_THROTTLING);
+    assert.deepEqual(universe.stateManager.nonDefaultStates(), []);
+    universe.dispose();
+  });
+
+  it('wires StateManager to local overrides changes', async () => {
+    const universe = new Foundation.Universe.Universe({
+      settingsCreationOptions: createSettingsCreationOptions(),
+      hostConfig: {} as Root.Runtime.HostConfig,
+      inspectorFrontendHost: Host.InspectorFrontendHost.InspectorFrontendHostInstance,
+      supportsEmulation: false,
+    });
+    const enabledSetting = universe.settings.resolve(
+        Persistence.NetworkPersistenceManager.persistenceNetworkOverridesEnabledSettingDescriptor);
+    enabledSetting.set(false);
+    const stateChanged = universe.stateManager.once(DevToolsState.State.Events.STATE_CHANGED);
+
+    enabledSetting.set(true);
+    const state = await stateChanged;
+
+    assert.strictEqual(state.kind, DevToolsState.State.StateKind.LOCAL_OVERRIDES);
+    universe.stateManager.reset(DevToolsState.State.StateKind.LOCAL_OVERRIDES);
+    assert.isFalse(enabledSetting.get());
+    universe.dispose();
   });
 });

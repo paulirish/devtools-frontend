@@ -10,14 +10,9 @@ import type {EventDescriptor, EventTargetEvent, GenericEvents} from './EventTarg
 import {ObjectWrapper} from './Object.js';
 import {
   getLocalizedSettingsCategory,
-  maybeRemoveSettingExtension,
   type RegExpSettingItem,
-  registerSettingExtension,
-  registerSettingsForTest,
-  resetSettings,
   SettingCategory,
   type SettingExtensionOption,
-  type SettingRegistration,
   SettingType,
 } from './SettingRegistration.js';
 import {VersionController} from './VersionController.js';
@@ -95,7 +90,6 @@ export interface SettingsCreationOptions {
   syncedStorage: SettingsStorage;
   globalStorage: SettingsStorage;
   localStorage: SettingsStorage;
-  settingRegistrations: SettingRegistration[];
   logSettingAccess?: (name: string, value: number|string|boolean) => Promise<void>;
   runSettingsMigration?: boolean;
   console: Console;
@@ -103,17 +97,44 @@ export interface SettingsCreationOptions {
 
 type NoFunction<T> = T extends(...args: never[]) => unknown ? never : T;
 
+/** A change of the value of a setting. */
+export interface SettingChange {
+  name: string;
+  /** The value that the change listeners of the setting receive. */
+  value: unknown;
+}
+
+const enum Events {
+  SETTING_CHANGED = 'SettingChanged',
+}
+
+interface EventTypes {
+  [Events.SETTING_CHANGED]: SettingChange;
+}
+
+/**
+ * The event target that all settings share. A setting dispatches its changes here with its name as the event
+ * type. This class also reports each of these changes to the listeners of all settings.
+ */
+class SettingsEventSupport extends ObjectWrapper<GenericEvents> {
+  readonly allSettings = new ObjectWrapper<EventTypes>();
+
+  override dispatchEventToListeners(settingName: string, value?: unknown): void {
+    // A listener of the setting can change the setting again. The listeners of all settings get this change
+    // first, so that they get the changes in the order they happen.
+    this.allSettings.dispatchEventToListeners(Events.SETTING_CHANGED, {name: settingName, value});
+    super.dispatchEventToListeners(settingName, value);
+  }
+}
+
 export class Settings {
   readonly syncedStorage: SettingsStorage;
   readonly globalStorage: SettingsStorage;
   readonly localStorage: SettingsStorage;
 
-  readonly #settingRegistrations: SettingRegistration[];
   readonly #sessionStorage = new SettingsStorage({});
-  settingNameSet: Set<string> = new Set<string>();
-  #eventSupport = new ObjectWrapper<GenericEvents>();
+  #eventSupport = new SettingsEventSupport();
   #registry = new Map<string, Setting<unknown>>();
-  readonly moduleSettings: Map<string, Setting<unknown>> = new Map<string, Setting<unknown>>();
   #logSettingAccess?: (name: string, value: number|string|boolean) => Promise<void>;
   readonly #console: Console;
 
@@ -121,7 +142,6 @@ export class Settings {
     syncedStorage,
     globalStorage,
     localStorage,
-    settingRegistrations,
     logSettingAccess,
     runSettingsMigration,
     console,
@@ -130,31 +150,11 @@ export class Settings {
     this.syncedStorage = syncedStorage;
     this.globalStorage = globalStorage;
     this.localStorage = localStorage;
-    this.#settingRegistrations = settingRegistrations;
     this.#logSettingAccess = logSettingAccess;
-
-    for (const registration of this.#settingRegistrations) {
-      const {settingName, defaultValue, storageType} = registration;
-      const isRegex = registration.settingType === SettingType.REGEX;
-
-      const evaluatedDefaultValue =
-          typeof defaultValue === 'function' ? defaultValue(Root.Runtime.hostConfig) : defaultValue;
-      const setting = isRegex && typeof evaluatedDefaultValue === 'string' ?
-          this.createRegExpSetting(settingName, evaluatedDefaultValue, undefined, storageType) :
-          this.createSetting(settingName, evaluatedDefaultValue, storageType);
-
-      setting.setRegistration(registration);
-
-      this.registerModuleSetting(setting);
-    }
 
     if (runSettingsMigration) {
       new VersionController(this).updateVersion();
     }
-  }
-
-  getRegisteredSettings(): SettingRegistration[] {
-    return this.#settingRegistrations;
   }
 
   static hasInstance(): boolean {
@@ -166,7 +166,6 @@ export class Settings {
     syncedStorage: SettingsStorage|null,
     globalStorage: SettingsStorage|null,
     localStorage: SettingsStorage|null,
-    settingRegistrations: SettingRegistration[]|null,
     console: Console|null,
     logSettingAccess?: (name: string, value: number|string|boolean) => Promise<void>,
     runSettingsMigration?: boolean,
@@ -175,7 +174,6 @@ export class Settings {
     syncedStorage: null,
     globalStorage: null,
     localStorage: null,
-    settingRegistrations: null,
     console: null,
   }): Settings {
     const {
@@ -183,13 +181,12 @@ export class Settings {
       syncedStorage,
       globalStorage,
       localStorage,
-      settingRegistrations,
       logSettingAccess,
       runSettingsMigration,
       console,
     } = opts;
     if (!Root.DevToolsContext.globalInstance().has(Settings) || forceNew) {
-      if (!syncedStorage || !globalStorage || !localStorage || !settingRegistrations || !console) {
+      if (!syncedStorage || !globalStorage || !localStorage || !console) {
         throw new Error(`Unable to create settings: global and local storage must be provided: ${new Error().stack}`);
       }
 
@@ -197,7 +194,6 @@ export class Settings {
                                                   syncedStorage,
                                                   globalStorage,
                                                   localStorage,
-                                                  settingRegistrations,
                                                   logSettingAccess,
                                                   runSettingsMigration,
                                                   console,
@@ -209,15 +205,6 @@ export class Settings {
 
   static removeInstance(): void {
     Root.DevToolsContext.globalInstance().delete(Settings);
-  }
-
-  private registerModuleSetting(setting: Setting<unknown>): void {
-    const settingName = setting.name;
-    if (this.settingNameSet.has(settingName)) {
-      throw new Error(`Duplicate Setting name '${settingName}'`);
-    }
-    this.settingNameSet.add(settingName);
-    this.moduleSettings.set(setting.name, setting);
   }
 
   static normalizeSettingName(name: string): string {
@@ -233,23 +220,6 @@ export class Settings {
     return Platform.StringUtilities.toKebabCase(name);
   }
 
-  /**
-   * Prefer a module setting if this setting is one that you might not want to
-   * surface to the user to control themselves. Examples of these are settings
-   * to store UI state such as how a user choses to position a split widget or
-   * which panel they last opened.
-   * If you are creating a setting that you expect the user to control, and
-   * sync, prefer {@link Settings.createSetting}
-   */
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  moduleSetting<T = any>(settingName: string): Setting<T> {
-    const setting = this.moduleSettings.get(settingName) as Setting<T>;
-    if (!setting) {
-      throw new Error('No setting registered: ' + settingName);
-    }
-    return setting;
-  }
-
   settingForTest(settingName: string): Setting<unknown> {
     const setting = this.#registry.get(settingName);
     if (!setting) {
@@ -261,6 +231,15 @@ export class Settings {
   /** The event target shared by all settings. Change listeners are registered with the setting name as event type. */
   get eventTargetForTest(): ObjectWrapper<GenericEvents> {
     return this.#eventSupport;
+  }
+
+  /** Calls `listener` when the value of any setting changes. This includes the settings that are created later. */
+  addChangeListener(listener: (event: EventTargetEvent<SettingChange>) => void, thisObject?: Object): EventDescriptor {
+    return this.#eventSupport.allSettings.addEventListener(Events.SETTING_CHANGED, listener, thisObject);
+  }
+
+  removeChangeListener(listener: (event: EventTargetEvent<SettingChange>) => void, thisObject?: Object): void {
+    this.#eventSupport.allSettings.removeEventListener(Events.SETTING_CHANGED, listener, thisObject);
   }
 
   /**
@@ -321,9 +300,8 @@ export class Settings {
   /**
    * Resolves a setting descriptor to a concrete {@link Setting} instance.
    *
-   * If a setting with the same name already exists (either pre-registered or
-   * previously resolved), that instance is returned. Otherwise, a new setting
-   * is created and registered.
+   * If a setting with the same name already exists in the registry, that
+   * instance is returned. Otherwise, a new setting is created and registered.
    *
    * @param descriptor The descriptor defining the setting. Must not be conditional.
    * @throws If the descriptor is conditional (contains `isAvailable`). Use `maybeResolve` instead.
@@ -338,8 +316,11 @@ export class Settings {
   }
 
   #resolve<T>(descriptor: SettingDescriptor<T>): Setting<T> {
-    let setting = this.moduleSettings.get(descriptor.name);
+    let setting = this.#registry.get(descriptor.name);
     if (setting) {
+      if (setting.type() === null) {
+        setting.setSettingType(descriptor.type);
+      }
       return setting as Setting<T>;
     }
 
@@ -357,7 +338,6 @@ export class Settings {
 
     setting.setSettingType(type);
 
-    this.registerModuleSetting(setting);
     return setting as Setting<T>;
   }
 
@@ -488,7 +468,6 @@ export class SettingsStorage {
 }
 
 export class Setting<V> {
-  #registration: SettingRegistration|null = null;
   #type: SettingType|null = null;
   #requiresUserAction?: boolean;
   #value?: V;
@@ -510,7 +489,6 @@ export class Setting<V> {
       name: this.name,
       type: this.type() ?? SettingType.BOOLEAN,
       defaultValue: this.defaultValue,
-      storageType: this.#registration?.storageType,
     };
   }
 
@@ -610,15 +588,8 @@ export class Setting<V> {
     this.#type = type;
   }
 
-  setRegistration(registration: SettingRegistration): void {
-    this.#registration = registration;
-    if (registration.settingType) {
-      this.#type = registration.settingType;
-    }
-  }
-
   type(): SettingType|null {
-    return this.#type ?? this.#registration?.settingType ?? null;
+    return this.#type ?? null;
   }
 
   private printSettingsSavingError(message: string, value: string): void {
@@ -702,13 +673,8 @@ export const enum SettingStorageType {
 
 export {
   getLocalizedSettingsCategory,
-  maybeRemoveSettingExtension,
   RegExpSettingItem,
-  registerSettingExtension,
-  registerSettingsForTest,
-  resetSettings,
   SettingCategory,
   SettingExtensionOption,
-  SettingRegistration,
   SettingType,
 };

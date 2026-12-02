@@ -33,7 +33,8 @@ import {
   StepView,
 } from './StepView.js';
 
-const {html} = Lit;
+const {html, nothing} = Lit;
+const {classMap} = Lit.Directives;
 const {widget} = UI.Widget;
 
 const UIStrings = {
@@ -440,9 +441,11 @@ function renderTimelineArea(input: ViewInput, output: ViewOutput): Lit.LitTempla
   // clang-format on
 }
 
-function renderTextEditor(input: ViewInput, output: ViewOutput): Lit.TemplateResult {
+function renderTextEditor(input: ViewInput, output: ViewOutput): Lit.LitTemplate {
   if (!input.editorState) {
-    throw new Error('Unexpected: trying to render the text editor without editorState');
+    // Code conversion runs asynchronously after opening Code view, so editorState
+    // can be null while conversion is pending.
+    return Lit.nothing;
   }
 
   // clang-format off
@@ -659,6 +662,10 @@ function renderSections(input: ViewInput): Lit.LitTemplate {
                       : null
                   }
                 </div>
+                ${i < input.sections.length - 1 ? html`<div class=${classMap({
+                  'timeline-filler': true,
+                  'is-error': getPreviousState(i + 1, -1) === State.ERROR,
+                })}></div>` : nothing}
               </div>
             </div>
         `,
@@ -883,7 +890,21 @@ export class RecordingView extends UI.Widget.Widget {
   lastReplayResult?: Models.RecordingPlayer.ReplayResult;
   replayAllowed = false;
   breakpointIndexes: Set<number> = new Set<number>();
-  extensionConverters: readonly Converters.Converter.Converter[] = [];
+  #extensionConverters: readonly Converters.Converter.Converter[] = [];
+  get extensionConverters(): readonly Converters.Converter.Converter[] {
+    return this.#extensionConverters;
+  }
+  set extensionConverters(converters: readonly Converters.Converter.Converter[]) {
+    if (this.#extensionConverters === converters) {
+      return;
+    }
+    this.#extensionConverters = converters;
+    if (this.#showCodeView) {
+      void this.#convertToCode();
+    } else {
+      this.requestUpdate();
+    }
+  }
   replayExtensions?: Extensions.ExtensionManager.Extension[];
   extensionDescriptor?: PublicExtensions.RecorderPluginManager.ViewDescriptor;
   onPlayRecording?: (detail: PlayRecordingEvent) => void;
@@ -904,9 +925,16 @@ export class RecordingView extends UI.Widget.Widget {
     return this.#recorderSettings;
   }
   set recorderSettings(settings: Models.RecorderSettings.RecorderSettings|undefined) {
+    if (this.#recorderSettings === settings) {
+      return;
+    }
     this.#recorderSettings = settings;
     this.#converterId = this.recorderSettings?.preferredCopyFormat ?? this.#builtInConverters[0]?.getId();
-    void this.#convertToCode();
+    if (this.#showCodeView) {
+      void this.#convertToCode();
+    } else {
+      this.requestUpdate();
+    }
   }
 
   #builtInConverters: readonly Converters.Converter.Converter[] = [];
@@ -914,9 +942,16 @@ export class RecordingView extends UI.Widget.Widget {
     return this.#builtInConverters;
   }
   set builtInConverters(converters: readonly Converters.Converter.Converter[]) {
+    if (this.#builtInConverters === converters) {
+      return;
+    }
     this.#builtInConverters = converters;
     this.#converterId = this.recorderSettings?.preferredCopyFormat ?? this.#builtInConverters[0]?.getId();
-    void this.#convertToCode();
+    if (this.#showCodeView) {
+      void this.#convertToCode();
+    } else {
+      this.requestUpdate();
+    }
   }
 
   #isTitleInvalid = false;
@@ -1238,7 +1273,7 @@ export class RecordingView extends UI.Widget.Widget {
   };
 
   #convertToCode = async(): Promise<void> => {
-    if (!this.recording) {
+    if (!this.recording || !this.#showCodeView) {
       return;
     }
     const converter =

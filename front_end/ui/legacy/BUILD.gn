@@ -40,7 +40,6 @@ generate_css("css_files") {
     "textPrompt.css",
     "toolbar.css",
     "treeoutline.css",
-    "viewContainers.css",
   ]
 }
 
@@ -200,6 +199,7 @@ devtools_ui_module("unittests") {
     "ListModel.test.ts",
     "ListWidget.test.ts",
     "PlusButton.test.ts",
+    "ProgressIndicator.test.ts",
     "SearchableView.test.ts",
     "ShortcutRegistry.test.ts",
     "SoftContextMenu.test.ts",
@@ -234,6 +234,7 @@ devtools_ui_module("unittests") {
     "../components/render_coordinator:bundle",
     "../kit:bundle",
     "../lit:bundle",
+    "../settings:bundle",
     "../visual_logging:bundle",
     "./components/quick_open:bundle",
   ]

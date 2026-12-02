@@ -34,7 +34,9 @@
  * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
 
+import '../../ui/components/dialogs/dialogs.js';
 import '../../ui/legacy/legacy.js';
+import '../../ui/kit/kit.js';
 
 import * as Common from '../../core/common/common.js';
 import * as Host from '../../core/host/host.js';
@@ -46,6 +48,7 @@ import * as TextUtils from '../../core/text_utils/text_utils.js';
 import * as Protocol from '../../generated/protocol.js';
 import * as AiAssistanceModel from '../../models/ai_assistance/ai_assistance.js';
 import * as Badges from '../../models/badges/badges.js';
+import * as Bindings from '../../models/bindings/bindings.js';
 import type * as CommentManager from '../../models/comment_manager/comment_manager.js';
 import * as LiveMetrics from '../../models/live-metrics/live-metrics.js';
 import * as Trace from '../../models/trace/trace.js';
@@ -53,22 +56,23 @@ import * as SourceMapsResolver from '../../models/trace_source_maps_resolver/tra
 import * as Workspace from '../../models/workspace/workspace.js';
 import * as TraceBounds from '../../services/trace_bounds/trace_bounds.js';
 import * as Tracing from '../../services/tracing/tracing.js';
-import * as Dialogs from '../../ui/components/dialogs/dialogs.js';
-import {Link} from '../../ui/kit/kit.js';
+import * as Buttons from '../../ui/components/buttons/buttons.js';
+import type * as Dialogs from '../../ui/components/dialogs/dialogs.js';
 import * as PerfUI from '../../ui/legacy/components/perf_ui/perf_ui.js';
-import * as SettingsUI from '../../ui/legacy/components/settings_ui/settings_ui.js';
 import * as UI from '../../ui/legacy/legacy.js';
 import * as ThemeSupport from '../../ui/legacy/theme_support/theme_support.js';
+import {Directives, html, type LitTemplate, nothing, render} from '../../ui/lit/lit.js';
 import * as SettingUIRegistration from '../../ui/settings/settings.js';
 import * as VisualLogging from '../../ui/visual_logging/visual_logging.js';
 import * as MobileThrottling from '../mobile_throttling/mobile_throttling.js';
+import * as PanelUtils from '../utils/utils.js';
 
 import {ActiveFilters} from './ActiveFilters.js';
 import * as AnnotationHelpers from './AnnotationHelpers.js';
 import {TraceLoadEvent} from './BenchmarkEvents.js';
 import * as TimelineComponents from './components/components.js';
 import * as TimelineInsights from './components/insights/insights.js';
-import {IsolateSelector} from './IsolateSelector.js';
+import {Events as IsolateSelectorEvents, type IsolateOption, IsolateSelector} from './IsolateSelector.js';
 import {AnnotationModifiedEvent, ModificationsManager} from './ModificationsManager.js';
 import * as Overlays from './overlays/overlays.js';
 import {traceJsonGenerator} from './SaveFileFormatter.js';
@@ -77,7 +81,11 @@ import {type Client, TimelineController} from './TimelineController.js';
 import {Tab} from './TimelineDetailsView.js';
 import type {TimelineFlameChartDataProvider} from './TimelineFlameChartDataProvider.js';
 import {Events as TimelineFlameChartViewEvents, TimelineFlameChartView} from './TimelineFlameChartView.js';
-import {TimelineHistoryManager} from './TimelineHistoryManager.js';
+import {
+  Events as TimelineHistoryManagerEvents,
+  type HistoryButtonState,
+  TimelineHistoryManager,
+} from './TimelineHistoryManager.js';
 import {TimelineLoader} from './TimelineLoader.js';
 import {TimelineMiniMap} from './TimelineMiniMap.js';
 import timelinePanelStyles from './timelinePanel.css.js';
@@ -93,6 +101,10 @@ import {createHiddenTracksOverlay} from './TrackConfigBanner.js';
 import {UIDevtoolsController} from './UIDevtoolsController.js';
 import {UIDevtoolsUtils} from './UIDevtoolsUtils.js';
 import type * as Utils from './utils/utils.js';
+
+const {bindToSetting} = UI.UIUtils;
+const {widget} = UI.Widget;
+const {live, ref, repeat} = Directives;
 
 const UIStrings = {
   /**
@@ -368,6 +380,234 @@ const TimelinePanelBase: Common.ObjectWrapper.EventMixin<EventTypes, typeof UI.P
         UI.Panel.Panel,
     );
 
+export interface SettingsToggleViewInput {
+  toggled: boolean;
+  /** Shows the dot indicator when capture settings add overhead or throttling is enabled. */
+  checked: boolean;
+  title: string;
+  onToggle: () => void;
+}
+
+export interface IsolateSelectorViewInput {
+  title: string;
+  options: IsolateOption[];
+  selectedId: string|null;
+  disabled: boolean;
+}
+
+const HISTORY_BUTTON_VIEW = (input: HistoryButtonState, _output: undefined, target: HTMLButtonElement): void => {
+  target.setAttribute('aria-label', input.ariaLabel);
+  target.title = input.tooltip;
+  // clang-format off
+  render(html`<span class="content">${input.title}</span>`, target);
+  // clang-format on
+};
+
+const ISOLATE_SELECTOR_VIEW =
+    (input: IsolateSelectorViewInput, _output: undefined, target: HTMLSelectElement): void => {
+      target.title = input.title;
+      target.setAttribute('aria-label', input.title);
+      target.disabled = input.disabled;
+      // clang-format off
+      render(html`
+        <option value="" disabled hidden .selected=${live(input.selectedId === null)}>${input.title}</option>
+        ${repeat(input.options, option => option.id, option => html`
+          <option value=${option.id} .selected=${live(option.id === input.selectedId)}>${option.title}</option>`)}`,
+        target);
+      // clang-format on
+    };
+
+export interface RightToolbarViewInput {
+  isNode: boolean;
+  canRecord: boolean;
+  isLoading: boolean;
+  settingsToggle: SettingsToggleViewInput|null;
+  navigationSettingInitialized: boolean;
+  isNavClassic: boolean;
+  shortcutsDialogTitle: Platform.UIString.LocalizedString;
+  shortcuts: Dialogs.ShortcutDialog.Shortcut[];
+  shortcutsDialogOpen: boolean;
+  onNavRadioChange: (mode: 'modern'|'classic') => void;
+}
+
+export type RightToolbarView = (input: RightToolbarViewInput, output: undefined, target: HTMLElement) => void;
+
+function renderRightToolbar(input: RightToolbarViewInput): LitTemplate {
+  const {settingsToggle} = input;
+  // clang-format off
+  return html`
+    <devtools-toolbar class="timeline-right-toolbar" role="presentation">
+      ${!input.isNode && input.canRecord && settingsToggle ? html`
+        <div class="toolbar-divider"></div>
+        <devtools-button class="toolbar-button timeline-settings-toggle"
+            jslog=${VisualLogging.toggle().track({click: true}).context('timeline-settings-toggle')}
+            .data=${{
+              variant: Buttons.Button.Variant.ICON_TOGGLE,
+              iconName: 'gear',
+              toggledIconName: 'gear-filled',
+              toggleType: Buttons.Button.ToggleType.PRIMARY,
+              toggleOnClick: false,
+              toggled: settingsToggle.toggled,
+              checked: settingsToggle.checked,
+              disabled: input.isLoading,
+              title: settingsToggle.title,
+              accessibleLabel: settingsToggle.title,
+            } as Buttons.Button.ButtonData}
+            @click=${settingsToggle.onToggle}></devtools-button>` : nothing}
+      ${input.navigationSettingInitialized ? html`
+        <devtools-shortcut-dialog class="toolbar-item"
+            jslog=${VisualLogging.action().track({click: true}).context('timeline.shortcuts-dialog-toggle')}
+            .data=${{
+              customTitle: input.shortcutsDialogTitle,
+              shortcuts: input.shortcuts,
+              open: input.shortcutsDialogOpen,
+              disabled: input.isLoading,
+            } as Dialogs.ShortcutDialog.ShortcutDialogData}>
+          <form class="nav-radio-buttons" role="radiogroup">
+            <label>
+              <input type="radio" name="flamechart-selected-navigation"
+                  jslog=${VisualLogging.toggle().track({change: true}).context('timeline.select-modern-navigation')}
+                  .checked=${!input.isNavClassic}
+                  @change=${() => input.onNavRadioChange('modern')}>
+              Modern - normal scrolling
+            </label>
+            <label>
+              <input type="radio" name="flamechart-selected-navigation"
+                  jslog=${VisualLogging.toggle().track({change: true}).context('timeline.select-classic-navigation')}
+                  .checked=${input.isNavClassic}
+                  @change=${() => input.onNavRadioChange('classic')}>
+              Classic - scroll to zoom
+            </label>
+          </form>
+        </devtools-shortcut-dialog>` : nothing}
+    </devtools-toolbar>`;
+  // clang-format on
+}
+
+export const DEFAULT_RIGHT_TOOLBAR_VIEW: RightToolbarView = (input, _output, target) => {
+  render(renderRightToolbar(input), target);
+};
+
+class GlobalNetworkThrottlingSelect extends MobileThrottling.NetworkThrottlingSelector.NetworkThrottlingSelect {
+  constructor(element?: HTMLElement) {
+    super(element, {
+      title: i18nString(UIStrings.network),
+      jslogContext: SDK.NetworkManager.activeNetworkThrottlingKeySetting(Common.Settings.Settings.instance()).name,
+    });
+    this.bindToGlobalConditions = true;
+  }
+}
+
+export interface SettingsPaneViewInput {
+  isNode: boolean;
+  canRecord: boolean;
+  uiControlsEnabled: boolean;
+  showSettingsPane: boolean;
+  showScreenshots: boolean;
+  captureSelectorStatsSetting: Common.Settings.Setting<boolean>;
+  captureSelectorStatsTitle: string;
+  captureLayersAndPicturesSetting: Common.Settings.Setting<boolean>;
+  captureLayersAndPicturesTitle: string;
+  disableCaptureJSProfileSetting: Common.Settings.Setting<boolean>;
+  disableCaptureJSProfileTitle: string;
+  screenshotCaptureModeTitle: string;
+  selectedScreenshotCaptureMode: string;
+  thirdPartyTracksSetting: Common.Settings.Setting<boolean>;
+  thirdPartyTracksTitle: string;
+  onScreenshotPresetChange: (value: string) => void;
+  onLoadFromFile: (file: File) => void;
+}
+
+export interface SettingsPaneViewOutput {
+  openFileSelector?: () => void;
+  focusAndHighlightCPUThrottling?: () => void;
+}
+
+export type SettingsPaneView = (input: SettingsPaneViewInput, output: SettingsPaneViewOutput, target: HTMLElement) =>
+    void;
+
+function renderSettingsPane(input: SettingsPaneViewInput, output: SettingsPaneViewOutput): LitTemplate {
+  // clang-format off
+  return html`
+    ${!input.isNode && input.canRecord ? html`
+      <div class="timeline-settings-pane" ?hidden=${!input.showSettingsPane}
+          jslog=${VisualLogging.pane('timeline-settings-pane').track({resize: true})}>
+        <div>
+          ${i18nString(UIStrings.cpu)}
+          <select ${widget(MobileThrottling.CPUThrottlingSelector.CPUThrottlingSelector)}
+              ${ref(el => {
+                output.focusAndHighlightCPUThrottling = el instanceof HTMLSelectElement ? () => {
+                  el.focus();
+                  PanelUtils.PanelUtils.highlightElement(el);
+                } : undefined;
+              })}></select>
+        </div>
+        <devtools-checkbox title=${i18nString(UIStrings.capturesSelectorStats)}
+            .ariaLabel=${input.captureSelectorStatsTitle || i18nString(UIStrings.capturesSelectorStats)}
+            ${bindToSetting(input.captureSelectorStatsSetting)}>
+          ${input.captureSelectorStatsTitle}
+        </devtools-checkbox>
+        <div>
+          ${i18nString(UIStrings.network)}
+          <select ${widget(GlobalNetworkThrottlingSelect)}></select>
+        </div>
+        <devtools-checkbox title=${i18nString(UIStrings.capturesAdvancedPaint)}
+            .ariaLabel=${input.captureLayersAndPicturesTitle || i18nString(UIStrings.capturesAdvancedPaint)}
+            ${bindToSetting(input.captureLayersAndPicturesSetting)}>
+          ${input.captureLayersAndPicturesTitle}
+        </devtools-checkbox>
+        <devtools-checkbox title=${i18nString(UIStrings.disablesJavascriptSampling)}
+            .ariaLabel=${input.disableCaptureJSProfileTitle || i18nString(UIStrings.disablesJavascriptSampling)}
+            ${bindToSetting(input.disableCaptureJSProfileSetting)}>
+          ${input.disableCaptureJSProfileTitle}
+        </devtools-checkbox>
+        <div ?hidden=${!input.showScreenshots}>
+          ${input.screenshotCaptureModeTitle}
+          <select title=${input.screenshotCaptureModeTitle} aria-label=${input.screenshotCaptureModeTitle}
+              jslog=${VisualLogging.dropDown('screenshot-capture-mode').track({change: true})}
+              @change=${(e: Event) => input.onScreenshotPresetChange((e.target as HTMLSelectElement).value)}>
+            ${SCREENSHOT_CAPTURE_PRESETS.map(preset => html`
+              <option value=${preset.key} .selected=${preset.key === input.selectedScreenshotCaptureMode}
+                  jslog=${VisualLogging.item(`tracing.screenshot-size.${preset.key}`).track({click: true})}>
+                ${preset.label()}
+              </option>`)}
+          </select>
+        </div>
+        <span class="hbox" style="align-items: center;">
+          <devtools-checkbox title=${i18nString(UIStrings.showDataAddedByExtensions)}
+              .ariaLabel=${input.thirdPartyTracksTitle || i18nString(UIStrings.showDataAddedByExtensions)}
+              ?disabled=${!input.uiControlsEnabled}
+              ${bindToSetting(input.thirdPartyTracksSetting)}>
+            ${input.thirdPartyTracksTitle}
+          </devtools-checkbox>
+          <devtools-link class="devtools-link"
+              href="https://developer.chrome.com/docs/devtools/performance/extension"
+              style="margin-left: 5px;">
+            ${i18nString(UIStrings.learnMore)}
+          </devtools-link>
+        </span>
+      </div>` : nothing}
+    <input type="file" accept=".json,.gz,.gzip,.cpuprofile" hidden tabindex="-1"
+        ${ref(el => {
+          output.openFileSelector = el instanceof HTMLInputElement ? () => el.click() : undefined;
+        })}
+        @click=${(event: Event) => {
+          if (event.target instanceof HTMLInputElement) {
+            event.target.value = '';
+          }
+        }}
+        @change=${(event: Event) => {
+          if (event.target instanceof HTMLInputElement && event.target.files?.length) {
+            input.onLoadFromFile(event.target.files[0]);
+          }
+        }}>`;
+  // clang-format on
+}
+
+export const DEFAULT_SETTINGS_PANE_VIEW: SettingsPaneView = (input, output, target) => {
+  render(renderSettingsPane(input, output), target);
+};
+
 export class TimelinePanel extends TimelinePanelBase implements Client, TimelineModeViewDelegate {
   private readonly dropTarget: UI.DropTarget.DropTarget;
   private readonly recordingOptionUIControls: UI.Toolbar.ToolbarItem[];
@@ -384,7 +624,12 @@ export class TimelinePanel extends TimelinePanelBase implements Client, Timeline
   private showScreenshotsSetting: Common.Settings.Setting<boolean>;
   private showMemorySetting: Common.Settings.Setting<boolean>;
   private readonly panelToolbar: UI.Toolbar.Toolbar;
-  private readonly panelRightToolbar: UI.Toolbar.Toolbar;
+  readonly #historyButton = document.createElement('button');
+  readonly #historyButtonItem = new UI.Toolbar.ToolbarItem(this.#historyButton);
+  readonly #isolateSelect = document.createElement('select');
+  readonly #rightToolbarContainer = document.createElement('div');
+  readonly #isolateSelector?: IsolateSelector;
+  #thirdPartyCheckboxDisabled = false;
   private readonly timelinePane: UI.Widget.VBox;
   readonly #minimapComponent = new TimelineMiniMap();
   #viewMode: ViewMode = {mode: 'LANDING_PAGE'};
@@ -414,14 +659,20 @@ export class TimelinePanel extends TimelinePanelBase implements Client, Timeline
   private readonly statusPaneContainer: HTMLElement;
   private readonly flameChart: TimelineFlameChartView;
   readonly #searchableView: UI.SearchableView.SearchableView;
-  private showSettingsPaneButton!: UI.Toolbar.ToolbarSettingToggle;
+  #hasSettingsToggle = false;
+  /** Warnings shown in the settings toggle tooltip, e.g. enabled throttling or capture overhead. */
+  #settingsToggleWarnings: string[] = [];
   private showSettingsPaneSetting!: Common.Settings.Setting<boolean>;
-  private settingsPane?: HTMLElement;
+  #showSettingsPane = false;
+  #uiControlsEnabled = true;
+  readonly #settingsPaneContainer = document.createElement('div');
+  readonly #settingsPaneOutput: SettingsPaneViewOutput = {};
   private controller!: TimelineController|null;
   private cpuProfiler!: SDK.CPUProfilerModel.CPUProfilerModel|null;
   private clearButton!: UI.Toolbar.ToolbarButton;
   private loadButton!: UI.Toolbar.ToolbarButton;
-  private saveButton!: UI.Toolbar.ToolbarButton|UI.Toolbar.ToolbarMenuButton|UI.Toolbar.ToolbarItem;
+  private saveButton!: UI.Toolbar.ToolbarItem;
+  #exportTraceOptions!: TimelineComponents.ExportTraceOptions.ExportTraceOptions;
   private homeButton?: UI.Toolbar.ToolbarButton;
   private askAiButton?: UI.Toolbar.ToolbarButton;
   private statusDialog: StatusDialog|null = null;
@@ -429,8 +680,6 @@ export class TimelinePanel extends TimelinePanelBase implements Client, Timeline
   private loader?: TimelineLoader;
   private showScreenshotsToolbarCheckbox?: UI.Toolbar.ToolbarItem;
   private showMemoryToolbarCheckbox?: UI.Toolbar.ToolbarItem;
-  private cpuThrottlingSelect?: MobileThrottling.CPUThrottlingSelector.CPUThrottlingSelector;
-  private fileSelectorElement?: HTMLInputElement;
   private selection: TimelineSelection|null = null;
   private traceLoadStart!: Trace.Types.Timing.Milli|null;
 
@@ -449,7 +698,6 @@ export class TimelinePanel extends TimelinePanelBase implements Client, Timeline
 
   #sideBar = new TimelineComponents.Sidebar.SidebarWidget();
   #eventToRelatedInsights: TimelineComponents.RelatedInsightChips.EventToRelatedInsightsMap = new Map();
-  #shortcutsDialog: Dialogs.ShortcutDialog.ShortcutDialog = new Dialogs.ShortcutDialog.ShortcutDialog();
   /**
    * Track if the user has opened the shortcuts dialog before. We do this so that the
    * very first time the performance panel is open after the shortcuts dialog ships, we can
@@ -470,15 +718,10 @@ export class TimelinePanel extends TimelinePanelBase implements Client, Timeline
    * widgets, to avoid this complexity.
    */
   #restoreSidebarVisibilityOnTraceLoad = false;
-  /**
-   * Navigation radio buttons located in the shortcuts dialog.
-   */
-  #navigationRadioButtons = document.createElement('form');
-  #modernNavRadioButton = UI.UIUtils.createRadioButton(
-      'flamechart-selected-navigation', 'Modern - normal scrolling', 'timeline.select-modern-navigation');
-  #classicNavRadioButton = UI.UIUtils.createRadioButton(
-      'flamechart-selected-navigation', 'Classic - scroll to zoom', 'timeline.select-classic-navigation');
+  #navigationSetting = Common.Settings.Settings.instance().resolve(
+      SettingUIRegistration.TimelineSettings.flamechartSelectedNavigationSettingDescriptor);
   #navigationSettingInitialized = false;
+  #shortcutsDialogOpen = false;
 
   #onMainEntryHovered: (event: Common.EventTarget.EventTargetEvent<number>) => void;
   #hiddenTracksInfoBarByParsedTrace = new WeakMap<Trace.TraceModel.ParsedTrace, UI.Infobar.Infobar|'DISMISSED'>();
@@ -486,6 +729,8 @@ export class TimelinePanel extends TimelinePanelBase implements Client, Timeline
   readonly #resourceLoader: SDK.PageResourceLoader.ResourceLoader;
   readonly #targetManager: SDK.TargetManager.TargetManager;
   readonly #isolateManager: SDK.IsolateManager.IsolateManager;
+  readonly #rightToolbarView: RightToolbarView;
+  readonly #settingsPaneView: SettingsPaneView;
 
   constructor(
       resourceLoader: SDK.PageResourceLoader.ResourceLoader,
@@ -493,8 +738,12 @@ export class TimelinePanel extends TimelinePanelBase implements Client, Timeline
       isolateManager: SDK.IsolateManager.IsolateManager,
       commentManager: CommentManager.CommentManager.CommentManager,
       traceModel?: Trace.TraceModel.Model,
+      rightToolbarView: RightToolbarView = DEFAULT_RIGHT_TOOLBAR_VIEW,
+      settingsPaneView: SettingsPaneView = DEFAULT_SETTINGS_PANE_VIEW,
   ) {
     super('timeline');
+    this.#rightToolbarView = rightToolbarView;
+    this.#settingsPaneView = settingsPaneView;
     this.#resourceLoader = resourceLoader;
     this.#targetManager = targetManager;
     this.#isolateManager = isolateManager;
@@ -513,6 +762,12 @@ export class TimelinePanel extends TimelinePanelBase implements Client, Timeline
     this.recordReloadAction = UI.ActionRegistry.ActionRegistry.instance().getAction('timeline.record-reload');
 
     this.#historyManager = new TimelineHistoryManager(this.#minimapComponent, this.#isNode);
+    this.#historyManager.addEventListener(TimelineHistoryManagerEvents.BUTTON_STATE_CHANGED, () => this.requestUpdate(),
+                                          this);
+    if (this.#isNode) {
+      this.#isolateSelector = new IsolateSelector(this.#targetManager, this.#isolateManager);
+      this.#isolateSelector.addEventListener(IsolateSelectorEvents.CHANGED, () => this.requestUpdate(), this);
+    }
 
     this.traceLoadStart = null;
 
@@ -528,6 +783,7 @@ export class TimelinePanel extends TimelinePanelBase implements Client, Timeline
     this.showScreenshotsSetting = Common.Settings.Settings.instance().resolve(
         SettingUIRegistration.TimelineSettings.timelineShowScreenshotsSettingDescriptor);
     this.showScreenshotsSetting.addChangeListener(this.updateMiniMap, this);
+    this.showScreenshotsSetting.addChangeListener(this.requestUpdate, this);
 
     this.showMemorySetting = Common.Settings.Settings.instance().resolve(
         SettingUIRegistration.TimelineSettings.timelineShowMemorySettingDescriptor);
@@ -549,12 +805,14 @@ export class TimelinePanel extends TimelinePanelBase implements Client, Timeline
     this.panelToolbar = timelineToolbarContainer.createChild('devtools-toolbar', 'timeline-main-toolbar');
     this.panelToolbar.role = 'presentation';
     this.panelToolbar.wrappable = true;
-    this.panelRightToolbar = timelineToolbarContainer.createChild('devtools-toolbar');
-    this.panelRightToolbar.role = 'presentation';
+    this.#rightToolbarContainer.style.display = 'contents';
+    timelineToolbarContainer.appendChild(this.#rightToolbarContainer);
     if (!this.#isNode && this.canRecord()) {
       this.createSettingsPane();
       this.updateShowSettingsToolbarButton();
     }
+    this.#settingsPaneContainer.style.display = 'contents';
+    this.element.appendChild(this.#settingsPaneContainer);
     this.timelinePane = new UI.Widget.VBox();
     const topPaneElement = this.timelinePane.element.createChild('div', 'hbox');
     topPaneElement.id = 'timeline-overview-panel';
@@ -569,15 +827,13 @@ export class TimelinePanel extends TimelinePanelBase implements Client, Timeline
 
     this.statusPaneContainer = this.timelinePane.element.createChild('div', 'status-pane-container fill');
 
-    this.createFileSelector();
-
-    this.flameChart = new TimelineFlameChartView(this, commentManager);
+    this.flameChart = new TimelineFlameChartView(undefined, [commentManager]);
+    this.flameChart.delegate = this;
     this.element.addEventListener(
         'toggle-popover', event => this.flameChart.togglePopover((event as CustomEvent).detail));
 
     this.#onMainEntryHovered = this.#onEntryHovered.bind(this, this.flameChart.getMainDataProvider());
-    this.flameChart.getMainFlameChart().addEventListener(
-        PerfUI.FlameChart.Events.ENTRY_HOVERED, this.#onMainEntryHovered);
+    this.flameChart.addEventListener(TimelineFlameChartViewEvents.MAIN_ENTRY_HOVERED, this.#onMainEntryHovered);
 
     this.flameChart.addEventListener(TimelineFlameChartViewEvents.ENTRY_LABEL_ANNOTATION_CLICKED, event => {
       const selection = selectionFromEvent(event.data.entry);
@@ -598,16 +854,15 @@ export class TimelinePanel extends TimelinePanelBase implements Client, Timeline
     this.#splitWidget.enableShowModeSaving();
     this.#splitWidget.show(this.element);
 
-    this.flameChart.overlays().addEventListener(Overlays.Overlays.TimeRangeMouseOverEvent.eventName, event => {
-      const {overlay} = event as Overlays.Overlays.TimeRangeMouseOverEvent;
-      const overlayBounds = Overlays.Overlays.traceWindowContainingOverlays([overlay]);
+    this.flameChart.addEventListener(TimelineFlameChartViewEvents.TIME_RANGE_MOUSE_OVER, event => {
+      const overlayBounds = Overlays.Overlays.traceWindowContainingOverlays([event.data]);
       if (!overlayBounds) {
         return;
       }
       this.#minimapComponent.highlightBounds(overlayBounds, /* withBracket */ false);
     });
 
-    this.flameChart.overlays().addEventListener(Overlays.Overlays.TimeRangeMouseOutEvent.eventName, () => {
+    this.flameChart.addEventListener(TimelineFlameChartViewEvents.TIME_RANGE_MOUSE_OUT, () => {
       this.#minimapComponent.clearBoundsHighlight();
     });
 
@@ -685,6 +940,106 @@ export class TimelinePanel extends TimelinePanelBase implements Client, Timeline
 
     SDK.TargetManager.TargetManager.instance().addEventListener(
         SDK.TargetManager.Events.SUSPEND_STATE_CHANGED, this.onSuspendStateChanged, this);
+    this.performUpdate();
+  }
+
+  // Accessed in web_tests.
+  get panelRightToolbar(): HTMLElement|null {
+    return this.element.querySelector<HTMLElement>('.timeline-right-toolbar');
+  }
+
+  // Accessed in web_tests.
+  get showSettingsPaneButton(): {element: HTMLElement}|null {
+    const element = this.element.querySelector<HTMLElement>('.timeline-settings-toggle');
+    return element ? {element} : null;
+  }
+
+  // Accessed in web_tests.
+  get settingsPane(): HTMLElement|null {
+    return this.element.querySelector<HTMLElement>('.timeline-settings-pane');
+  }
+
+  override performUpdate(): void {
+    this.#renderHistoryToolbarButton();
+    this.#renderIsolateToolbarSelector();
+    const isNavClassic = this.#navigationSetting.get() === 'classic';
+    const shortcutsDialogOpen = this.#shortcutsDialogOpen;
+    this.#shortcutsDialogOpen = false;
+    this.#rightToolbarView(
+        {
+          isNode: this.#isNode,
+          canRecord: this.canRecord(),
+          isLoading: this.state === State.LOADING,
+          settingsToggle: this.#settingsToggleViewInput(),
+          navigationSettingInitialized: this.#navigationSettingInitialized,
+          isNavClassic,
+          shortcutsDialogTitle: i18nString(UIStrings.shortcutsDialogTitle),
+          shortcuts: this.#getShortcutsInfo(isNavClassic),
+          shortcutsDialogOpen,
+          onNavRadioChange: mode => {
+            this.#shortcutsDialogOpen = false;
+            this.#navigationSetting.set(mode);
+            this.#updateNavigationSettingSelection();
+          },
+        },
+        undefined,
+        this.#rightToolbarContainer,
+    );
+    this.#settingsPaneView(
+        {
+          isNode: this.#isNode,
+          canRecord: this.canRecord(),
+          uiControlsEnabled: this.#uiControlsEnabled,
+          showSettingsPane: this.#showSettingsPane,
+          showScreenshots: this.showScreenshotsSetting.get(),
+          captureSelectorStatsSetting: this.captureSelectorStatsSetting,
+          captureSelectorStatsTitle:
+              SettingUIRegistration.SettingUIRegistration.resolve(this.captureSelectorStatsSetting.descriptor()).title,
+          captureLayersAndPicturesSetting: this.captureLayersAndPicturesSetting,
+          captureLayersAndPicturesTitle:
+              SettingUIRegistration.SettingUIRegistration.resolve(this.captureLayersAndPicturesSetting.descriptor())
+                  .title,
+          disableCaptureJSProfileSetting: this.disableCaptureJSProfileSetting,
+          disableCaptureJSProfileTitle:
+              SettingUIRegistration.SettingUIRegistration.resolve(this.disableCaptureJSProfileSetting.descriptor())
+                  .title,
+          screenshotCaptureModeTitle:
+              SettingUIRegistration.SettingUIRegistration.resolve(this.screenshotCaptureModeSetting.descriptor()).title,
+          selectedScreenshotCaptureMode: this.screenshotCaptureModeSetting.get(),
+          thirdPartyTracksSetting: this.#thirdPartyTracksSetting,
+          thirdPartyTracksTitle:
+              SettingUIRegistration.SettingUIRegistration.resolve(this.#thirdPartyTracksSetting.descriptor()).title,
+          onScreenshotPresetChange: value => this.screenshotCaptureModeSetting.set(value),
+          onLoadFromFile: file => {
+            void this.loadFromFile(file);
+          },
+        },
+        this.#settingsPaneOutput,
+        this.#settingsPaneContainer,
+    );
+  }
+
+  #renderHistoryToolbarButton(): void {
+    const state = this.#historyManager.buttonState();
+    this.#historyButtonItem.setEnabled(state.enabled);
+    HISTORY_BUTTON_VIEW(state, undefined, this.#historyButton);
+  }
+
+  #renderIsolateToolbarSelector(): void {
+    const selector = this.#isolateSelector;
+    if (!selector) {
+      return;
+    }
+    ISOLATE_SELECTOR_VIEW(
+        {
+          title: selector.title,
+          options: selector.options(),
+          selectedId: selector.selectedId(),
+          disabled: this.state === State.LOADING,
+        },
+        undefined,
+        this.#isolateSelect,
+    );
   }
 
   zoomEvent(event: Trace.Types.Events.Event): void {
@@ -717,6 +1072,10 @@ export class TimelinePanel extends TimelinePanelBase implements Client, Timeline
    * If the checkbox was checked, we flip it to indeterminiate to communicate it doesn't currently apply.
    */
   set3PCheckboxDisabled(disabled: boolean): void {
+    if (this.#thirdPartyCheckboxDisabled === disabled) {
+      return;
+    }
+    this.#thirdPartyCheckboxDisabled = disabled;
     this.#thirdPartyCheckbox?.applyEnabledState(!disabled);
     if (this.#dimThirdPartiesSetting?.get()) {
       this.#thirdPartyCheckbox?.setIndeterminate(disabled);
@@ -805,12 +1164,14 @@ export class TimelinePanel extends TimelinePanelBase implements Client, Timeline
   override wasShown(): void {
     super.wasShown();
     UI.Context.Context.instance().setFlavor(TimelinePanel, this);
+    this.#navigationSetting.addChangeListener(this.requestUpdate, this);
+    this.requestUpdate();
     // Record the performance tool load time.
     UI.UIUserMetrics.UIUserMetrics.instance().panelLoaded('timeline', 'DevTools.Launch.Timeline');
-
   }
 
   override willHide(): void {
+    this.#navigationSetting.removeChangeListener(this.requestUpdate, this);
     super.willHide();
     UI.Context.Context.instance().setFlavor(TimelinePanel, null);
     this.#historyManager.cancelIfShowing();
@@ -1106,12 +1467,10 @@ export class TimelinePanel extends TimelinePanelBase implements Client, Timeline
       this.selectFileToLoad();
     });
 
-    const exportTraceOptions = new TimelineComponents.ExportTraceOptions.ExportTraceOptions();
-    exportTraceOptions.data = {
-      onExport: this.saveToFile.bind(this),
-      buttonEnabled: this.state === State.IDLE && this.#hasActiveTrace(),
-    };
-    this.saveButton = new UI.Toolbar.ToolbarItem(exportTraceOptions);
+    this.#exportTraceOptions = new TimelineComponents.ExportTraceOptions.ExportTraceOptions();
+    this.#exportTraceOptions.onExport = this.saveToFile.bind(this);
+    this.#exportTraceOptions.buttonEnabled = this.state === State.IDLE && this.#hasActiveTrace();
+    this.saveButton = new UI.Toolbar.ToolbarItem(this.#exportTraceOptions.element);
 
     this.panelToolbar.appendSeparator();
     this.panelToolbar.appendToolbarItem(this.loadButton);
@@ -1133,7 +1492,12 @@ export class TimelinePanel extends TimelinePanelBase implements Client, Timeline
     }
 
     // TODO(crbug.com/337909145): need to hide "Live metrics" option if !canRecord.
-    this.panelToolbar.appendToolbarItem(this.#historyManager.button());
+    this.#historyButton.className = 'history-dropdown-button';
+    this.#historyButton.setAttribute('aria-haspopup', 'true');
+    this.#historyButton.setAttribute('jslog', `${VisualLogging.dropDown('history')}`);
+    this.#historyButton.addEventListener('click', () => this.#historyManager.activateButton());
+    this.panelToolbar.appendToolbarItem(this.#historyButtonItem);
+    this.#renderHistoryToolbarButton();
 
     // View
     this.panelToolbar.appendSeparator();
@@ -1164,75 +1528,33 @@ export class TimelinePanel extends TimelinePanelBase implements Client, Timeline
       this.panelToolbar.appendToolbarItem(dimThirdPartiesCheckbox);
     }
 
-    // Isolate selector
-    if (this.#isNode) {
-      const isolateSelector = new IsolateSelector(this.#targetManager, this.#isolateManager);
+    if (this.#isolateSelector) {
       this.panelToolbar.appendSeparator();
-      this.panelToolbar.appendToolbarItem(isolateSelector);
-    }
-
-    // Settings
-    if (!this.#isNode && canRecord) {
-      this.panelRightToolbar.appendSeparator();
-      this.panelRightToolbar.appendToolbarItem(this.showSettingsPaneButton);
+      this.#isolateSelect.setAttribute('jslog', `${VisualLogging.dropDown('isolates').track({change: true})}`);
+      this.#isolateSelect.addEventListener('change', () => {
+        this.#isolateSelector?.select(this.#isolateSelect.value);
+      });
+      this.panelToolbar.appendToolbarItem(new UI.Toolbar.ToolbarItem(this.#isolateSelect));
+      this.#renderIsolateToolbarSelector();
     }
   }
 
-  #setupNavigationSetting(): HTMLElement {
-    const navSetting = Common.Settings.Settings.instance().resolve(
-        SettingUIRegistration.TimelineSettings.flamechartSelectedNavigationSettingDescriptor);
-    const currentNavSetting = navSetting.get();
-    const hideTheDialogForTests: string|null = localStorage.getItem('hide-shortcuts-dialog-for-test');
+  #setupNavigationSetting(): void {
+    const hideTheDialogForTests = localStorage.getItem('hide-shortcuts-dialog-for-test');
     const userHadShortcutsDialogOpenedOnce = this.#userHadShortcutsDialogOpenedOnce.get();
-
-    this.#shortcutsDialog.prependElement(this.#navigationRadioButtons);
-    // Add the shortcuts dialog button to the toolbar.
-    const dialogToolbarItem = new UI.Toolbar.ToolbarItem(this.#shortcutsDialog);
-    dialogToolbarItem.element.setAttribute(
-        'jslog', `${VisualLogging.action().track({click: true}).context('timeline.shortcuts-dialog-toggle')}`);
-
-    this.panelRightToolbar.appendToolbarItem(dialogToolbarItem);
     this.#updateNavigationSettingSelection();
-    // The setting could have been changed from the Devtools Settings. Therefore, we
-    // need to update the radio buttons selection when the dialog is open.
-    this.#shortcutsDialog.addEventListener('click', this.#updateNavigationSettingSelection.bind(this));
-    this.#shortcutsDialog.data = {
-      customTitle: i18nString(UIStrings.shortcutsDialogTitle),
-      shortcuts: this.#getShortcutsInfo(currentNavSetting === 'classic'),
-      open: !userHadShortcutsDialogOpenedOnce && hideTheDialogForTests !== 'true' &&
-          !Host.InspectorFrontendHost.isUnderTest(),
-    };
-
-    this.#navigationRadioButtons.classList.add('nav-radio-buttons');
-    UI.ARIAUtils.markAsRadioGroup(this.#navigationRadioButtons);
-    // Change EventListener is only triggered when the radio button is selected
-    this.#modernNavRadioButton.radio.addEventListener('change', () => {
-      this.#shortcutsDialog.data = {shortcuts: this.#getShortcutsInfo(/* isNavClassic */ false)};
-      navSetting.set('modern');
-    });
-    this.#classicNavRadioButton.radio.addEventListener('change', () => {
-      this.#shortcutsDialog.data = {shortcuts: this.#getShortcutsInfo(/* isNavClassic */ true)};
-      navSetting.set('classic');
-    });
-
-    this.#navigationRadioButtons.appendChild(this.#modernNavRadioButton.label);
-    this.#navigationRadioButtons.appendChild(this.#classicNavRadioButton.label);
-
+    this.#shortcutsDialogOpen = !userHadShortcutsDialogOpenedOnce && hideTheDialogForTests !== 'true' &&
+        !Host.InspectorFrontendHost.isUnderTest();
     this.#userHadShortcutsDialogOpenedOnce.set(true);
-    return this.#navigationRadioButtons;
+    this.requestUpdate();
   }
 
   #updateNavigationSettingSelection(): void {
-    const currentNavSetting =
-        Common.Settings.Settings.instance()
-            .resolve(SettingUIRegistration.TimelineSettings.flamechartSelectedNavigationSettingDescriptor)
-            .get();
+    const currentNavSetting = this.#navigationSetting.get();
     if (currentNavSetting === 'classic') {
-      this.#classicNavRadioButton.radio.checked = true;
       Host.userMetrics.navigationSettingAtFirstTimelineLoad(
           Host.UserMetrics.TimelineNavigationSetting.SWITCHED_TO_CLASSIC);
     } else if (currentNavSetting === 'modern') {
-      this.#modernNavRadioButton.radio.checked = true;
       Host.userMetrics.navigationSettingAtFirstTimelineLoad(
           Host.UserMetrics.TimelineNavigationSetting.SWITCHED_TO_MODERN);
     }
@@ -1313,9 +1635,7 @@ export class TimelinePanel extends TimelinePanelBase implements Client, Timeline
   private createSettingsPane(): void {
     this.showSettingsPaneSetting =
         Common.Settings.Settings.instance().createSetting('timeline-show-settings-toolbar', false);
-    this.showSettingsPaneButton = new UI.Toolbar.ToolbarSettingToggle(
-        this.showSettingsPaneSetting, 'gear', i18nString(UIStrings.captureSettings), 'gear-filled',
-        'timeline-settings-toggle');
+    this.#hasSettingsToggle = true;
     SDK.NetworkManager.MultitargetNetworkManager.instance().addEventListener(
         SDK.NetworkManager.MultitargetNetworkManager.Events.CONDITIONS_CHANGED, this.updateShowSettingsToolbarButton,
         this);
@@ -1325,89 +1645,34 @@ export class TimelinePanel extends TimelinePanelBase implements Client, Timeline
     this.captureLayersAndPicturesSetting.addChangeListener(this.updateShowSettingsToolbarButton, this);
     this.captureSelectorStatsSetting.addChangeListener(this.updateShowSettingsToolbarButton, this);
 
-    this.settingsPane = this.element.createChild('div', 'timeline-settings-pane');
-    this.settingsPane.setAttribute('jslog', `${VisualLogging.pane('timeline-settings-pane').track({resize: true})}`);
+    this.showSettingsPaneSetting.addChangeListener(this.updateSettingsPaneVisibility, this);
+    this.#showSettingsPane = this.showSettingsPaneSetting.get();
+  }
 
-    const cpuThrottlingPane = this.settingsPane.createChild('div');
-    cpuThrottlingPane.append(i18nString(UIStrings.cpu));
-    this.cpuThrottlingSelect =
-        MobileThrottling.CPUThrottlingSelector.CPUThrottlingSelector.createForGlobalConditions(cpuThrottlingPane);
+  readonly #toggleSettingsPane = (): void => {
+    // The pane can be hidden while the setting stays enabled (see `#hideLandingPage`),
+    // so toggle the visible state rather than the setting value.
+    this.#showSettingsPane = !this.#showSettingsPane;
+    this.showSettingsPaneSetting.set(this.#showSettingsPane);
+    this.requestUpdate();
+  };
 
-    this.settingsPane.append(SettingsUI.SettingsUI.createSettingCheckbox(
-        SettingUIRegistration.SettingUIRegistration.resolve(this.captureSelectorStatsSetting.descriptor()).title,
-        this.captureSelectorStatsSetting, i18nString(UIStrings.capturesSelectorStats)));
-
-    const networkThrottlingPane = this.settingsPane.createChild('div');
-    networkThrottlingPane.append(i18nString(UIStrings.network));
-    MobileThrottling.NetworkThrottlingSelector.NetworkThrottlingSelect.createForGlobalConditions(
-        networkThrottlingPane,
-        i18nString(UIStrings.network),
-    );
-
-    this.settingsPane.append(SettingsUI.SettingsUI.createSettingCheckbox(
-        SettingUIRegistration.SettingUIRegistration.resolve(this.captureLayersAndPicturesSetting.descriptor()).title,
-        this.captureLayersAndPicturesSetting, i18nString(UIStrings.capturesAdvancedPaint)));
-
-    this.settingsPane.append(SettingsUI.SettingsUI.createSettingCheckbox(
-        SettingUIRegistration.SettingUIRegistration.resolve(this.disableCaptureJSProfileSetting.descriptor()).title,
-        this.disableCaptureJSProfileSetting, i18nString(UIStrings.disablesJavascriptSampling)));
-
-    const screenshotPresetSelect = new UI.Toolbar.ToolbarComboBox(
-        () =>
-            this.screenshotCaptureModeSetting.set((screenshotPresetSelect.selectedOption() as HTMLOptionElement).value),
-        SettingUIRegistration.SettingUIRegistration.resolve(this.screenshotCaptureModeSetting.descriptor()).title, '',
-        'screenshot-capture-mode');
-    let selectedScreenshotPresetIndex = 0;
-    for (let i = 0; i < SCREENSHOT_CAPTURE_PRESETS.length; ++i) {
-      const preset = SCREENSHOT_CAPTURE_PRESETS[i];
-      screenshotPresetSelect.addOption(
-          screenshotPresetSelect.createOption(preset.label(), preset.key, `tracing.screenshot-size.${preset.key}`));
-      if (preset.key === this.screenshotCaptureModeSetting.get()) {
-        selectedScreenshotPresetIndex = i;
-      }
+  #settingsToggleViewInput(): SettingsToggleViewInput|null {
+    if (!this.#hasSettingsToggle) {
+      return null;
     }
-    screenshotPresetSelect.setSelectedIndex(selectedScreenshotPresetIndex);
-    const screenshotPresetPane = this.settingsPane.createChild('div');
-    screenshotPresetPane.append(
-        SettingUIRegistration.SettingUIRegistration.resolve(this.screenshotCaptureModeSetting.descriptor()).title);
-    screenshotPresetPane.append(screenshotPresetSelect.element);
-    // Surface the dropdown only when the "Screenshots" checkbox is on, since the
-    // preset only affects the screenshots captured during the recording.
-    const updateScreenshotPresetVisibility = (): void => {
-      screenshotPresetPane.hidden = !this.showScreenshotsSetting.get();
+    const warnings = this.#settingsToggleWarnings;
+    return {
+      toggled: this.#showSettingsPane,
+      checked: warnings.length > 0,
+      title: warnings.length ? warnings.join('\n') : i18nString(UIStrings.captureSettings),
+      onToggle: this.#toggleSettingsPane,
     };
-    this.showScreenshotsSetting.addChangeListener(updateScreenshotPresetVisibility);
-    updateScreenshotPresetVisibility();
-
-    const thirdPartyCheckbox =
-        this.createSettingCheckbox(this.#thirdPartyTracksSetting, i18nString(UIStrings.showDataAddedByExtensions));
-
-    const localLink = Link.create(
-        'https://developer.chrome.com/docs/devtools/performance/extension', i18nString(UIStrings.learnMore));
-    // Has to be done in JS because the element is inserted into the
-    // checkbox's shadow DOM so any styling into timelinePanel.css would
-    // not apply.
-    localLink.style.marginLeft = '5px';
-    thirdPartyCheckbox.element.shadowRoot?.appendChild(localLink);
-    this.settingsPane.append(thirdPartyCheckbox.element);
-
-    this.showSettingsPaneSetting.addChangeListener(this.updateSettingsPaneVisibility.bind(this));
-    this.updateSettingsPaneVisibility();
   }
 
   private prepareToLoadTimeline(): void {
     console.assert(this.state === State.IDLE);
     this.setState(State.LOADING);
-  }
-
-  private createFileSelector(): void {
-    if (this.fileSelectorElement) {
-      this.fileSelectorElement.remove();
-    }
-    // .gz is far more popular than .gzip, but both are valid.
-    this.fileSelectorElement =
-        UI.UIUtils.createFileSelectorElement(this.loadFromFile.bind(this), '.json,.gz,.gzip,.cpuprofile');
-    this.timelinePane.element.appendChild(this.fileSelectorElement);
   }
 
   private contextMenu(event: Event): void {
@@ -1420,7 +1685,7 @@ export class TimelinePanel extends TimelinePanelBase implements Client, Timeline
 
     // Do not show this Context menu on FlameChart entries because we have a different context menu for FlameChart entries
     const mouseEvent = (event as MouseEvent);
-    if (this.flameChart.getMainFlameChart().coordinatesToEntryIndex(mouseEvent.offsetX, mouseEvent.offsetY) !== -1) {
+    if (this.flameChart.hasMainEntryAt(mouseEvent.offsetX, mouseEvent.offsetY)) {
       return;
     }
     const contextMenu = new UI.ContextMenu.ContextMenu(event);
@@ -1642,9 +1907,7 @@ export class TimelinePanel extends TimelinePanelBase implements Client, Timeline
   }
 
   async handleSaveToFileAction(): Promise<void> {
-    const exportTraceOptionsElement =
-        this.saveButton.element as TimelineComponents.ExportTraceOptions.ExportTraceOptions;
-    const state = exportTraceOptionsElement.state;
+    const state = this.#exportTraceOptions.state;
     await this.saveToFile({
       includeResourceContent: state.includeResourceContent,
       includeSourceMaps: state.includeSourceMaps,
@@ -1695,7 +1958,11 @@ export class TimelinePanel extends TimelinePanelBase implements Client, Timeline
   }
 
   async showHistoryDropdown(): Promise<void> {
-    const recordingData = await this.#historyManager.showHistoryDropDown();
+    const anchor = this.element.querySelector('.history-dropdown-button');
+    if (!anchor) {
+      return;
+    }
+    const recordingData = await this.#historyManager.showHistoryDropDown(anchor);
     if (recordingData) {
       if (recordingData.type === 'LANDING_PAGE') {
         this.#changeView({mode: 'LANDING_PAGE'});
@@ -1706,6 +1973,17 @@ export class TimelinePanel extends TimelinePanelBase implements Client, Timeline
         });
       }
     }
+  }
+
+  async revealCPUThrottling(): Promise<void> {
+    // The capture settings pane is not rendered in Node mode or when recording is unavailable.
+    if (this.#isNode || !this.canRecord()) {
+      return;
+    }
+    this.showSettingsPaneSetting.set(true);
+    this.updateSettingsPaneVisibility();
+    await this.updateComplete;
+    this.#settingsPaneOutput.focusAndHighlightCPUThrottling?.();
   }
 
   revealParsedTrace(revealable: ParsedTraceRevealable): void {
@@ -1749,9 +2027,7 @@ export class TimelinePanel extends TimelinePanelBase implements Client, Timeline
   }
 
   selectFileToLoad(): void {
-    if (this.fileSelectorElement) {
-      this.fileSelectorElement.click();
-    }
+    this.#settingsPaneOutput.openFileSelector?.();
   }
 
   async loadFromFile(file: File): Promise<void> {
@@ -1766,7 +2042,6 @@ export class TimelinePanel extends TimelinePanelBase implements Client, Timeline
       this.loader = TimelineLoader.loadFromParsedJsonFile(JSON.parse(content), this);
       this.prepareToLoadTimeline();
     }
-    this.createFileSelector();
   }
 
   #launchRehydratedSession(traceJson: string): void {
@@ -1852,16 +2127,18 @@ export class TimelinePanel extends TimelinePanelBase implements Client, Timeline
     if (this.#isNode || !this.canRecord()) {
       return;
     }
-    if (this.showSettingsPaneSetting.get()) {
-      this.showSettingsPaneButton.setToggled(true);
-      this.settingsPane?.classList.remove('hidden');
-    } else {
-      this.showSettingsPaneButton.setToggled(false);
-      this.settingsPane?.classList.add('hidden');
+    const showSettingsPane = this.showSettingsPaneSetting.get();
+    if (this.#showSettingsPane === showSettingsPane) {
+      return;
     }
+    this.#showSettingsPane = showSettingsPane;
+    this.requestUpdate();
   }
 
   private updateShowSettingsToolbarButton(): void {
+    if (!this.#hasSettingsToggle) {
+      return;
+    }
     const messages: string[] = [];
     if (SDK.CPUThrottlingManager.CPUThrottlingManager.instance().cpuThrottlingRate() !== 1) {
       messages.push(i18nString(UIStrings.CpuThrottlingIsEnabled));
@@ -1879,23 +2156,14 @@ export class TimelinePanel extends TimelinePanelBase implements Client, Timeline
       messages.push(i18nString(UIStrings.JavascriptSamplingIsDisabled));
     }
 
-    this.showSettingsPaneButton.setChecked(messages.length > 0);
-    this.showSettingsPaneButton.element.style.setProperty('--dot-toggle-top', '16px');
-    this.showSettingsPaneButton.element.style.setProperty('--dot-toggle-left', '15px');
-
-    if (messages.length) {
-      const tooltipElement = document.createElement('div');
-      messages.forEach(message => {
-        tooltipElement.createChild('div').textContent = message;
-      });
-      this.showSettingsPaneButton.setTitle(tooltipElement.textContent || '');
-    } else {
-      this.showSettingsPaneButton.setTitle(i18nString(UIStrings.captureSettings));
-    }
+    this.#settingsToggleWarnings = messages;
+    this.requestUpdate();
   }
 
   private setUIControlsEnabled(enabled: boolean): void {
+    this.#uiControlsEnabled = enabled;
     this.recordingOptionUIControls.forEach(control => control.setEnabled(enabled));
+    this.requestUpdate();
   }
 
   async #evaluateInspectedURL(): Promise<Platform.DevToolsPath.UrlString> {
@@ -2090,12 +2358,7 @@ export class TimelinePanel extends TimelinePanelBase implements Client, Timeline
       this.#addSidebarIconToToolbar();
     }
 
-    const exportTraceOptionsElement =
-        this.saveButton.element as TimelineComponents.ExportTraceOptions.ExportTraceOptions;
-    exportTraceOptionsElement.data = {
-      onExport: this.saveToFile.bind(this),
-      buttonEnabled: this.state === State.IDLE && this.#hasActiveTrace(),
-    };
+    this.#exportTraceOptions.buttonEnabled = this.state === State.IDLE && this.#hasActiveTrace();
 
     this.#historyManager.setEnabled(this.state === State.IDLE);
     this.clearButton.setEnabled(this.state === State.IDLE);
@@ -2105,7 +2368,7 @@ export class TimelinePanel extends TimelinePanelBase implements Client, Timeline
     this.toggleRecordAction.setEnabled(this.state === State.RECORDING || this.state === State.IDLE);
     this.askAiButton?.setEnabled(this.state === State.IDLE && this.#hasActiveTrace());
     this.panelToolbar.setEnabled(this.state !== State.LOADING);
-    this.panelRightToolbar.setEnabled(this.state !== State.LOADING);
+    this.requestUpdate();
 
     if (!this.canRecord()) {
       return;
@@ -2139,9 +2402,7 @@ export class TimelinePanel extends TimelinePanelBase implements Client, Timeline
     this.#instantiateNewModel();
     ModificationsManager.reset();
     this.#uninstallSourceMapsResolver();
-    this.flameChart.getMainDataProvider().reset();
-    this.flameChart.getNetworkDataProvider().reset();
-    this.flameChart.reset();
+    this.flameChart.setModel(null);
     this.#changeView({mode: 'LANDING_PAGE'});
     UI.Context.Context.instance().setFlavor(AiAssistanceModel.AIContext.AgentFocus, null);
   }
@@ -2215,7 +2476,7 @@ export class TimelinePanel extends TimelinePanelBase implements Client, Timeline
     }
     this.statusDialog?.updateProgressBar(i18nString(UIStrings.processed), 70);
 
-    this.flameChart.setModel(parsedTrace, this.#eventToRelatedInsights);
+    this.flameChart.setModel({parsedTrace, eventToRelatedInsightsMap: this.#eventToRelatedInsights});
     this.flameChart.resizeToPreferredHeights();
     // Reset the visual selection as we've just swapped to a new trace.
     void this.flameChart.setSelectionAndReveal(null);
@@ -2225,9 +2486,7 @@ export class TimelinePanel extends TimelinePanelBase implements Client, Timeline
 
     const exclusiveFilter = this.#exclusiveFilterPerTrace.get(traceIndex) ?? null;
     this.#applyActiveFilters(parsedTrace.data.Meta.traceIsGeneric, exclusiveFilter);
-    (this.saveButton.element as TimelineComponents.ExportTraceOptions.ExportTraceOptions).updateContentVisibility({
-      annotationsExist: currentManager ? currentManager.getAnnotations()?.length > 0 : false,
-    });
+    this.#exportTraceOptions.annotationsExist = Boolean(currentManager && currentManager.getAnnotations().length > 0);
 
     // Add ModificationsManager listeners for annotations change to update the
     // Annotation Overlays.
@@ -2275,7 +2534,9 @@ export class TimelinePanel extends TimelinePanelBase implements Client, Timeline
     // Set up SourceMapsResolver to ensure we resolve any function names in
     // profile calls.
     // Pass in the entity mapper.
-    this.#sourceMapsResolver = new SourceMapsResolver.SourceMapsResolver(parsedTrace, this.#entityMapper);
+    this.#sourceMapsResolver = new SourceMapsResolver.SourceMapsResolver(
+        parsedTrace, this.#entityMapper, Bindings.DebuggerWorkspaceBinding.DebuggerWorkspaceBinding.instance(),
+        this.#targetManager);
     this.#sourceMapsResolver.addEventListener(
         SourceMapsResolver.SourceMappingsUpdated.eventName, this.#onSourceMapsNodeNamesResolvedBound);
     void this.#sourceMapsResolver.install();
@@ -2366,9 +2627,7 @@ export class TimelinePanel extends TimelinePanelBase implements Client, Timeline
     const annotations = currentManager?.getAnnotations() ?? [];
     const annotationEntryToColorMap = this.buildColorsAnnotationsMap(annotations);
     this.#sideBar.setAnnotations(annotations, annotationEntryToColorMap);
-    (this.saveButton.element as TimelineComponents.ExportTraceOptions.ExportTraceOptions).updateContentVisibility({
-      annotationsExist: currentManager ? currentManager.getAnnotations()?.length > 0 : false,
-    });
+    this.#exportTraceOptions.annotationsExist = Boolean(currentManager && currentManager.getAnnotations().length > 0);
   }
 
   /**
@@ -2432,7 +2691,7 @@ export class TimelinePanel extends TimelinePanelBase implements Client, Timeline
 
     const maybeOverlay = createHiddenTracksOverlay(parsedTrace, {
       onClose: () => {
-        this.flameChart.overlays().removeOverlaysOfType('BOTTOM_INFO_BAR');
+        this.flameChart.removeOverlaysOfType('BOTTOM_INFO_BAR');
         this.#hiddenTracksInfoBarByParsedTrace.set(parsedTrace, 'DISMISSED');
       },
       onShowAllTracks: () => {
@@ -2522,8 +2781,8 @@ export class TimelinePanel extends TimelinePanelBase implements Client, Timeline
     this.landingPage.detach();
 
     // Hide pane settings in trace view to conserve UI space, but preserve underlying setting.
-    this.showSettingsPaneButton?.setToggled(false);
-    this.settingsPane?.classList.add('hidden');
+    this.#showSettingsPane = false;
+    this.requestUpdate();
   }
 
   async loadingStarted(): Promise<void> {
@@ -2571,7 +2830,7 @@ export class TimelinePanel extends TimelinePanelBase implements Client, Timeline
     // resolving source maps). Thus, we must reappend the flamechart
     // entries.
     this.flameChart.getMainDataProvider().timelineData(true);
-    this.flameChart.getMainFlameChart().update();
+    this.flameChart.refreshMainFlameChart();
   }
 
   /**
@@ -3351,6 +3610,13 @@ export class ProfileFinishedRevealer implements Common.Revealer.Revealer<SDK.CPU
     });
     ProfileFinishedRevealer.#consoleProfilePromiseChain = taskPromise.catch(() => {});
     return await taskPromise;
+  }
+}
+
+export class CPUThrottlingRevealer implements Common.Revealer.Revealer<SDK.CPUThrottlingManager.CPUThrottlingManager> {
+  async reveal(): Promise<void> {
+    await UI.ViewManager.ViewManager.instance().showView('timeline');
+    await TimelinePanel.instance().revealCPUThrottling();
   }
 }
 

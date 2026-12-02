@@ -46,10 +46,7 @@ devtools_ui_module("components") {
     "../../../core/platform:bundle",
     "../../../core/sdk:bundle",
     "../../../generated",
-    "../../../ui/components/buttons:bundle",
-    "../../../ui/components/helpers:bundle",
     "../../../ui/components/node_text:bundle",
-    "../../../ui/components/render_coordinator:bundle",
     "../../../ui/components/tooltips:bundle",
     "../../../ui/kit:bundle",
     "../../../ui/legacy:bundle",
@@ -100,7 +97,7 @@ devtools_ui_module("unittests") {
     "../../../core/sdk:bundle",
     "../../../generated",
     "../../../testing",
-    "../../../ui/components/render_coordinator:bundle",
     "../../../ui/components/tooltips:bundle",
+    "../../../ui/legacy:bundle",
   ]
 }

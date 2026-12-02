@@ -51,11 +51,13 @@ ts_library("testing") {
     "StubIssue.ts",
     "StyleHelpers.ts",
     "TargetHelpers.ts",
+    "TestTeardown.ts",
     "TestUniverse.ts",
     "TraceHelpers.ts",
     "TraceHelpersCore.ts",
     "TraceLoader.ts",
     "TrackAsyncOperations.ts",
+    "TrackConsoleLogs.ts",
     "UISourceCodeHelpers.ts",
     "UserMetricsHelpers.ts",
     "ViewFunctionHelpers.ts",
@@ -89,6 +91,7 @@ ts_library("testing") {
     "../models/comment_manager:bundle",
     "../models/cpu_profile:bundle",
     "../models/crux-manager:bundle",
+    "../models/devtools_state:bundle",
     "../models/emulation:bundle",
     "../models/extensions:bundle",
     "../models/formatter:bundle",
@@ -125,6 +128,7 @@ ts_library("testing") {
     "../ui/legacy/components/utils:bundle",
     "../ui/legacy/theme_support:bundle",
     "../ui/lit:bundle",
+    "../ui/settings:bundle",
     "../ui/visual_logging:testing",
   ]
 }
@@ -158,11 +162,13 @@ ts_library("unittests") {
   testonly = true
 
   sources = [
+    "ConsoleHelpers.test.ts",
     "MockCDPConnection.test.ts",
     "MockScopeChain.test.ts",
     "MutationHelpers.test.ts",
     "SnapshotTester.test.ts",
     "SourceMapEncoder.test.ts",
+    "TestTeardown.test.ts",
   ]
 
   data = [ "SnapshotTester.snapshot.txt" ]

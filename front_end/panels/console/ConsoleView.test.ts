@@ -29,7 +29,9 @@ import {expectCall, expectCalled} from '../../testing/ExpectStubCall.js';
 import {stubFileManager} from '../../testing/FileManagerHelpers.js';
 import {dispatchEvent} from '../../testing/MockConnection.js';
 import {TestUniverse} from '../../testing/TestUniverse.js';
+import type * as Buttons from '../../ui/components/buttons/buttons.js';
 import * as TextEditor from '../../ui/components/text_editor/text_editor.js';
+import * as Components from '../../ui/legacy/components/utils/utils.js';
 import * as UI from '../../ui/legacy/legacy.js';
 import * as Settings from '../../ui/settings/settings.js';
 import {AiCodeCompletionSummaryToolbar} from '../common/common.js';
@@ -42,7 +44,7 @@ describeWithEnvironment('ConsoleView', () => {
   let consoleView: Console.ConsoleView.ConsoleView;
   let universe: TestUniverse;
 
-  beforeEach(() => {
+  beforeEach(async () => {
     universe = new TestUniverse();
     sinon.stub(Bindings.DebuggerWorkspaceBinding.DebuggerWorkspaceBinding, 'instance')
         .returns(universe.debuggerWorkspaceBinding);
@@ -55,9 +57,11 @@ describeWithEnvironment('ConsoleView', () => {
 
     registerNoopActions(['console.clear', 'console.clear.history', 'console.create-pin']);
     consoleView = Console.ConsoleView.ConsoleView.instance({forceNew: true, viewportThrottlerTimeout: 0});
+    await consoleView.updateComplete;
   });
 
   afterEach(async () => {
+    await consoleView.updateComplete;
     await UI.Widget.Widget.allUpdatesComplete;
     await doubleRaf();
     consoleView.dispose();
@@ -161,8 +165,8 @@ describeWithEnvironment('ConsoleView', () => {
 
   it('adds a title to every checkbox label in the settings view', async () => {
     const consoleSettingsCheckboxes =
-        consoleView.element.querySelector('devtools-toolbar')!.querySelectorAll('devtools-checkbox');
-    assert.isOk(consoleSettingsCheckboxes, 'No checkbox found in console settings');
+        consoleView.element.querySelector('.console-settings-pane')!.querySelectorAll('devtools-checkbox');
+    assert.lengthOf(consoleSettingsCheckboxes, 9);
     for (const checkbox of consoleSettingsCheckboxes) {
       assert.isTrue(checkbox.shadowRoot?.querySelector('.devtools-checkbox-text')?.hasAttribute('title'));
     }
@@ -170,6 +174,126 @@ describeWithEnvironment('ConsoleView', () => {
     // is run without the environments set in this test. Thus wait for its completion
     // before proceding to the next test.
     await consoleView.getScheduledRefreshPromiseForTest();
+  });
+
+  it('invokes onCancel when TOOLBAR_VIEW progress receives a canceled event', () => {
+    const target = document.createElement('div');
+    const onCancel = sinon.spy();
+    const showSettingsPaneSetting = Common.Settings.Settings.instance().createSetting('test-console-settings', false);
+    Console.ConsoleView.TOOLBAR_VIEW({
+      isSidebarOpen: false,
+      onToggleSidebar: () => {},
+      allCollapsed: false,
+      onToggleCollapseAll: () => {},
+      contextSelectorToolbarItem: new UI.Toolbar.ToolbarText('top'),
+      textFilterUI: new UI.Toolbar.ToolbarFilter(),
+      levelMenuButton: new UI.Toolbar.ToolbarMenuButton(() => {}),
+      progress: {title: 'Searching', worked: 1, totalWork: 10, onCancel},
+      issueCounterData: {issuesManager: universe.issuesManager},
+      issueCounterTitle: '',
+      hiddenByFilterCount: 0,
+      showSettingsPaneSetting,
+      filteredMessagesCount: 0,
+    },
+                                     undefined, target);
+    const indicator = target.querySelector('devtools-progress');
+    assert.exists(indicator);
+
+    indicator.dispatchEvent(new Event('canceled'));
+
+    sinon.assert.calledOnce(onCancel);
+  });
+
+  it('inserts text into the declarative prompt footer', async () => {
+    renderElementIntoDOM(consoleView);
+    await UI.Widget.Widget.allUpdatesComplete;
+    consoleView.insertIntoPrompt('2 + 2');
+    assert.strictEqual(consoleView.prompt.text(), '2 + 2');
+  });
+
+  it('lazily mounts ConsolePrompt before initial performUpdate and preserves it after mounting', async () => {
+    const unrenderedView = new Console.ConsoleView.ConsoleView(0);
+    try {
+      assert.isNull(unrenderedView.element.querySelector('#console-prompt > devtools-widget'));
+      const promptBeforeMount = unrenderedView.prompt;
+      promptBeforeMount.insertText('1 + 2');
+      renderElementIntoDOM(unrenderedView);
+      await UI.Widget.Widget.allUpdatesComplete;
+      assert.strictEqual(unrenderedView.prompt, promptBeforeMount);
+      assert.strictEqual(unrenderedView.prompt.text(), '1 + 2');
+    } finally {
+      unrenderedView.dispose();
+    }
+  });
+
+  it('adds pins via ConsolePinPane', async () => {
+    const pinsSetting = Common.Settings.Settings.instance().createLocalSetting<string[]>('console-pins', []);
+    renderElementIntoDOM(consoleView);
+    await UI.Widget.Widget.allUpdatesComplete;
+    assert.deepEqual(pinsSetting.get(), []);
+    consoleView.addPin('1 + 1');
+    await UI.Widget.Widget.allUpdatesComplete;
+    const pinPaneEl = consoleView.element.querySelector<UI.Widget.WidgetElement<Console.ConsolePinPane.ConsolePinPane>>(
+        '.console-view-pinpane');
+    assert.exists(pinPaneEl?.getWidget());
+    assert.deepEqual(pinsSetting.get(), ['1 + 1']);
+  });
+
+  it('queues addPin called before initial render', async () => {
+    const pinsSetting = Common.Settings.Settings.instance().createLocalSetting<string[]>('console-pins', []);
+    const unrenderedView = new Console.ConsoleView.ConsoleView(0);
+    try {
+      unrenderedView.addPin('2 + 3');
+      await UI.Widget.Widget.allUpdatesComplete;
+      assert.deepEqual(pinsSetting.get(), ['2 + 3']);
+    } finally {
+      unrenderedView.dispose();
+    }
+  });
+
+  it('invokes onPromptTextChanged when ConsolePrompt dispatches text-changed', () => {
+    const target = renderElementIntoDOM(document.createElement('div'));
+    const onPromptTextChanged = sinon.spy();
+    Console.ConsoleView.VIEWPORT_FOOTER_VIEW({
+      addCompletionsFromHistory: true,
+      onPromptPageUp: () => {},
+      onPromptShortcut: () => false,
+      onPromptFocusIn: () => {},
+      onPromptTextChanged,
+    },
+                                             {}, target);
+    const promptEl = target.querySelector<UI.Widget.WidgetElement<Console.ConsolePrompt.ConsolePrompt>>(
+        '#console-prompt > devtools-widget');
+    const prompt = promptEl?.getWidget();
+    assert.exists(prompt);
+    prompt.dispatchEventToListeners(Console.ConsolePrompt.Events.TEXT_CHANGED);
+    sinon.assert.calledOnce(onPromptTextChanged);
+  });
+
+  it('queues clearHistory called before initial render', async () => {
+    const historySetting = Common.Settings.Settings.instance().createLocalSetting<string[]>('console-history', []);
+    historySetting.set(['previous-command']);
+    const unrenderedView = new Console.ConsoleView.ConsoleView(0);
+    try {
+      unrenderedView.clearHistory();
+      await UI.Widget.Widget.allUpdatesComplete;
+      assert.strictEqual(unrenderedView.prompt.history().length(), 0);
+      assert.deepEqual(historySetting.get(), []);
+    } finally {
+      unrenderedView.dispose();
+    }
+  });
+
+  it('queues insertIntoPrompt called before initial render', async () => {
+    const unrenderedView = new Console.ConsoleView.ConsoleView(0);
+    try {
+      unrenderedView.insertIntoPrompt('fetch("https://example.com")');
+      renderElementIntoDOM(unrenderedView);
+      await UI.Widget.Widget.allUpdatesComplete;
+      assert.strictEqual(unrenderedView.prompt.text(), 'fetch("https://example.com")');
+    } finally {
+      unrenderedView.dispose();
+    }
   });
 
   function createConsoleMessage(
@@ -539,6 +663,8 @@ describeWithEnvironment('ConsoleView', () => {
       } as unknown as Host.AidaClient.HostConfigTracker);
       Common.Settings.Settings.instance().createSetting('ai-code-completion-enabled', true);
       consoleView = Console.ConsoleView.ConsoleView.instance({forceNew: true, viewportThrottlerTimeout: 0});
+      renderElementIntoDOM(consoleView);
+      await consoleView.updateComplete;
     });
 
     it('initializes toolbar when the feature is enabled', async () => {
@@ -755,6 +881,159 @@ describeWithEnvironment('ConsoleView', () => {
       assert.include(messages, 'A', 'A should be visible after collapsing');
       assert.notInclude(messages, 'B', 'B should be hidden after collapsing parent A');
       assert.notInclude(messages, 'C', 'C should be hidden after collapsing parent A');
+    });
+  });
+
+  describe('nested groups', () => {
+    let target: ReturnType<typeof createTarget>;
+    let nextTimestamp = 0;
+
+    beforeEach(() => {
+      target = universe.createTarget({type: SDK.Target.Type.FRAME});
+      universe.targetManager.setScopeTarget(target);
+      const resourceTreeModel = target.model(SDK.ResourceTreeModel.ResourceTreeModel);
+      assert.exists(resourceTreeModel);
+      resourceTreeModel.dispatchEventToListeners(SDK.ResourceTreeModel.Events.CachedResourcesLoaded, resourceTreeModel);
+      dispatchEvent(target, 'Debugger.scriptParsed', {
+        scriptId: '1' as Protocol.Runtime.ScriptId,
+        url: 'http://example.test/console-nested-group.js',
+        startLine: 0,
+        startColumn: 0,
+        endLine: 100,
+        endColumn: 0,
+        executionContextId: 1 as Protocol.Runtime.ExecutionContextId,
+        hash: '',
+        buildId: '',
+      });
+      nextTimestamp = 0;
+      universe.settings.resolve(Settings.ConsoleSettings.consoleGroupSimilarSettingDescriptor).set(true);
+      consoleView.markAsRoot();
+      renderElementIntoDOM(consoleView, {height: 400});
+      consoleView.element.style.height = '100%';
+    });
+
+    function dispatchConsoleAPICall(
+        type: Protocol.Runtime.ConsoleAPICalledEventType,
+        text: string,
+        lineNumber: number,
+        ): void {
+      dispatchEvent(target, 'Runtime.consoleAPICalled', {
+        type,
+        args: [{type: Protocol.Runtime.RemoteObjectType.String, value: text}],
+        executionContextId: 1 as Protocol.Runtime.ExecutionContextId,
+        timestamp: ++nextTimestamp,
+        stackTrace: {
+          callFrames: [
+            {
+              functionName: '',
+              scriptId: '1' as Protocol.Runtime.ScriptId,
+              url: 'http://example.test/console-nested-group.js',
+              lineNumber,
+              columnNumber: 12,
+            },
+          ],
+        },
+      });
+    }
+
+    async function readRenderedGroupMessages() {
+      await consoleView.getScheduledRefreshPromiseForTest();
+      await UI.Widget.Widget.allUpdatesComplete;
+      await universe.debuggerWorkspaceBinding.pendingLiveLocationChangesPromise();
+      const messagesElement = consoleView.element.querySelector('#console-messages');
+      assert.exists(messagesElement);
+      return [...messagesElement.querySelectorAll<HTMLElement>('.console-message-wrapper')].map(
+          wrapper => ({
+            message: wrapper.querySelector('.console-message-text')?.textContent?.trim() ?? null,
+            source: wrapper.querySelector('.console-message-anchor .devtools-link')?.textContent?.trim() ?? null,
+            wrapperClasses: wrapper.className,
+            messageClasses: wrapper.querySelector('.console-message')?.className ?? null,
+            nestingLevel: wrapper.querySelectorAll('.nesting-level-marker').length,
+            closedGroupCount: wrapper.querySelectorAll('.nesting-level-marker.group-closed').length,
+            repeatCount: wrapper.querySelector('.console-repeat-count')?.textContent?.trim() ?? null,
+          }));
+    }
+
+    it('renders nested console.group messages and closes nesting markers on console.groupEnd', async () => {
+      dispatchConsoleAPICall(Protocol.Runtime.ConsoleAPICalledEventType.StartGroup, 'outer group', 13);
+      dispatchConsoleAPICall(Protocol.Runtime.ConsoleAPICalledEventType.StartGroup, 'inner group', 14);
+      dispatchConsoleAPICall(Protocol.Runtime.ConsoleAPICalledEventType.Log, 'Message inside inner group', 15);
+      dispatchConsoleAPICall(Protocol.Runtime.ConsoleAPICalledEventType.EndGroup, 'console.groupEnd', 16);
+      dispatchConsoleAPICall(Protocol.Runtime.ConsoleAPICalledEventType.EndGroup, 'console.groupEnd', 17);
+      dispatchConsoleAPICall(Protocol.Runtime.ConsoleAPICalledEventType.Log, 'Message that must not be in any group',
+                             18);
+
+      const rendered = await readRenderedGroupMessages();
+      assert.deepEqual(rendered.map(m => m.message), [
+        'outer group',
+        'inner group',
+        'Message inside inner group',
+        'Message that must not be in any group',
+      ]);
+      assert.deepEqual(rendered.map(m => m.source), [
+        'console-nested-group.js:14',
+        'console-nested-group.js:15',
+        'console-nested-group.js:16',
+        'console-nested-group.js:19',
+      ]);
+      assert.deepEqual(rendered.map(m => m.wrapperClasses), [
+        'console-message-wrapper console-group-title console-from-api console-info-level',
+        'console-message-wrapper console-group-title console-from-api console-info-level',
+        'console-message-wrapper console-from-api console-info-level',
+        'console-message-wrapper console-from-api console-info-level',
+      ]);
+      assert.deepEqual(rendered.map(m => m.messageClasses), [
+        'console-message',
+        'console-message',
+        'console-message',
+        'console-message',
+      ]);
+      assert.deepEqual(rendered.map(m => m.nestingLevel), [0, 1, 2, 0]);
+      assert.deepEqual(rendered.map(m => m.closedGroupCount), [0, 0, 2, 0]);
+      assert.deepEqual(rendered.map(m => m.repeatCount), [null, null, null, null]);
+    });
+
+    it('does not coalesce consecutive identical console.group messages', async () => {
+      for (let i = 0; i < 3; i++) {
+        dispatchConsoleAPICall(
+            Protocol.Runtime.ConsoleAPICalledEventType.StartGroup,
+            'One of several groups which shouldn\'t be coalesced.',
+            23,
+        );
+      }
+      dispatchConsoleAPICall(Protocol.Runtime.ConsoleAPICalledEventType.Log, 'Message inside third group', 25);
+      for (let i = 0; i < 3; i++) {
+        dispatchConsoleAPICall(Protocol.Runtime.ConsoleAPICalledEventType.EndGroup, 'console.groupEnd', 27);
+      }
+
+      const rendered = await readRenderedGroupMessages();
+      assert.deepEqual(rendered.map(m => m.message), [
+        'One of several groups which shouldn\'t be coalesced.',
+        'One of several groups which shouldn\'t be coalesced.',
+        'One of several groups which shouldn\'t be coalesced.',
+        'Message inside third group',
+      ]);
+      assert.deepEqual(rendered.map(m => m.source), [
+        'console-nested-group.js:24',
+        'console-nested-group.js:24',
+        'console-nested-group.js:24',
+        'console-nested-group.js:26',
+      ]);
+      assert.deepEqual(rendered.map(m => m.wrapperClasses), [
+        'console-message-wrapper console-group-title console-from-api console-info-level',
+        'console-message-wrapper console-group-title console-from-api console-info-level',
+        'console-message-wrapper console-group-title console-from-api console-info-level',
+        'console-message-wrapper console-from-api console-info-level',
+      ]);
+      assert.deepEqual(rendered.map(m => m.messageClasses), [
+        'console-message',
+        'console-message',
+        'console-message',
+        'console-message',
+      ]);
+      assert.deepEqual(rendered.map(m => m.nestingLevel), [0, 1, 2, 3]);
+      assert.deepEqual(rendered.map(m => m.closedGroupCount), [0, 0, 0, 3]);
+      assert.deepEqual(rendered.map(m => m.repeatCount), [null, null, null, null]);
     });
   });
 
@@ -1787,6 +2066,249 @@ describeWithEnvironment('ConsoleView', () => {
       assert.exists(consoleView.element.querySelector('#console-messages'));
       assert.exists(consoleView.element.querySelector('#console-prompt'));
       assert.isEmpty(await getAxeViolations(consoleView.element));
+    });
+  });
+
+  describe('lifecycle and filtering', () => {
+    it('defers filter updates while detached until shown again', async () => {
+      const target = createTarget();
+      SDK.TargetManager.TargetManager.instance().setScopeTarget(target);
+      const consoleModel = target.model(SDK.ConsoleModel.ConsoleModel);
+      assert.exists(consoleModel);
+
+      const networkSetting =
+          Common.Settings.Settings.instance().resolve(Settings.ConsoleSettings.networkMessagesSettingDescriptor);
+      networkSetting.set(true);
+      renderElementIntoDOM(consoleView);
+
+      addMessage(consoleModel, target, 'js info', Protocol.Runtime.ConsoleAPICalledEventType.Info,
+                 Protocol.Log.LogEntryLevel.Info);
+      consoleModel.addMessage(new SDK.ConsoleModel.ConsoleMessage(target.model(SDK.RuntimeModel.RuntimeModel),
+                                                                  Protocol.Log.LogEntrySource.Network,
+                                                                  Protocol.Log.LogEntryLevel.Info, 'network info'));
+      await consoleView.getScheduledRefreshPromiseForTest();
+      assert.strictEqual(consoleView.itemCount(), 2);
+
+      consoleView.detach();
+      await doubleRaf();
+
+      networkSetting.set(false);
+      assert.strictEqual(consoleView.itemCount(), 2);
+
+      renderElementIntoDOM(consoleView);
+      await consoleView.getScheduledRefreshPromiseForTest();
+      assert.strictEqual(consoleView.itemCount(), 1);
+    });
+
+    it('cancels pending buildHiddenCache on detach and refilters when shown again', async () => {
+      const target = createTarget();
+      SDK.TargetManager.TargetManager.instance().setScopeTarget(target);
+      const consoleModel = target.model(SDK.ConsoleModel.ConsoleModel);
+      assert.exists(consoleModel);
+
+      const networkSetting =
+          Common.Settings.Settings.instance().resolve(Settings.ConsoleSettings.networkMessagesSettingDescriptor);
+      networkSetting.set(true);
+      renderElementIntoDOM(consoleView);
+
+      addMessage(consoleModel, target, 'js info', Protocol.Runtime.ConsoleAPICalledEventType.Info,
+                 Protocol.Log.LogEntryLevel.Info);
+      consoleModel.addMessage(new SDK.ConsoleModel.ConsoleMessage(target.model(SDK.RuntimeModel.RuntimeModel),
+                                                                  Protocol.Log.LogEntrySource.Network,
+                                                                  Protocol.Log.LogEntryLevel.Info, 'network info'));
+      await consoleView.getScheduledRefreshPromiseForTest();
+      await doubleRaf();
+      assert.strictEqual(consoleView.itemCount(), 2);
+
+      let fakeTime = 1000;
+      const dateNowStub = sinon.stub(Date, 'now').callsFake(() => {
+        fakeTime += 20;
+        return fakeTime;
+      });
+      const rafSpy = sinon.spy(window, 'requestAnimationFrame');
+      const cancelRafSpy = sinon.spy(window, 'cancelAnimationFrame');
+
+      networkSetting.set(false);
+      dateNowStub.restore();
+      sinon.assert.calledOnce(rafSpy);
+
+      consoleView.detach();
+      sinon.assert.calledWithExactly(cancelRafSpy, rafSpy.firstCall.returnValue);
+      await doubleRaf();
+      assert.strictEqual(consoleView.itemCount(), 2);
+
+      renderElementIntoDOM(consoleView);
+      await consoleView.getScheduledRefreshPromiseForTest();
+      assert.strictEqual(consoleView.itemCount(), 1);
+    });
+
+    it('unsubscribes global listeners and disposes linkifier on dispose', () => {
+      const target = createTarget();
+      const runtimeModel = target.model(SDK.RuntimeModel.RuntimeModel);
+      assert.exists(runtimeModel);
+      runtimeModel.executionContextCreated({
+        id: 1 as Protocol.Runtime.ExecutionContextId,
+        origin: 'https://example.com',
+        name: 'top',
+        uniqueId: 'top',
+      });
+      const executionContext = runtimeModel.executionContexts()[0];
+      assert.exists(executionContext);
+
+      const linkifierDisposeSpy = sinon.spy(Components.Linkifier.Linkifier.prototype, 'dispose');
+      const requestUpdateSpy = sinon.spy(consoleView, 'requestUpdate');
+
+      consoleView.dispose();
+      sinon.assert.calledOnce(linkifierDisposeSpy);
+
+      Common.Settings.Settings.instance().resolve(Settings.ConsoleSettings.networkMessagesSettingDescriptor).set(false);
+      Common.Settings.Settings.instance()
+          .resolve(Settings.ConsoleSettings.consoleGroupSimilarSettingDescriptor)
+          .set(false);
+      Common.Settings.Settings.instance()
+          .resolve(Settings.ConsoleSettings.consoleShowsCorsErrorsSettingDescriptor)
+          .set(false);
+      Common.Settings.Settings.instance()
+          .resolve(Settings.ConsoleSettings.selectedContextFilterEnabledSettingDescriptor)
+          .set(true);
+      Common.Settings.Settings.instance().createSetting('console-show-settings-toolbar', false).set(true);
+      Common.Console.Console.instance().addMessage('after dispose');
+      UI.Context.Context.instance().setFlavor(SDK.RuntimeModel.ExecutionContext, executionContext);
+
+      sinon.assert.notCalled(requestUpdateSpy);
+      assert.strictEqual(consoleView.itemCount(), 0);
+    });
+
+    it('skips performUpdate after dispose even when ActionRegistry has been reset', async () => {
+      consoleView.requestUpdate();
+      consoleView.dispose();
+      UI.ActionRegistry.ActionRegistry.reset();
+      assert.doesNotThrow(() => consoleView.performUpdate());
+      await UI.Widget.Widget.allUpdatesComplete;
+    });
+  });
+
+  describe('main toolbar and live status', () => {
+    it('toggles the sidebar, announces via LiveAnnouncer, and shows the level-override info icon', async () => {
+      const alertStub = sinon.stub(UI.ARIAUtils.LiveAnnouncer, 'alert');
+      renderElementIntoDOM(consoleView);
+      await consoleView.updateComplete;
+
+      const sidebarButton =
+          consoleView.element.querySelector<Buttons.Button.Button>('devtools-button[jslog*="console-sidebar"]');
+      const levelsInfoIcon = consoleView.element.querySelector<HTMLElement>('.console-sidebar-levels-info');
+      assert.exists(sidebarButton);
+      assert.exists(levelsInfoIcon);
+      assert.strictEqual(sidebarButton.title, 'Show Console sidebar');
+      assert.isTrue(levelsInfoIcon.hidden);
+
+      sidebarButton.click();
+      await consoleView.updateComplete;
+
+      sinon.assert.calledOnceWithExactly(alertStub, 'Console sidebar shown');
+      assert.strictEqual(sidebarButton.title, 'Hide Console sidebar');
+      assert.strictEqual(sidebarButton.iconName, 'left-panel-close');
+      assert.isFalse(levelsInfoIcon.hidden);
+
+      sidebarButton.click();
+      await consoleView.updateComplete;
+
+      sinon.assert.calledTwice(alertStub);
+      sinon.assert.calledWithExactly(alertStub.secondCall, 'Console sidebar hidden');
+      assert.strictEqual(sidebarButton.title, 'Show Console sidebar');
+      assert.strictEqual(sidebarButton.iconName, 'left-panel-open');
+      assert.isTrue(levelsInfoIcon.hidden);
+    });
+
+    it('toggles the collapse-all button icon and title for console groups', async () => {
+      const target = createTarget();
+      SDK.TargetManager.TargetManager.instance().setScopeTarget(target);
+      const consoleModel = target.model(SDK.ConsoleModel.ConsoleModel);
+      assert.exists(consoleModel);
+      renderElementIntoDOM(consoleView);
+
+      addMessage(consoleModel, target, 'group', Protocol.Runtime.ConsoleAPICalledEventType.StartGroup,
+                 Protocol.Log.LogEntryLevel.Info);
+      addMessage(consoleModel, target, 'inside', Protocol.Runtime.ConsoleAPICalledEventType.Log,
+                 Protocol.Log.LogEntryLevel.Info);
+      addMessage(consoleModel, target, '', Protocol.Runtime.ConsoleAPICalledEventType.EndGroup,
+                 Protocol.Log.LogEntryLevel.Info);
+      await consoleView.getScheduledRefreshPromiseForTest();
+      await consoleView.updateComplete;
+
+      const collapseButton =
+          consoleView.element.querySelector<Buttons.Button.Button>('devtools-button[title="Collapse all"]');
+      assert.exists(collapseButton);
+      assert.strictEqual(collapseButton.iconName, 'compress');
+
+      collapseButton.click();
+      await consoleView.updateComplete;
+
+      assert.strictEqual(collapseButton.title, 'Expand all');
+      assert.strictEqual(collapseButton.iconName, 'expand');
+
+      collapseButton.click();
+      await consoleView.updateComplete;
+
+      assert.strictEqual(collapseButton.title, 'Collapse all');
+      assert.strictEqual(collapseButton.iconName, 'compress');
+    });
+
+    it('updates hidden-by-filter status text and live message-count aria-label', async () => {
+      const target = createTarget();
+      SDK.TargetManager.TargetManager.instance().setScopeTarget(target);
+      const consoleModel = target.model(SDK.ConsoleModel.ConsoleModel);
+      assert.exists(consoleModel);
+      renderElementIntoDOM(consoleView);
+
+      addMessage(consoleModel, target, 'visible message', Protocol.Runtime.ConsoleAPICalledEventType.Log,
+                 Protocol.Log.LogEntryLevel.Info);
+      addMessage(consoleModel, target, 'filtered out', Protocol.Runtime.ConsoleAPICalledEventType.Log,
+                 Protocol.Log.LogEntryLevel.Info);
+      await consoleView.getScheduledRefreshPromiseForTest();
+      await consoleView.updateComplete;
+
+      const hiddenStatus = consoleView.element.querySelector<HTMLElement>('.console-main-toolbar .toolbar-text.dimmed');
+      const messageCount = consoleView.element.querySelector<HTMLElement>('.message-count');
+      assert.exists(hiddenStatus);
+      assert.exists(messageCount);
+      assert.isTrue(hiddenStatus.hidden);
+      assert.strictEqual(messageCount.getAttribute('aria-label'), '2 messages in console');
+
+      const filterInput = consoleView.element.querySelector<HTMLElement>('.console-main-toolbar .toolbar-input-prompt');
+      assert.exists(filterInput);
+      filterInput.textContent = 'visible';
+      filterInput.dispatchEvent(new Event('input', {bubbles: true}));
+      await consoleView.getScheduledRefreshPromiseForTest();
+      await consoleView.updateComplete;
+
+      assert.isFalse(hiddenStatus.hidden);
+      assert.strictEqual(hiddenStatus.textContent.trim(), '1 hidden');
+      assert.strictEqual(messageCount.getAttribute('aria-label'), '1 messages in console');
+    });
+
+    it('updates issue counter title and data and skips redundant updates when unchanged', async () => {
+      renderElementIntoDOM(consoleView);
+      await consoleView.getScheduledRefreshPromiseForTest();
+      await UI.Widget.Widget.allUpdatesComplete;
+
+      const issueCounter = consoleView.element.querySelector<HTMLElement>('#console-issues-counter');
+      assert.exists(issueCounter);
+      assert.include(issueCounter.title, 'Click to go to the Issues tab');
+
+      const requestUpdateSpy = sinon.spy(consoleView, 'requestUpdate');
+      universe.issuesManager.dispatchEventToListeners(IssuesManager.IssuesManager.Events.ISSUES_COUNT_UPDATED);
+      await consoleView.getScheduledIssueToolbarUpdatePromiseForTest();
+      await consoleView.updateComplete;
+      sinon.assert.notCalled(requestUpdateSpy);
+
+      sinon.stub(universe.issuesManager, 'numberOfIssues').returns(2);
+      universe.issuesManager.dispatchEventToListeners(IssuesManager.IssuesManager.Events.ISSUES_COUNT_UPDATED);
+      await consoleView.getScheduledIssueToolbarUpdatePromiseForTest();
+      await consoleView.updateComplete;
+
+      sinon.assert.calledOnce(requestUpdateSpy);
+      assert.include(issueCounter.title, 'Click to view');
     });
   });
 });

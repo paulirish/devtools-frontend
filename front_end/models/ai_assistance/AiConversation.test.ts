@@ -3,7 +3,7 @@
 // found in the LICENSE file.
 
 import {assert} from 'chai';
-import {after, beforeEach, describe, it} from 'mocha';
+import {after, afterEach, beforeEach, describe, it} from 'mocha';
 import sinon from 'sinon';
 
 import * as Common from '../../core/common/common.js';
@@ -41,6 +41,7 @@ describe('AiConversation', () => {
   let universe: TestUniverse;
 
   beforeEach(() => {
+    AiAssistance.ListSources.ListSourcesTool.reset();
     universe = new TestUniverse();
     const {targetManager, workspace, settings, networkLog, ignoreListManager, debuggerWorkspaceBinding} = universe;
 
@@ -51,6 +52,10 @@ describe('AiConversation', () => {
     sinon.stub(Workspace.IgnoreListManager.IgnoreListManager, 'instance').returns(ignoreListManager);
     sinon.stub(Bindings.DebuggerWorkspaceBinding.DebuggerWorkspaceBinding, 'instance')
         .returns(debuggerWorkspaceBinding);
+  });
+
+  afterEach(() => {
+    AiAssistance.ListSources.ListSourcesTool.reset();
   });
 
   it('should be able to switch agent type based on context', async () => {
@@ -96,7 +101,7 @@ describe('AiConversation', () => {
 
     const listNetworkRequestsTool = AiAssistance.ToolRegistry.ToolRegistry.get('listNetworkRequests');
     assert.exists(listNetworkRequestsTool);
-    const stub = sinon.stub(listNetworkRequestsTool, 'handler').resolves({result: 'id;url;status;duration;size'});
+    const stub = sinon.stub(listNetworkRequestsTool, 'handler').resolves({result: 'id;type;url;status;duration;size'});
 
     const aidaClient = mockAidaClient([
       // Turn 1: Model automatically has network skill loaded and executes listNetworkRequests.
@@ -279,6 +284,117 @@ describe('AiConversation', () => {
     assert.isTrue(turn2Request.metadata?.disable_user_content_logging);
   });
 
+  it('disables server-side logging when initialized with serverSideLoggingAllowed: false', async () => {
+    updateHostConfig({
+      devToolsAiV2Architecture: {enabled: true},
+      aidaAvailability: {disallowLogging: false},
+    });
+
+    const aidaClient = mockAidaClient([
+      [{explanation: 'Response.'}],
+    ]);
+
+    const conversation = new AiAssistance.AiConversation.AiConversation({
+      type: AiAssistance.AiHistoryStorage.ConversationType.NONE,
+      aidaClient,
+      serverSideLoggingAllowed: false,
+    });
+
+    await Array.fromAsync(conversation.run('query'));
+
+    sinon.assert.calledOnce(aidaClient.doConversation);
+    assert.isTrue(aidaClient.doConversation.firstCall.firstArg.metadata?.disable_user_content_logging);
+  });
+
+  it('enforces global disallowLogging policy even when serverSideLoggingAllowed is true', async () => {
+    updateHostConfig({
+      devToolsAiV2Architecture: {enabled: true},
+      aidaAvailability: {disallowLogging: true},
+    });
+
+    const aidaClient = mockAidaClient([
+      [{explanation: 'Response.'}],
+    ]);
+
+    const conversation = new AiAssistance.AiConversation.AiConversation({
+      type: AiAssistance.AiHistoryStorage.ConversationType.NONE,
+      aidaClient,
+      serverSideLoggingAllowed: true,
+    });
+
+    await Array.fromAsync(conversation.run('query'));
+
+    sinon.assert.calledOnce(aidaClient.doConversation);
+    assert.isTrue(aidaClient.doConversation.firstCall.firstArg.metadata?.disable_user_content_logging);
+  });
+
+  it('disables server-side logging after a V2 cookie tool call', async () => {
+    updateHostConfig({
+      devToolsAiV2Architecture: {enabled: true},
+      aidaAvailability: {disallowLogging: false},
+    });
+
+    const url = Platform.DevToolsPath.urlString`https://example.com/`;
+    const target = universe.createTarget({url});
+    target.setInspectedURL(url);
+
+    const aidaClient = mockAidaClient([
+      [{
+        explanation: '',
+        functionCalls: [{name: 'learnSkills', args: {skills: ['storage']}}],
+      }],
+      [{
+        explanation: '',
+        functionCalls: [{name: 'listCookies', args: {}}],
+      }],
+      [{explanation: 'Cookies listed.'}],
+    ]);
+
+    const conversation = new AiAssistance.AiConversation.AiConversation({
+      type: AiAssistance.AiHistoryStorage.ConversationType.NONE,
+      aidaClient,
+    });
+    assert.isTrue(conversation.serverSideLoggingAllowed);
+
+    await Array.fromAsync(conversation.run('list cookies'));
+
+    sinon.assert.callCount(aidaClient.doConversation, 3);
+    assert.isFalse(aidaClient.doConversation.firstCall.firstArg.metadata?.disable_user_content_logging);
+    assert.isFalse(aidaClient.doConversation.secondCall.firstArg.metadata?.disable_user_content_logging);
+    assert.isTrue(aidaClient.doConversation.thirdCall.firstArg.metadata?.disable_user_content_logging);
+    assert.isFalse(conversation.serverSideLoggingAllowed);
+  });
+
+  it('always disables server-side logging when restoring a historic conversation', () => {
+    updateHostConfig({
+      aidaAvailability: {disallowLogging: false},
+    });
+
+    const restored = AiAssistance.AiConversation.AiConversation.fromSerializedConversation({
+      id: 'historic-id',
+      type: AiAssistance.AiHistoryStorage.ConversationType.STYLING,
+      history: [],
+    });
+
+    assert.isFalse(restored.serverSideLoggingAllowed);
+  });
+
+  it('keeps server-side logging disabled when started under disallowLogging: true', () => {
+    updateHostConfig({
+      aidaAvailability: {disallowLogging: true},
+    });
+
+    const conversation = new AiAssistance.AiConversation.AiConversation({
+      type: AiAssistance.AiHistoryStorage.ConversationType.STYLING,
+    });
+    assert.isFalse(conversation.serverSideLoggingAllowed);
+
+    updateHostConfig({
+      aidaAvailability: {disallowLogging: false},
+    });
+    assert.isFalse(conversation.serverSideLoggingAllowed);
+  });
+
   it('should be able to switch agent type when context is removed', async () => {
     updateHostConfig({devToolsAiAssistanceContextSelectionAgent: {enabled: true}});
 
@@ -304,6 +420,7 @@ describe('AiConversation', () => {
       type: () => Workspace.Workspace.projectTypes.Network,
       uiSourceCodes: () => [file],
       fullDisplayName: () => 'script.js',
+      mimeType: () => 'application/javascript',
     } as unknown as Workspace.Workspace.Project;
     const file = new Workspace.UISourceCode.UISourceCode(
         project, Platform.DevToolsPath.urlString`https://example.com/script.js`,

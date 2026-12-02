@@ -371,7 +371,6 @@ export class TreeOutline extends Common.ObjectWrapper.ObjectWrapper<EventTypes> 
       // scrolls in both directions even if only one is necessary to bring the
       // item into view.
       const itemRect = this.treeElementToScrollIntoView.listItemElement.getBoundingClientRect();
-      const treeRect = this.contentElement.getBoundingClientRect();
 
       // Usually, this.element is the tree container that scrolls. But sometimes
       // (i.e. in the Elements panel), its parent is.
@@ -385,19 +384,22 @@ export class TreeOutline extends Common.ObjectWrapper.ObjectWrapper<EventTypes> 
 
       const viewRect = scrollParentElement.getBoundingClientRect();
 
-      const currentScrollX = viewRect.left - treeRect.left;
-      const currentScrollY = viewRect.top - treeRect.top + this.contentElement.offsetTop;
+      // Read the scroll position from the scroll container. Do not derive it
+      // from the tree position: padding or positioned elements between the
+      // scroll container and the tree make the derived value incorrect.
+      const currentScrollX = scrollParentElement.scrollLeft;
+      const currentScrollY = scrollParentElement.scrollTop;
 
       // Only scroll into view on each axis if the item is not visible at all
       // but if we do scroll and centerUponScrollIntoView is true
       // then we center the top left corner of the item in view.
-      let deltaLeft: number = itemRect.left - treeRect.left;
+      let deltaLeft: number = itemRect.left - viewRect.left - scrollParentElement.clientLeft + currentScrollX;
       if (deltaLeft > currentScrollX && deltaLeft < currentScrollX + viewRect.width) {
         deltaLeft = currentScrollX;
       } else if (this.centerUponScrollIntoView) {
         deltaLeft = deltaLeft - viewRect.width / 2;
       }
-      let deltaTop: number = itemRect.top - treeRect.top;
+      let deltaTop: number = itemRect.top - viewRect.top - scrollParentElement.clientTop + currentScrollY;
       if (deltaTop > currentScrollY && deltaTop < currentScrollY + viewRect.height) {
         deltaTop = currentScrollY;
       } else if (this.centerUponScrollIntoView) {
@@ -1692,6 +1694,8 @@ class TreeViewTreeElement extends TreeElement {
     this.hidden = hasBooleanAttribute(this.configElement, 'hidden');
     this.selectable =
         !this.configElement.hasAttribute('selectable') || hasBooleanAttribute(this.configElement, 'selectable');
+    this.setCollapsible(!this.configElement.hasAttribute('collapsible') ||
+                        hasBooleanAttribute(this.configElement, 'collapsible'));
     this.updateExpansionFromAttribute();
   }
 
@@ -1873,6 +1877,7 @@ export class TreeViewElement extends HTMLElementWithLightDOMTemplate {
       ['navigation-variant', 'hide-overflow', 'dense', 'show-selection-on-keyboard-focus', 'disclosure-class'];
   readonly #treeOutline = new TreeOutlineInShadow(undefined, this, true);
   readonly #syncedTreeClasses = new Set<string>();
+  readonly #treeNodesWithTitleChildMutations = new Set<Element>();
 
   constructor() {
     super();
@@ -1958,6 +1963,21 @@ export class TreeViewElement extends HTMLElementWithLightDOMTemplate {
                          null;
   }
 
+  protected override onChange(mutationList: MutationRecord[]): void {
+    this.#treeNodesWithTitleChildMutations.clear();
+    for (const mutation of mutationList) {
+      if (mutation.type !== 'childList' || !(mutation.target instanceof HTMLLIElement) ||
+          mutation.target.role !== 'treeitem') {
+        continue;
+      }
+      const hasNonGroupChild = [...mutation.addedNodes, ...mutation.removedNodes].some(
+          node => !(node instanceof HTMLUListElement && node.role === 'group') && node.nodeType !== Node.COMMENT_NODE);
+      if (hasNonGroupChild) {
+        this.#treeNodesWithTitleChildMutations.add(mutation.target);
+      }
+    }
+  }
+
   protected override updateNode(node: Node, attributeName: string|null): void {
     if (node instanceof HTMLUListElement && node.role === 'tree') {
       if (attributeName === null || attributeName === 'class') {
@@ -1981,6 +2001,9 @@ export class TreeViewElement extends HTMLElementWithLightDOMTemplate {
     while (current?.parentNode && !(current instanceof HTMLElement)) {
       current = current.parentNode;
     }
+    if (current instanceof HTMLUListElement && current.role === 'group') {
+      return;
+    }
     const treeNode = current instanceof HTMLElement ? current.closest('li[role="treeitem"]') : null;
     if (!treeNode) {
       return;
@@ -1994,10 +2017,13 @@ export class TreeViewElement extends HTMLElementWithLightDOMTemplate {
       if (attributeName === 'selected' && hasBooleanAttribute(treeNode, 'selected')) {
         treeElement.revealAndSelect(!this.hasFocus());
       }
+      if (attributeName === 'toggle-on-click') {
+        treeElement.toggleOnClick = hasBooleanAttribute(treeNode, 'toggle-on-click');
+      }
+      if (attributeName === null && this.#treeNodesWithTitleChildMutations.has(treeNode)) {
+        treeElement.refreshSoon();
+      }
       return;
-    }
-    if (node === treeNode && attributeName === 'toggle-on-click') {
-      treeElement.toggleOnClick = hasBooleanAttribute(treeNode, 'toggle-on-click');
     }
     treeElement.refreshSoon();
   }

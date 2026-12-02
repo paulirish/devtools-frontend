@@ -26,11 +26,63 @@ git new-branch <branch-name>
 2. Stage them: `git add <files>`.
 3. Create the commit: `git commit -m "Your message"`.
    * Follow public commit message conventions: a concise summary line (`<= 72` characters) describing *what the CL changes functionally* (never migration pass/step labels such as `Pass 1:` or `(2/6)` in the subject line), a blank line, an explanatory body wrapping at 72 characters, and Git trailers (`Bug:`, `Fixed:`) in the footer. When splitting a migration into a stack, preserve the target Buganizer ID across every CL (`Bug: <id>` on intermediate CLs, `Fixed: <id>` only on the final complete CL).
+   * For AI-assisted CLs, include `Ai-Assisted: true` as a Git trailer in the footer block (alongside `Bug:` or `Fixed:`, before `Change-Id:`).
    * **Never add Piper `KEY=VALUE` tags** (such as `TAG=agy`, `CONV=...`, `BUG=...`, `FIXED=...`, or `MARKDOWN=true`). Commit messages must use Git trailers only; `PRESUBMIT.py` rejects Piper tags because they break Git trailer parsing and can cause duplicate `Change-Id:` footers.
    * To associate agent conversations out of band without polluting commit descriptions with `CONV=`, configure:
      ```bash
      git config --global cl.upload-conversation-id true
      ```
+
+### Writing CL Descriptions
+Write for a human who wants the what and why in under a minute.
+
+* **Subject:** Imperative verb (`Fix`, `Add`, `Remove`, `Use`), about 50
+  characters, `<= 72`. Say what changes for the user or developer.
+* **Body:** 1–2 short paragraphs, 3 at most. Skip the body when the subject
+  plus `Before:`/`After:` screenshots say it all.
+  1. Why: start with what was broken, missing, or confusing, as people
+     notice it.
+  2. What: the fix in 1–2 sentences. Say what stays the same (e.g. "The
+     file format does not change.").
+* **Plain language:** Use backticks only for the 2–4 identifiers central to
+  the change. Describe everything else in plain words. Give at most one
+  `(e.g. ...)`. Don't define values one by one or narrate code mechanics.
+* **ASD-STE100:** Write in Simplified Technical English. Use active voice,
+  simple tenses, and one meaning per word. Keep sentences to 20 words at
+  most, one idea each. Prefer prose over bullets unless you list 3+
+  separate changes.
+* **Name things directly:** No "both signals" or "these values" before
+  saying what they are. No buzzwords (robust, seamless, comprehensive,
+  leverage).
+* **Matches the diff:** After review, update names and claims that changed.
+* **Public repo:** No internal links (`go/`, `b/`, `cl/`, `screen/`).
+* **Trailer order:** `Before:`/`After:`, then `Drive-by: <side cleanup>`,
+  then `Bug:`/`Fixed:`, then `Ai-Assisted: true` for AI-assisted CLs.
+* **Longer context belongs in Buganizer:** If the change needs much more
+  context (design notes, investigation, alternatives), suggest to the user
+  that they add it as a comment on the linked issue.
+
+Example (one paragraph):
+
+    Add back bottom border in web socket messages tab
+
+    A previous CL removed the border by accident, which made the tab
+    flicker when resizing. This CL adds back the border.
+
+    Bug: <id>
+    Ai-Assisted: true
+
+Example (two paragraphs):
+
+    Fix keyboard shortcuts in layers panel
+
+    Keyboard shortcuts didn't work, because the drag handler in
+    `TransformController` blocked the default action on mouse down.
+
+    Allow default actions on mouse down when no drag starts.
+
+    Bug: <id>
+    Ai-Assisted: true
 
 ### Updating a CL (Amending)
 To update your CL after feedback or more work:
@@ -46,6 +98,7 @@ If CL B depends on CL A:
    ```
 2. Develop on branch B.
 3. When uploading B, Gerrit will show the dependency on A.
+* **Stack `eslint.config.mjs` burndown edits linearly:** Independent sibling CLs on `origin/main` that delete adjacent entries in `eslint.config.mjs` `burndown` or ignore lists (or edit the same `.test.ts` file) conflict at CQ rebase time, and any upstream commit fixing a listed file fails presubmit with `staleBurndownEntry`; stack same-area `eslint.config.mjs` cleanups linearly, or fetch, rebase onto `origin/main`, and re-run `./dt lint` before voting `Commit-Queue+2`.
 
 ### Reparenting & Detaching Landed CLs
 If you need to change the base of a branch back to the root branch (e.g., move CL B to be based on `origin/main` instead of CL A):
@@ -66,14 +119,15 @@ git rebase-update && gclient sync -Df
 * **Always use `git rebase-update` for stacks:** Never write manual `git checkout && git rebase` loops across stacked branches. `git rebase-update` automatically rebases the entire dependency graph in order.
 * **Clean up old branches first:** Before running `git rebase-update`, archive landed/closed branches (`git cl archive -f`) or mark dormant (`git config branch.<branch>.dormant true`) any obsolete branches so they do not trigger unnecessary rebase conflicts.
 * **Always sync dependencies after rebase:** Always run `gclient sync -Df` after a `git rebase-update`. CIPD dependency updates do not show up in `git status`, so skipping `gclient sync -Df` risks leaving your checkout out of sync.
+* **Audit carried-over `Code-Review+1` after `.png` golden rebases:** Gerrit copies `Code-Review+1` across rebases when the touched file list is unchanged (`has:unchanged-files`), so resolving a binary `test/goldens/linux/**/*.png` conflict with your branch's copy keeps `+1` while silently reverting an upstream `main` golden update; check `git log <old-base>..origin/main -- test/goldens/` and re-verify goldens on Linux trybots after rebasing.
 
 ### Uploading & Requesting Review
 Always run `ChromiumCodeReviewAgent` on a Work-in-Progress (WIP) CL and resolve any `ERROR` or `WARNING` findings **before** marking the CL Ready for Review or adding human reviewers.
 
 #### Step 1 — Upload as WIP and trigger AI review
-Upload without `--send-mail` (`-s`) (and without `-c` / `--use-commit-queue`, which implies `--send-mail`) so the CL stays in Work-in-Progress, and trigger a CQ dry run (`--cq-dry-run` / `-d`) before adding human reviewers to the attention set:
+Upload with `-o wip` and without `--send-mail` (`-s`) (and without `-c` / `--use-commit-queue`, which implies `--send-mail`) so Gerrit creates the CL in Work-in-Progress even when `work_in_progress_by_default` is disabled, reuse the local commit message with `--commit-description=+`, and trigger a CQ dry run (`--cq-dry-run` / `-d`) before adding human reviewers to the attention set:
 ```bash
-git cl upload -f --cq-dry-run --commit-description="<description>"
+git cl upload -f --cq-dry-run -o wip --commit-description=+
 ```
 Or, if the WIP patchset is already uploaded, vote `Commit-Queue+1` via `/google/bin/releases/gemini-agents-gerrit/gerrit`:
 ```bash
@@ -84,10 +138,11 @@ Or, if the WIP patchset is already uploaded, vote `Commit-Queue+1` via `/google/
 * Always include `-f` (`--force`) so that `git cl upload` runs non-interactively without opening a text editor or prompting.
 * Use the same writing style as the current committer.
 * Keep line length below 72.
-* Add a `Bug: <issue number>` (or `Fixed: <issue number>` / `Bug: None`) trailer on a separate line.
+* Add a `Bug: <issue number>` (or `Fixed: <issue number>` / `Bug: None`) trailer on a separate line, and include an `Ai-Assisted: true` trailer for AI-assisted CLs.
 * Use Git trailers only; never add Piper `KEY=VALUE` tags (`TAG=`, `CONV=`, etc.), which are rejected by `PRESUBMIT.py`. Ensure `cl.upload-conversation-id` is enabled (`git config --global cl.upload-conversation-id true`) to link conversation metadata out of band.
 * Amend formatter/linter changes and fix linter issues before uploading.
 * For a brand new stack of CLs, perform the initial WIP upload on each branch individually in parent-to-child order so each CL receives its own commit description.
+* **Never pass `-m "<subject>"` on initial upload:** `-m` replaces the entire Gerrit commit description with that single line plus `Change-Id:`, dropping the commit body and `Bug:`/`Fixed:` footers and failing `CheckBugAssociationOnCommit`; pass `--commit-description=+` instead (use `-t` for patchset titles).
 
 #### Step 2 — Poll for `ChromiumCodeReviewAgent` findings
 Poll every ~60 seconds (up to ~5 minutes) until the `ChromiumCodeReviewAgent` run completes:
@@ -150,7 +205,7 @@ To check whether a DevTools commit (`devtools/devtools-frontend`) has rolled int
 | Create new CL from main | `git new-branch <name>` |
 | Create stacked CL | `git new-branch --upstream_current <name>` |
 | Update current CL | `git commit --amend` |
-| Initial WIP CL upload + CQ dry run | `git cl upload -f --cq-dry-run --commit-description="<description>"` |
+| Initial WIP CL upload + CQ dry run | `git cl upload -f --cq-dry-run -o wip --commit-description=+` |
 | Poll `ChromiumCodeReviewAgent` findings | `/google/bin/releases/gemini-agents-gerrit/gerrit findings --change=<CL> --patchset=<PS> --all --json --host=https://chromium-review.googlesource.com` |
 | Mark Ready for Review & add reviewers | `/google/bin/releases/gemini-agents-gerrit/gerrit reviewers add --change=<CL> --ready --reviewer=<emails> --host=https://chromium-review.googlesource.com` |
 | Subsequent CL upload (or update stack from leaf) | `git cl upload -f --cq-dry-run -t "<message>"` |
@@ -162,7 +217,7 @@ To check whether a DevTools commit (`devtools/devtools-frontend`) has rolled int
 | Check release & roll status | Query `https://chromiumdash.appspot.com/fetch_commit?commit=<sha>` |
 
 ## Common Mistakes
-- **Adding Piper `KEY=VALUE` tags to commit messages:** Never add `TAG=agy`, `CONV=...`, `BUG=...`, `FIXED=...`, or other Piper metadata tags to commit descriptions. DevTools is a public Git repository; internal Piper tags break Git trailer parsing and Gerrit `Change-Id` handling, and are rejected by `PRESUBMIT.py`. Use Git trailers (`Bug:`, `Fixed:`) instead, and enable `git config --global cl.upload-conversation-id true` so `git cl upload` attaches conversation IDs out of band.
+- **Adding Piper `KEY=VALUE` tags to commit messages:** Never add `TAG=agy`, `CONV=...`, `BUG=...`, `FIXED=...`, or other Piper metadata tags to commit descriptions. DevTools is a public Git repository; internal Piper tags break Git trailer parsing and Gerrit `Change-Id` handling, and are rejected by `PRESUBMIT.py`. Use Git trailers (`Bug:`, `Fixed:`, and `Ai-Assisted: true` for AI-assisted CLs) instead, and enable `git config --global cl.upload-conversation-id true` so `git cl upload` attaches conversation IDs out of band.
 - **Starting human review before resolving `ChromiumCodeReviewAgent` findings:** Never pass `--send-mail` (`-s`) or `-c` (`--use-commit-queue`) on the initial upload, or add human reviewers to the attention set before AI review finishes. Upload in WIP with `--cq-dry-run`, wait for `ChromiumCodeReviewAgent` to complete, and address all `ERROR` and `WARNING` findings first.
 - **Multiple commits on one branch:** Gerrit expects one commit per CL. Always `commit --amend`.
 - **Using `git checkout -b`:** Does not set up tracking information correctly for `depot_tools`. Use `git new-branch`.

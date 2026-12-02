@@ -25,6 +25,8 @@ import {setupLocaleHooks} from '../../testing/LocaleHelpers.js';
 import {dispatchEvent} from '../../testing/MockConnection.js';
 import {MockDebuggerBackend} from '../../testing/MockScopeChain.js';
 import {setupRuntimeHooks} from '../../testing/RuntimeHelpers.js';
+import {setupSettingsHooks} from '../../testing/SettingsHelpers.js';
+import {beforeEachWithTeardown} from '../../testing/TestTeardown.js';
 import {
   createContentProviderUISourceCodes,
   createFileSystemUISourceCode,
@@ -82,7 +84,6 @@ describe('NetworkNavigatorView', () => {
     backend = new MockDebuggerBackend();
     workspace = backend.universe.workspace;
     const targetManager = backend.universe.targetManager;
-    const debuggerWorkspaceBinding = backend.universe.debuggerWorkspaceBinding;
 
     const actionRegistryInstance = UI.ActionRegistry.ActionRegistry.instance({forceNew: true});
 
@@ -91,15 +92,9 @@ describe('NetworkNavigatorView', () => {
     sinon.stub(Workspace.IgnoreListManager.IgnoreListManager, 'instance').returns(backend.universe.ignoreListManager);
     sinon.stub(Common.Settings.Settings, 'instance').returns(backend.universe.settings);
 
-    const breakpointManager = Breakpoints.BreakpointManager.BreakpointManager.instance({
-      forceNew: true,
-      targetManager,
-      workspace,
-      debuggerWorkspaceBinding,
-      settings: backend.universe.settings,
-    });
-    Persistence.Persistence.PersistenceImpl.instance({forceNew: true, workspace, breakpointManager});
-    Persistence.NetworkPersistenceManager.NetworkPersistenceManager.instance({forceNew: true, workspace});
+    sinon.stub(Persistence.Persistence.PersistenceImpl, 'instance').returns(backend.universe.persistence);
+    sinon.stub(Persistence.NetworkPersistenceManager.NetworkPersistenceManager, 'instance')
+        .returns(backend.universe.networkPersistenceManager);
     UI.ShortcutRegistry.ShortcutRegistry.instance({forceNew: true, actionRegistry: actionRegistryInstance});
     setTestUniverseForWidgets(backend.universe);
   });
@@ -776,16 +771,9 @@ describe('FilesNavigatorView', () => {
     sinon.stub(Workspace.IgnoreListManager.IgnoreListManager, 'instance').returns(backend.universe.ignoreListManager);
     sinon.stub(Common.Settings.Settings, 'instance').returns(backend.universe.settings);
 
-    const debuggerWorkspaceBinding = backend.universe.debuggerWorkspaceBinding;
-    const breakpointManager = Breakpoints.BreakpointManager.BreakpointManager.instance({
-      forceNew: true,
-      targetManager,
-      workspace,
-      debuggerWorkspaceBinding,
-      settings: backend.universe.settings,
-    });
-    Persistence.Persistence.PersistenceImpl.instance({forceNew: true, workspace, breakpointManager});
-    Persistence.NetworkPersistenceManager.NetworkPersistenceManager.instance({forceNew: true, workspace});
+    sinon.stub(Persistence.Persistence.PersistenceImpl, 'instance').returns(backend.universe.persistence);
+    sinon.stub(Persistence.NetworkPersistenceManager.NetworkPersistenceManager, 'instance')
+        .returns(backend.universe.networkPersistenceManager);
 
     UI.ActionRegistration.maybeRemoveActionExtension('sources.add-folder-to-workspace');
     UI.ActionRegistration.registerActionExtension({
@@ -920,6 +908,7 @@ describe('FilesNavigatorView', () => {
     assert.strictEqual(contentData.text, 'testme');
 
     project.removeProject();
+    await backend.universe.networkPersistenceManager.updateInterceptionPatternsForTests();
   });
 
   it('has no aXe violations when showing a file system folder in the navigator pane', async () => {
@@ -957,10 +946,12 @@ describe('FilesNavigatorView', () => {
       });
       sinon.stub(Bindings.DebuggerWorkspaceBinding.DebuggerWorkspaceBinding, 'instance')
           .returns(backend.universe.debuggerWorkspaceBinding);
+      sinon.stub(Breakpoints.BreakpointManager.BreakpointManager, 'instance')
+          .returns(backend.universe.breakpointManager);
       Sources.CallStackSidebarPane.CallStackSidebarPane.instance({forceNew: true});
       Sources.BreakpointsView.BreakpointsSidebarController.instance({
         forceNew: true,
-        breakpointManager: Breakpoints.BreakpointManager.BreakpointManager.instance(),
+        breakpointManager: backend.universe.breakpointManager,
         settings: Common.Settings.Settings.instance(),
       });
 
@@ -1059,6 +1050,7 @@ describe('FilesNavigatorView', () => {
 
       const viewManager = UI.ViewManager.ViewManager.instance({forceNew: true, universe: backend.universe});
       sourcesPanel = new Sources.SourcesPanel.SourcesPanel();
+      sinon.stub(sourcesPanel, 'setAsCurrentPanel').resolves();
       UI.ViewManager.registerLocationResolver({
         name: UI.ViewManager.ViewLocationValues.NAVIGATOR_VIEW,
         category: UI.ViewManager.ViewLocationCategory.SOURCES,
@@ -1113,7 +1105,7 @@ describe('FilesNavigatorView', () => {
       });
       assert.isEmpty(violations);
     } finally {
-      sourcesPanel?.detach();
+      sourcesPanel?.detach(/* overrideHideOnDetach= */ true);
       if (sourcesPanel) {
         window.removeEventListener('beforeunload', sourcesPanel.handleBeforeUnload, true);
       }
@@ -1153,16 +1145,9 @@ describe('OverridesNavigatorView', () => {
 
     UI.ShortcutRegistry.ShortcutRegistry.instance({forceNew: true, actionRegistry: actionRegistryInstance});
 
-    const debuggerWorkspaceBinding = backend.universe.debuggerWorkspaceBinding;
-    const breakpointManager = Breakpoints.BreakpointManager.BreakpointManager.instance({
-      forceNew: true,
-      targetManager,
-      workspace,
-      debuggerWorkspaceBinding,
-      settings: backend.universe.settings,
-    });
-    Persistence.Persistence.PersistenceImpl.instance({forceNew: true, workspace, breakpointManager});
-    Persistence.NetworkPersistenceManager.NetworkPersistenceManager.instance({forceNew: true, workspace});
+    sinon.stub(Persistence.Persistence.PersistenceImpl, 'instance').returns(backend.universe.persistence);
+    sinon.stub(Persistence.NetworkPersistenceManager.NetworkPersistenceManager, 'instance')
+        .returns(backend.universe.networkPersistenceManager);
 
     setTestUniverseForWidgets(backend.universe);
   });
@@ -1277,5 +1262,50 @@ describe('OverridesNavigatorView', () => {
     navigatorView.detach();
     project.removeProject();
     await navigatorView.updateComplete;
+  });
+
+  it('reveals the Overrides navigator tab', async () => {
+    const showViewStub = sinon.stub(UI.ViewManager.ViewManager.instance(), 'showView').resolves();
+
+    const revealer = new Sources.SourcesNavigator.OverridesRevealer();
+    await revealer.reveal();
+
+    sinon.assert.calledOnceWithExactly(showViewStub, 'navigator-overrides');
+  });
+});
+
+describe('SnippetsNavigatorView', () => {
+  setupRuntimeHooks();
+  setupLocaleHooks();
+  setupSettingsHooks();
+
+  beforeEachWithTeardown(
+      () => {
+        const actionRegistry = UI.ActionRegistry.ActionRegistry.instance({forceNew: true});
+        UI.ShortcutRegistry.ShortcutRegistry.instance({forceNew: true, actionRegistry});
+      },
+      () => {
+        UI.ShortcutRegistry.ShortcutRegistry.removeInstance();
+        UI.ActionRegistry.ActionRegistry.removeInstance();
+      });
+
+  async function createSnippetsNavigatorView(): Promise<Sources.NavigatorView.NavigatorView> {
+    const snippetsNavigatorView = new Sources.SourcesNavigator.SnippetsNavigatorView();
+    renderElementIntoDOM(snippetsNavigatorView, {includeCommonStyles: true});
+    await snippetsNavigatorView.updateComplete;
+    const navigatorView =
+        snippetsNavigatorView.children().find(child => child instanceof Sources.NavigatorView.NavigatorView);
+    assert.exists(navigatorView);
+    await navigatorView.updateComplete;
+    navigatorView.contentElement.querySelector<UI.TreeOutline.TreeViewElement>('devtools-tree')
+        ?.flushPendingUpdatesForTesting();
+    await raf();
+    return navigatorView;
+  }
+
+  it('renders the empty state with toolbar and placeholder', async () => {
+    await createSnippetsNavigatorView();
+
+    await assertScreenshot('sources/snippets-navigator-empty.png');
   });
 });

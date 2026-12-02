@@ -407,6 +407,14 @@ const UIStringsNotTranslate = {
    */
   networkRequests: 'Network requests',
   /**
+   * @description Time cell text for a network request that is still in flight.
+   */
+  networkRequestPending: 'Pending',
+  /**
+   * @description Time cell text for a network request that has no timing data.
+   */
+  networkRequestDurationUnknown: '(unknown)',
+  /**
    * @description Accessible label for the reveal button in the network requests list widget.
    */
   revealFirstNetworkRequest: 'Reveal first network request in Network panel',
@@ -588,7 +596,7 @@ export interface MessageInput {
   isLastMessage: boolean;
   isFirstMessage: boolean;
   prompt: string;
-  canShowFeedbackForm: boolean;
+  canShowFreeFormFeedback: boolean;
   markdownRenderer: MarkdownView.MarkdownView.MarkdownLitRenderer;
   onSuggestionClick: (suggestion: string) => void;
   onFeedbackSubmit: (rpcId: Host.AidaClient.RpcGlobalId, rate: Host.AidaClient.Rating, feedback?: string) => void;
@@ -1353,6 +1361,15 @@ async function makeBottomUpTimelineTreeWidget(widgetData: AiAssistanceModel.AiAg
   };
 }
 
+function revealWithSnackbar(revealable: unknown): void {
+  Common.Revealer.reveal(revealable).catch((error: unknown) => {
+    if (!(error instanceof Error) || !error.message) {
+      return;
+    }
+    Snackbars.Snackbar.Snackbar.show({message: error.message});
+  });
+}
+
 function renderWidgetResponse(response: WidgetMakerResponse|null): Lit.LitTemplate {
   if (response === null) {
     return Lit.nothing;
@@ -1362,12 +1379,7 @@ function renderWidgetResponse(response: WidgetMakerResponse|null): Lit.LitTempla
     if (response === null) {
       return;
     }
-    Common.Revealer.reveal(response?.revealable).catch((error: Error) => {
-      if (!error.message) {
-        return;
-      }
-      Snackbars.Snackbar.Snackbar.show({message: error.message});
-    });
+    revealWithSnackbar(response.revealable);
   }
 
   const classes = Lit.Directives.classMap({
@@ -1426,10 +1438,15 @@ async function makePerformanceTraceWidget(widgetData: AiAssistanceModel.AiAgent.
   };
 }
 
+/**
+ * Creates a revealer-only widget for a source file. Uses `displayName()` rather than `name()`
+ * so trailing-slash/root URLs fall back to `(index)` instead of an empty label and overly long
+ * filenames are trimmed.
+ */
 async function makeSourceFileWidget(widgetData: AiAssistanceModel.AiAgent.SourceFileAiWidget):
     Promise<WidgetMakerResponse|null> {
   const file = widgetData.data.uiSourceCode;
-  const customRevealTitle = i18n.i18n.lockedString(`Show ${file.name()}`);
+  const customRevealTitle = i18n.i18n.lockedString(`Show ${file.displayName()}`);
   return {
     renderedWidget: null,
     title: null,
@@ -1490,7 +1507,7 @@ function renderFileRevealButton(
     collapsed: boolean,
     ): Lit.TemplateResult {
   const onReveal = (): void => {
-    void Common.Revealer.reveal(file);
+    revealWithSnackbar(file);
   };
   const accessibleLabel = i18n.i18n.lockedString(`Show ${file.fullDisplayName()}`);
   const className = `widget-reveal-button ${collapsed ? 'collapsed-file' : 'visible-file'}`;
@@ -1539,6 +1556,25 @@ async function makeSourceFilesListWidget(widgetData: AiAssistanceModel.AiAgent.S
 
 const expandedNetworkRequestsWidgets = new WeakSet<AiAssistanceModel.AiAgent.NetworkRequestsListAiWidget>();
 
+/**
+ * Formats a request's duration for the widget time column with localized units and the
+ * Network panel's "Pending" and "(unknown)" labels. Unlike the Network panel, finished
+ * requests without timing data show "(unknown)" because they will never complete.
+ */
+function formatNetworkRequestDuration(request: SDK.NetworkRequest.NetworkRequest): string {
+  const state = AiAssistanceModel.ListNetworkRequests.requestDurationState(request);
+  switch (state.type) {
+    case 'value':
+      return i18n.TimeUtilities.secondsToString(state.seconds);
+    case 'pending':
+      return lockedString(UIStringsNotTranslate.networkRequestPending);
+    case 'unavailable':
+      return lockedString(UIStringsNotTranslate.networkRequestDurationUnknown);
+    default:
+      Platform.assertNever(state, 'Unknown RequestDurationState type');
+  }
+}
+
 // A widget with a table of the list of network requests sent to the agent.
 // Only show 15 requests maximum in collapsed version. The rest of the requests
 // will be hidden unless the user clicks "Show all".
@@ -1574,7 +1610,7 @@ async function makeNetworkRequestsListWidget(widgetData: AiAssistanceModel.AiAge
               <td>${request.name()}</td>
               <td>${request.statusCode}</td>
               <td>${i18n.ByteUtilities.formatBytesToKb(request.transferSize)}</td>
-              <td>${i18n.TimeUtilities.secondsToString(request.duration)}</td>
+              <td>${formatNetworkRequestDuration(request)}</td>
             </tr>
           `)}
         </table>
@@ -1720,7 +1756,10 @@ export function getWidgetSignature(widget: AiAssistanceModel.AiAgent.AiWidget): 
     case 'NETWORK_TRACK':
       return `${widget.name}:${widget.data.bounds.min}-${widget.data.bounds.max}`;
     case 'SOURCE_FILE':
-      return `${widget.name}:${widget.data.uiSourceCode.url()}`;
+      // Include project().id() and canonicalScriptId() (contentType,url) instead of url() alone so
+      // distinct files sharing a URL across projects or resource types do not collide.
+      return `${widget.name}:${widget.data.uiSourceCode.project().id()}:${
+          widget.data.uiSourceCode.canonicalScriptId()}`;
     case 'SOURCE_FILES_LIST':
       return `${widget.name}:${widget.data.uiSourceCodes.map(f => f.url()).join(',')}`;
     case 'LIGHTHOUSE_REPORT':
@@ -2115,7 +2154,7 @@ export class ChatMessage extends UI.Widget.Widget {
   isLoading = false;
   isReadOnly = false;
   prompt = '';
-  canShowFeedbackForm = false;
+  canShowFreeFormFeedback = false;
   isLastMessage = false;
   isFirstMessage = false;
   markdownRenderer!: MarkdownView.MarkdownView.MarkdownLitRenderer;
@@ -2164,7 +2203,7 @@ export class ChatMessage extends UI.Widget.Widget {
       message,
       isLoading: this.isLoading,
       isReadOnly: this.isReadOnly,
-      canShowFeedbackForm: this.canShowFeedbackForm,
+      canShowFreeFormFeedback: this.canShowFreeFormFeedback,
       markdownRenderer: this.markdownRenderer,
       isLastMessage: this.isLastMessage,
       isFirstMessage: this.isFirstMessage,
@@ -2271,7 +2310,7 @@ export class ChatMessage extends UI.Widget.Widget {
     }
 
     this.#currentRating = rating;
-    this.#isShowingFeedbackForm = this.canShowFeedbackForm;
+    this.#isShowingFeedbackForm = this.canShowFreeFormFeedback;
     if (this.message.entity === ChatMessageEntity.MODEL && this.message.rpcId) {
       this.onFeedbackSubmit(this.message.rpcId, rating);
     }

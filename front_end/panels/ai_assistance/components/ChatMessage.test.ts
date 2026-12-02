@@ -13,7 +13,7 @@ import * as SDK from '../../../core/sdk/sdk.js';
 import * as TextUtils from '../../../core/text_utils/text_utils.js';
 import type * as Protocol from '../../../generated/protocol.js';
 import * as AIAssistanceModel from '../../../models/ai_assistance/ai_assistance.js';
-import type * as Workspace from '../../../models/workspace/workspace.js';
+import * as Workspace from '../../../models/workspace/workspace.js';
 import {
   assertScreenshot,
   doubleRaf,
@@ -25,11 +25,18 @@ import {
   updateHostConfig,
   waitFor,
 } from '../../../testing/EnvironmentHelpers.js';
+import {expectCall} from '../../../testing/ExpectStubCall.js';
+import {createNetworkRequest} from '../../../testing/NetworkRequestHelpers.js';
+import {TestUniverse} from '../../../testing/TestUniverse.js';
 import {
   getBaseTraceHandlerData,
   makeFakeParsedTrace,
   microsecondsTraceWindow,
 } from '../../../testing/TraceHelpers.js';
+import {
+  createContentProviderUISourceCode,
+  createContentProviderUISourceCodes,
+} from '../../../testing/UISourceCodeHelpers.js';
 import {
   createViewFunctionStub,
   type ViewFunctionStub,
@@ -64,7 +71,7 @@ describeWithEnvironment('ChatMessage', () => {
       isFirstMessage: false,
       prompt: 'test prompt',
       markdownRenderer: new AiAssistance.MarkdownRendererWithCodeBlock(),
-      canShowFeedbackForm: true,
+      canShowFreeFormFeedback: true,
       onSuggestionClick: sinon.stub(),
       onCopyResponseClick: sinon.stub(),
       onFeedbackSubmit: sinon.stub(),
@@ -114,7 +121,7 @@ describeWithEnvironment('ChatMessage', () => {
           },
           isLoading: false,
           isReadOnly: false,
-          canShowFeedbackForm: false,
+          canShowFreeFormFeedback: false,
           markdownRenderer: new AiAssistance.MarkdownRendererWithCodeBlock(),
           currentRating: undefined,
           suggestions: props.suggestions,
@@ -436,18 +443,61 @@ describeWithEnvironment('ChatMessage', () => {
         );
       });
 
-      it('should correctly handle SOURCE_FILE widget', () => {
-        const widget = {
-          name: 'SOURCE_FILE',
-          data: {
-            uiSourceCode: {
-              url: () => 'https://example.com/script.js',
-            },
-          },
-        } as unknown as AIAssistanceModel.AiAgent.AiWidget;
+      it('distinguishes SOURCE_FILE signatures by project ID and canonicalScriptId', () => {
+        const universeA = new TestUniverse();
+        const {uiSourceCodes: [fileProjectAScript]} = createContentProviderUISourceCodes({
+          items: [{
+            url: urlString`https://example.com/script.js`,
+            mimeType: 'application/javascript',
+            resourceType: Common.ResourceType.resourceTypes.Script,
+          }],
+          projectType: Workspace.Workspace.projectTypes.Network,
+          projectId: 'PROJECT_A',
+          universe: universeA,
+        });
+        const {uiSourceCodes: [fileProjectBScript]} = createContentProviderUISourceCodes({
+          items: [{
+            url: urlString`https://example.com/script.js`,
+            mimeType: 'application/javascript',
+            resourceType: Common.ResourceType.resourceTypes.Script,
+          }],
+          projectType: Workspace.Workspace.projectTypes.Network,
+          projectId: 'PROJECT_B',
+          universe: universeA,
+        });
+
+        const universeB = new TestUniverse();
+        const {uiSourceCodes: [fileProjectASourceMapScript]} = createContentProviderUISourceCodes({
+          items: [{
+            url: urlString`https://example.com/script.js`,
+            mimeType: 'application/javascript',
+            resourceType: Common.ResourceType.resourceTypes.SourceMapScript,
+          }],
+          projectType: Workspace.Workspace.projectTypes.Network,
+          projectId: 'PROJECT_A',
+          universe: universeB,
+        });
+
         assert.strictEqual(
-            AiAssistance.ChatMessage.getWidgetSignature(widget),
-            'SOURCE_FILE:https://example.com/script.js',
+            AiAssistance.ChatMessage.getWidgetSignature({
+              name: 'SOURCE_FILE',
+              data: {uiSourceCode: fileProjectAScript},
+            }),
+            'SOURCE_FILE:PROJECT_A:script,https://example.com/script.js',
+        );
+        assert.strictEqual(
+            AiAssistance.ChatMessage.getWidgetSignature({
+              name: 'SOURCE_FILE',
+              data: {uiSourceCode: fileProjectBScript},
+            }),
+            'SOURCE_FILE:PROJECT_B:script,https://example.com/script.js',
+        );
+        assert.strictEqual(
+            AiAssistance.ChatMessage.getWidgetSignature({
+              name: 'SOURCE_FILE',
+              data: {uiSourceCode: fileProjectASourceMapScript},
+            }),
+            'SOURCE_FILE:PROJECT_A:sm-script,https://example.com/script.js',
         );
       });
 
@@ -487,9 +537,9 @@ describeWithEnvironment('ChatMessage', () => {
     });
   });
 
-  it('should show the feedback form when canShowFeedbackForm is true', async () => {
+  it('should show the feedback form when canShowFreeFormFeedback is true', async () => {
     const [view] = createComponent({
-      canShowFeedbackForm: true,
+      canShowFreeFormFeedback: true,
     });
 
     sinon.assert.callCount(view, 1);
@@ -506,9 +556,9 @@ describeWithEnvironment('ChatMessage', () => {
     }
   });
 
-  it('should not show the feedback form when canShowFeedbackForm is false', async () => {
+  it('should not show the feedback form when canShowFreeFormFeedback is false', async () => {
     const [view] = createComponent({
-      canShowFeedbackForm: false,
+      canShowFreeFormFeedback: false,
     });
 
     sinon.assert.callCount(view, 1);
@@ -1483,7 +1533,7 @@ describeWithEnvironment('ChatMessage', () => {
             },
             isLoading: false,
             isReadOnly: false,
-            canShowFeedbackForm: true,
+            canShowFreeFormFeedback: true,
             markdownRenderer: new AiAssistance.MarkdownRendererWithCodeBlock(),
             currentRating: undefined,
             walkthrough: {...DEFAULT_WALKTHROUGH},
@@ -1523,7 +1573,7 @@ describeWithEnvironment('ChatMessage', () => {
             },
             isLoading: false,
             isReadOnly: false,
-            canShowFeedbackForm: false,
+            canShowFreeFormFeedback: false,
             markdownRenderer: new AiAssistance.MarkdownRendererWithCodeBlock(),
             currentRating: undefined,
             walkthrough: {...DEFAULT_WALKTHROUGH},
@@ -1562,7 +1612,7 @@ describeWithEnvironment('ChatMessage', () => {
             },
             isLoading: false,
             isReadOnly: false,
-            canShowFeedbackForm: false,
+            canShowFreeFormFeedback: false,
             markdownRenderer: new AiAssistance.MarkdownRendererWithCodeBlock(),
             currentRating: undefined,
             walkthrough: {...DEFAULT_WALKTHROUGH},
@@ -1603,7 +1653,7 @@ describeWithEnvironment('ChatMessage', () => {
             },
             isLoading: false,
             isReadOnly: false,
-            canShowFeedbackForm: false,
+            canShowFreeFormFeedback: false,
             markdownRenderer: new AiAssistance.MarkdownRendererWithCodeBlock(),
             currentRating: undefined,
             walkthrough: {...DEFAULT_WALKTHROUGH},
@@ -1886,6 +1936,61 @@ describeWithEnvironment('ChatMessage', () => {
       );
     });
 
+    it('renders pending and unknown durations in the NETWORK_REQUESTS_LIST widget time column', async () => {
+      const inflight = createNetworkRequest({
+        requestId: 'req1',
+        url: 'https://example.com/inflight',
+      });
+      inflight.setIssueTime(1, 1);
+
+      const finishedWithoutTiming = createNetworkRequest({
+        requestId: 'req2',
+        url: 'https://example.com/finished-no-timing',
+        finished: true,
+      });
+
+      const preserved = createNetworkRequest({
+        requestId: 'req3',
+        url: 'https://example.com/preserved',
+      });
+      preserved.setIssueTime(1, 1);
+      preserved.preserved = true;
+
+      const completed = createNetworkRequest({
+        requestId: 'req4',
+        url: 'https://example.com/completed',
+        finished: true,
+      });
+      completed.setIssueTime(1, 1);
+      completed.endTime = 2;
+
+      const widget: AIAssistanceModel.AiAgent.NetworkRequestsListAiWidget = {
+        name: 'NETWORK_REQUESTS_LIST',
+        data: {
+          requests: [inflight, finishedWithoutTiming, preserved, completed],
+        },
+      };
+
+      const message: AiAssistance.ChatMessage.ModelChatMessage = {
+        entity: AiAssistance.ChatMessage.ChatMessageEntity.MODEL,
+        parts: [
+          {
+            type: 'widget',
+            widgets: [widget],
+          },
+        ],
+        rpcId: 99,
+        id: '1',
+      };
+
+      const targetElement = renderView({message});
+      const widgetContainer = await waitFor('.network-requests-widget', targetElement);
+      assert.isNotNull(widgetContainer);
+      const timeCells =
+          Array.from(widgetContainer.querySelectorAll('table tr td:nth-child(4)')).map(td => td.textContent);
+      assert.deepEqual(timeCells, ['Pending', '(unknown)', '(unknown)', '1.00\xA0s']);
+    });
+
     it('shows a snackbar with the error message when reveal fails', async () => {
       const root = sinon.createStubInstance(SDK.DOMModel.DOMNodeSnapshot);
       const domModel = sinon.createStubInstance(SDK.DOMModel.DOMModel);
@@ -1934,11 +2039,11 @@ describeWithEnvironment('ChatMessage', () => {
       );
       sinon.stub(Common.Revealer.RevealerRegistry.instance(), 'reveal').rejects(revealError);
       const snackbarShowStub = sinon.stub(Snackbars.Snackbar.Snackbar, 'show');
+      const snackbarShown = expectCall(snackbarShowStub);
 
       revealBtn.click();
 
-      // Since it's async, we need to wait for the promise microtask queue to drain
-      await new Promise(resolve => setTimeout(resolve, 0));
+      await snackbarShown;
 
       sinon.assert.calledOnceWithExactly(snackbarShowStub, {
         message: 'Node can’t be found in the current page',
@@ -2095,6 +2200,92 @@ describeWithEnvironment('ChatMessage', () => {
       await new Promise(resolve => setTimeout(resolve, 0));
       const wrapper = targetElement.querySelector('.step-widgets-wrapper');
       assert.isNull(wrapper);
+    });
+
+    it('renders SOURCE_FILE widget using displayName for root document URLs and reveals the file on click',
+       async () => {
+         const universe = new TestUniverse();
+         const {uiSourceCode} = createContentProviderUISourceCode({
+           url: urlString`https://example.com/`,
+           mimeType: 'text/html',
+           projectType: Workspace.Workspace.projectTypes.Network,
+           universe,
+         });
+         const message: AiAssistance.ChatMessage.ModelChatMessage = {
+           entity: AiAssistance.ChatMessage.ChatMessageEntity.MODEL,
+           parts: [
+             {
+               type: 'widget',
+               widgets: [
+                 {
+                   name: 'SOURCE_FILE',
+                   data: {uiSourceCode},
+                 },
+               ],
+             },
+           ],
+           rpcId: 99,
+           id: '1',
+         };
+
+         const targetElement = renderView({message});
+         const revealerContainer =
+             await waitFor<HTMLElement>('.widget-and-revealer-container.revealer-only', targetElement);
+         assert.exists(revealerContainer);
+
+         const revealBtn = querySelectorErrorOnMissing(revealerContainer, 'devtools-button.widget-reveal-button');
+         assert.strictEqual(revealBtn.textContent?.trim(), 'Show (index)');
+         assert.strictEqual(revealBtn.getAttribute('accessiblelabel'), 'Show (index)');
+
+         const revealStub = sinon.stub(Common.Revealer.RevealerRegistry.instance(), 'reveal').resolves();
+         revealBtn.click();
+         sinon.assert.calledOnceWithExactly(revealStub, uiSourceCode, false);
+       });
+
+    it('shows snackbar when revealing a file row inside SOURCE_FILES_LIST fails', async () => {
+      const universe = new TestUniverse();
+      const {uiSourceCodes: [file1, file2]} = createContentProviderUISourceCodes({
+        items: [
+          {
+            url: urlString`https://example.com/a.js`,
+            mimeType: 'application/javascript',
+          },
+          {
+            url: urlString`https://example.com/b.js`,
+            mimeType: 'application/javascript',
+          },
+        ],
+        projectType: Workspace.Workspace.projectTypes.Network,
+        universe,
+      });
+      const message: AiAssistance.ChatMessage.ModelChatMessage = {
+        entity: AiAssistance.ChatMessage.ChatMessageEntity.MODEL,
+        parts: [
+          {
+            type: 'widget',
+            widgets: [
+              {
+                name: 'SOURCE_FILES_LIST',
+                data: {uiSourceCodes: [file1, file2]},
+              },
+            ],
+          },
+        ],
+        rpcId: 99,
+        id: '1',
+      };
+
+      const targetElement = renderView({message});
+      const fileBtn = await waitFor<HTMLElement>('.source-files-widget .visible-file', targetElement);
+      assert.exists(fileBtn);
+
+      sinon.stub(Common.Revealer.RevealerRegistry.instance(), 'reveal').rejects(new Error('File unavailable'));
+      const snackbarShowStub = sinon.stub(Snackbars.Snackbar.Snackbar, 'show');
+      const snackbarShown = expectCall(snackbarShowStub);
+
+      fileBtn.click();
+      await snackbarShown;
+      sinon.assert.calledOnceWithExactly(snackbarShowStub, {message: 'File unavailable'});
     });
   });
 });

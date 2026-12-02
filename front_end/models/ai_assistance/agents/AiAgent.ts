@@ -27,6 +27,11 @@ const {debugLog, isDebugMode} = AiUtils.Debug;
 type UrlString = Platform.DevToolsPath.UrlString;
 const MAX_SUGGESTION_LENGTH = 200;
 export const SUGGEST_FOLLOW_UPS_FUNCTION_NAME = 'suggestFollowUps';
+const SUGGEST_FOLLOW_UPS_RECORDED_RESULT = 'Suggestions recorded.';
+const SUGGEST_FOLLOW_UPS_MISSING_TEXT_RESULT =
+    'Suggestions recorded, but your response text was empty. Provide your final Markdown answer to the user now.';
+const SUGGEST_FOLLOW_UPS_PREMATURE_RESULT =
+    'Ignored: call suggestFollowUps only in the final response after all other tool calls complete.';
 
 /**
  * The types of event in the response stream that `AiConversation#run()`
@@ -82,16 +87,28 @@ export const SUGGEST_FOLLOW_UPS_FUNCTION_NAME = 'suggestFollowUps';
  *
  * ## Model history for function calls
  *
- * This is the history sent to the model, separate from the saved history
- * below. `AiAgent#runFunctionCalls()` stores the model's explanation text and
- * every function call in a response as one `MODEL` turn. The next request
- * carries one `functionResponse` per call, in the same order. A denied call
- * gets a response that says it did not run. After a context change, each call
- * that did not run gets a "Not executed" response. In the final response,
- * `suggestFollowUps` is not recorded in the history. When called prematurely
- * alongside other tools, its suggestions are ignored and it receives a
- * `functionResponse` instructing the model to call `suggestFollowUps` only in
- * the final response.
+ * Model history is sent to the model, separate from the saved history below.
+ * `AiAgent` records non-empty text and `functionCall` parts in one `MODEL`
+ * turn, followed by matching `ROLE_UNSPECIFIED` `functionResponse` parts in
+ * order:
+ * - Standard tools: `AiAgent#runFunctionCalls()` executes each handler and
+ *   records its result or error.
+ * - Denied calls: When approval is rejected, `AiAgent#callFunction()` returns
+ *   a response stating that the call did not run.
+ * - Context changes: `AiAgent#contextChangeResponses()` gives the switching
+ *   call its description and each remaining call a `"Not executed"` response.
+ * - `suggestFollowUps` with final text: `AiAgent#handleFinalResponse()`
+ *   records the answer and all `suggestFollowUps` calls verbatim, plus
+ *   matching synthetic `"Suggestions recorded."` responses.
+ * - `suggestFollowUps` alone with empty text: `AiAgent#run()` retains valid
+ *   suggestions for the run, and `AiAgent#runFunctionCalls()` requests the
+ *   final Markdown answer. When the run ends, `AiAgent#handleFinalResponse()`
+ *   removes the empty-text call and its response from history and records the
+ *   call with the answer instead, so the model does not repeat the empty-text
+ *   call in later turns.
+ * - `suggestFollowUps` alongside other tools: `AiAgent#run()` discards the
+ *   premature suggestions, and `AiAgent#runFunctionCalls()` instructs the
+ *   model to call `suggestFollowUps` only in the final response.
  *
  * ## Saved history
  *
@@ -362,9 +379,32 @@ export type AllowedOriginResult = {
   blocked: true,
 };
 
+/**
+ * Controls whether server-side logging is allowed (defaults to `false`).
+ *
+ * Once `disable()` runs, `isAllowed()` stays `false`.
+ */
+export class ServerSideLoggingPolicy {
+  #allowed: boolean;
+
+  constructor(allowed = false) {
+    this.#allowed = allowed;
+  }
+
+  isAllowed(): boolean {
+    return this.#allowed;
+  }
+
+  disable(): void {
+    // Irreversible: earlier turns remain in history and would leak if re-enabled.
+    this.#allowed = false;
+  }
+}
+
 export interface AgentOptions {
   aidaClient: Host.AidaClient.AidaClient;
-  serverSideLoggingAllowed?: boolean;
+  /** Disables server-side logging when omitted. */
+  serverSideLogging?: ServerSideLoggingPolicy;
   sessionId?: string;
   confirmSideEffectForTest?: typeof Promise.withResolvers;
   onInspectElement?: () => Promise<SDK.DOMModel.DOMNode|null>;
@@ -805,11 +845,7 @@ export abstract class AiAgent<T> {
 
   readonly #sessionId: string;
   readonly #aidaClient: Host.AidaClient.AidaClient;
-  /**
-   * Tracks the dynamic runtime state of logging. Even if logging is allowed
-   * by policy, tools or sensitive contexts can deactivate this to avoid logging sensitive data.
-   */
-  #serverSideLoggingActive: boolean;
+  readonly #serverSideLogging: ServerSideLoggingPolicy;
   readonly confirmSideEffect: typeof Promise.withResolvers;
   readonly #functionDeclarations = new Map<string, FunctionDeclaration<Record<string, unknown>, unknown>>();
   readonly #allowedOrigin?: () => AllowedOriginResult;
@@ -839,7 +875,7 @@ export abstract class AiAgent<T> {
 
   constructor(opts: AgentOptions) {
     this.#aidaClient = opts.aidaClient;
-    this.#serverSideLoggingActive = opts.serverSideLoggingAllowed ?? false;
+    this.#serverSideLogging = opts.serverSideLogging ?? new ServerSideLoggingPolicy();
     this.#sessionId = opts.sessionId ?? crypto.randomUUID();
     this.confirmSideEffect = opts.confirmSideEffectForTest ?? (() => Promise.withResolvers());
     this.#history = opts.history ?? [];
@@ -886,22 +922,16 @@ export abstract class AiAgent<T> {
   }
 
   /**
-   * Clears any subclass-specific caches. This is called when a run encounters
-   * an error (e.g., cross-origin navigation, abort, or execution error) to
-   * prevent unvalidated cached data from being replayed in subsequent runs.
+   * Clears subclass-specific caches after a non-`MAX_STEPS` error (such as
+   * cross-origin navigation, abort, or execution failure) when uncommitted
+   * `runEntries` are discarded instead of committed to `#history`.
    */
   clearCache(): void {
   }
 
-  /**
-   * Disables server-side logging for the remainder of this agent instance's lifetime.
-   *
-   * Logging deactivation is irreversible for the session. Conversation history
-   * accumulates across turns; re-enabling logging later would leak sensitive
-   * data from prior turns to AIDA.
-   */
+  /** Permanently disables server-side logging for subsequent requests. */
   protected disableServerSideLogging(): void {
-    this.#serverSideLoggingActive = false;
+    this.#serverSideLogging.disable();
   }
 
   /**
@@ -919,12 +949,22 @@ export abstract class AiAgent<T> {
   buildRequest(part: Host.AidaClient.Part|Host.AidaClient.Part[],
                role: Host.AidaClient.Role.USER|
                Host.AidaClient.Role.ROLE_UNSPECIFIED): Host.AidaClient.DoConversationRequest {
+    return this.#buildRequest(part, role, this.#history);
+  }
+
+  /**
+   * Constructs the AIDA conversation request, accepting an explicit `history`
+   * array so active runs can include uncommitted `runEntries` alongside `#history`.
+   */
+  #buildRequest(part: Host.AidaClient.Part|Host.AidaClient.Part[],
+                role: Host.AidaClient.Role.USER|Host.AidaClient.Role.ROLE_UNSPECIFIED,
+                history: readonly Host.AidaClient.Content[]): Host.AidaClient.DoConversationRequest {
     const parts = Array.isArray(part) ? part : [part];
     const currentMessage: Host.AidaClient.Content = {
       parts,
       role,
     };
-    const history = [...this.#history];
+    const historicalContexts = history.length ? [...history] : undefined;
     const declarations: Host.AidaClient.FunctionDeclaration[] = [];
     for (const [name, definition] of this.#functionDeclarations.entries()) {
       declarations.push({
@@ -945,7 +985,7 @@ export abstract class AiAgent<T> {
       current_message: currentMessage,
       preamble,
 
-      historical_contexts: history.length ? history : undefined,
+      historical_contexts: historicalContexts,
       facts: facts.length ? facts : undefined,
 
       ...(enableAidaFunctionCalling ? {function_declarations: declarations} : {}),
@@ -954,7 +994,7 @@ export abstract class AiAgent<T> {
         model_id: this.options.modelId || undefined,
       },
       metadata: {
-        disable_user_content_logging: !(this.#serverSideLoggingActive ?? false),
+        disable_user_content_logging: !this.#serverSideLogging.isAllowed(),
         string_session_id: this.#sessionId,
         user_tier: userTier,
         client_version:
@@ -1020,26 +1060,15 @@ export abstract class AiAgent<T> {
   }
 
   /**
-   * Parses a streaming text response into a
-   * though/action/title/answer/suggestions component.
+   * Parses a partial or completed model text response into answer text and
+   * optional follow-up suggestions.
+   *
+   * By default, extracts `SUGGESTIONS:` text directives for V1 agents
+   * (`StylingAgent`, `PerformanceAgent`). `AiAgent2` overrides this method
+   * because V2 receives suggestions from `suggestFollowUps` tool calls.
    */
   parseTextResponse(response: string): ParsedResponse {
     return this.parseTextResponseForSuggestions(response.trim());
-  }
-
-  /**
-   * Parses the text of a response that is still streaming. Only the `answer`
-   * of the result is shown, as a partial answer. By default, partial answers
-   * use the same parsing as completed answers.
-   *
-   * This hook exists so that `AiAgent2` (AI V2) can parse follow-up
-   * suggestions differently without changing the V1 agents. Remove it once
-   * AI V2 ships and the V1 agents are removed. b/568697679 explores getting
-   * suggestions from a function call instead of parsing them from text,
-   * which would remove the need for this parsing.
-   */
-  protected parsePartialTextResponse(response: string): ParsedResponse {
-    return this.parseTextResponse(response);
   }
 
   protected async finalizeAnswer(answer: AnswerResponse): Promise<AnswerResponse> {
@@ -1078,6 +1107,24 @@ export abstract class AiAgent<T> {
   protected async preRun(): Promise<void> {
   }
 
+  /**
+   * Appends the completed run's messages to `#history` and notifies subclasses
+   * to promote their in-flight run drafts.
+   */
+  #commitRun(runEntries: readonly Host.AidaClient.Content[]): void {
+    this.#history.push(...runEntries);
+    this.onRunCommitted();
+  }
+
+  /**
+   * Called after `#commitRun()` appends a run's messages to `#history` on final
+   * answers, `CONTEXT_CHANGE`, and `MAX_STEPS`, and skipped on aborts, errors,
+   * or early generator exits. Subclasses can override this method to promote
+   * per-run draft state to session state.
+   */
+  protected onRunCommitted(): void {
+  }
+
   async *
       run(
           initialQuery: string,
@@ -1101,8 +1148,10 @@ export abstract class AiAgent<T> {
 
     const query: Host.AidaClient.Part[] =
         multimodalInput ? [{text: enhancedQuery}, multimodalInput.input] : [{text: enhancedQuery}];
+    const runEntries: Host.AidaClient.Content[] = [];
+    let latestSuggestions: [string, ...string[]]|undefined;
     // Request is built here to capture history up to this point.
-    let request = this.buildRequest(query, Host.AidaClient.Role.USER);
+    let request = this.#buildRequest(query, Host.AidaClient.Role.USER, [...this.#history, ...runEntries]);
 
     const clientFeatureName = Host.AidaClient.getClientFeatureName(this.clientFeature);
     debugLog(`[AiAgent] Starting conversation with client ${clientFeatureName}, userTier ${this.userTier}`);
@@ -1130,7 +1179,7 @@ export abstract class AiAgent<T> {
           functionCalls = fetchResult.functionCalls;
 
           if (!functionCalls && !fetchResult.completed) {
-            const parsed = this.parsePartialTextResponse(textResponse);
+            const parsed = this.parseTextResponse(textResponse);
             const partialAnswer = 'answer' in parsed ? parsed.answer : '';
             if (!partialAnswer) {
               continue;
@@ -1151,24 +1200,36 @@ export abstract class AiAgent<T> {
         break;
       }
 
-      this.#history.push(request.current_message);
+      runEntries.push(request.current_message);
 
-      // If the model calls other tools alongside suggestFollowUps, the investigation is still in progress,
-      // so premature suggestions are discarded until the concluding turn.
-      const hasOtherFunctionCalls =
-          Boolean(functionCalls?.some(call => call.name !== SUGGEST_FOLLOW_UPS_FUNCTION_NAME));
-      if (!functionCalls || !hasOtherFunctionCalls) {
-        yield* this.#handleFinalResponse(i, textResponse, functionCalls, rpcId);
+      const hasTextResponse = Boolean(textResponse.trim());
+      // `FunctionCalls` is non-empty when defined, so `functionCalls?.every(...)` is true
+      // only when the model called `suggestFollowUps` without any other tools.
+      const onlySuggestFollowUps =
+          Boolean(functionCalls?.every(call => call.name === SUGGEST_FOLLOW_UPS_FUNCTION_NAME));
+      // Save valid suggestions now so they survive into the next step if `textResponse` is
+      // empty and `#runFunctionCalls()` has to request the final Markdown answer. Calls made
+      // alongside other tools are premature and ignored here.
+      if (onlySuggestFollowUps && functionCalls) {
+        for (const call of functionCalls) {
+          latestSuggestions = sanitizeSuggestionsList(call.args?.suggestions) ?? latestSuggestions;
+        }
+      }
+      // Finish the run when no tools were called, or when `suggestFollowUps` arrived with
+      // the final text answer. Standalone empty-text `suggestFollowUps` falls through to
+      // `#runFunctionCalls()` to prompt the model for text.
+      if (!functionCalls || (onlySuggestFollowUps && hasTextResponse)) {
+        yield* this.#handleFinalResponse(i, textResponse, functionCalls, rpcId, runEntries, latestSuggestions);
         break;
       }
 
-      if (textResponse) {
+      if (hasTextResponse) {
         const parsedResponse = this.parseTextResponse(textResponse);
         yield await this.#createCompletedAnswer(parsedResponse.answer, rpcId);
       }
 
       debugLog(`[AiAgent] Step ${i + 1}: Model requested function calls:`, functionCalls);
-      const outcome = yield* this.#runFunctionCalls(functionCalls, textResponse, options);
+      const outcome = yield* this.#runFunctionCalls(functionCalls, textResponse, options, runEntries);
       if (outcome.type === 'contextChanged') {
         return;
       }
@@ -1180,15 +1241,17 @@ export abstract class AiAgent<T> {
         // Normally, the functionResponses are pushed at the start of the next
         // iteration. Since no further iteration will run, push them here so the
         // last functionCalls are not left unpaired in history.
-        this.#history.push({
+        runEntries.push({
           parts: outcome.functionResponses,
           role: Host.AidaClient.Role.ROLE_UNSPECIFIED,
         });
+        this.#commitRun(runEntries);
         yield this.#createErrorResponse(ErrorType.MAX_STEPS);
         break;
       }
 
-      request = this.buildRequest(outcome.functionResponses, Host.AidaClient.Role.ROLE_UNSPECIFIED);
+      request = this.#buildRequest(outcome.functionResponses, Host.AidaClient.Role.ROLE_UNSPECIFIED,
+                                   [...this.#history, ...runEntries]);
     }
 
     if (isDebugMode()) {
@@ -1201,10 +1264,14 @@ export abstract class AiAgent<T> {
    * Handles the final model response of a run when no further tool calls need
    * to execute.
    *
-   * - If `textResponse` is empty, yields an `UNKNOWN` error.
-   * - Otherwise, records the answer as a `MODEL` turn in `#history` (excluding
-   *   `suggestFollowUps`) and yields a completed `ANSWER` with follow-up
-   *   suggestions.
+   * - If `textResponse` is empty or whitespace-only, yields an `UNKNOWN` error
+   *   without committing `runEntries`.
+   * - Otherwise, records the answer (and any `suggestFollowUps` calls verbatim
+   *   with matching synthetic `functionResponse` parts) in `#history` and yields
+   *   a completed `ANSWER` with follow-up suggestions. Empty-text
+   *   `suggestFollowUps` steps from earlier in the run are left out of the
+   *   saved history; if the answer has no `suggestFollowUps` call, the last
+   *   removed call is recorded with the answer.
    */
   async *
       #handleFinalResponse(
@@ -1212,29 +1279,45 @@ export abstract class AiAgent<T> {
           textResponse: string,
           functionCalls: FunctionCalls|undefined,
           rpcId: Host.AidaClient.RpcGlobalId|undefined,
+          runEntries: Host.AidaClient.Content[],
+          latestSuggestions: [string, ...string[]]|undefined,
           ): AsyncGenerator<ResponseData, void, void> {
-    if (!textResponse) {
+    if (!textResponse.trim()) {
       debugLog('[AiAgent] Model returned an empty text response without tool calls:',
                {step: stepIndex + 1, rpcId, functionCalls});
       yield this.#createErrorResponse(ErrorType.UNKNOWN);
       return;
     }
 
-    const lastSuggestCall = functionCalls?.findLast(call => call.name === SUGGEST_FOLLOW_UPS_FUNCTION_NAME);
-    const followUpSuggestions = sanitizeSuggestionsList(lastSuggestCall?.args?.suggestions);
     const parsedResponse = this.parseTextResponse(textResponse);
     debugLog(`[AiAgent] Step ${stepIndex + 1}: Model returned text response:`, parsedResponse.answer);
-    this.#history.push({
-      parts: [{
-        text: parsedResponse.answer,
-      }],
+    const {entries, removedCall} = removeEmptyTextFollowUpSteps(runEntries);
+    const finalCalls: FunctionCalls|undefined = functionCalls ?? (removedCall ? [removedCall] : undefined);
+    const modelParts: Host.AidaClient.Part[] = [{text: parsedResponse.answer}];
+    if (finalCalls) {
+      modelParts.push(...finalCalls.map(functionCall => ({functionCall})));
+    }
+    entries.push({
+      parts: modelParts,
       role: Host.AidaClient.Role.MODEL,
     });
-    // Fall back to text-parsed `SUGGESTIONS:` while server-side preambles still
-    // emit text directives.
-    // TODO(b/568697679): Remove `parsedResponse.suggestions` fallback once
-    // `suggestFollowUps` is deployed and the server-side preamble is updated.
-    const suggestions = followUpSuggestions ?? parsedResponse.suggestions;
+    if (finalCalls) {
+      // Pair every `functionCall` with a synthetic `functionResponse` so `historical_contexts`
+      // stays valid before the next `USER` turn and retains `[text, suggestFollowUps]` examples.
+      entries.push({
+        parts: finalCalls.map(functionCall => ({
+                                functionResponse: {
+                                  name: functionCall.name,
+                                  response: {result: SUGGEST_FOLLOW_UPS_RECORDED_RESULT},
+                                },
+                              })),
+        role: Host.AidaClient.Role.ROLE_UNSPECIFIED,
+      });
+    }
+    this.#commitRun(entries);
+    // The `parsedResponse.suggestions` fallback for text-parsed `SUGGESTIONS:`
+    // remains only while V1 agents (`StylingAgent`, `PerformanceAgent`) exist.
+    const suggestions = latestSuggestions ?? parsedResponse.suggestions;
     yield await this.#createCompletedAnswer(parsedResponse.answer, rpcId, suggestions);
   }
 
@@ -1259,35 +1342,44 @@ export abstract class AiAgent<T> {
 
   /**
    * Runs every function call in one model response, one after another, in the
-   * order the model returned them.
+   * order the model returned them. `suggestFollowUps` calls do not run a
+   * handler or yield UI events; instead, they receive a synthetic
+   * `functionResponse` that rejects premature calls (when other tools are
+   * present) or asks for the missing Markdown answer.
    *
-   * The model's text and all calls are stored in history as one MODEL turn.
-   * Every `functionCall` in history gets a matching `functionResponse`: in the
-   * returned `functionResponses`, or, after a context change, in history
-   * directly. When the run stops, the ERROR response removes the run from
-   * history instead.
+   * Non-empty `textResponse` and all calls are stored in history as one `MODEL`
+   * turn. Every `functionCall` in history gets a matching `functionResponse`:
+   * in the returned `functionResponses`, or, after a context change, in history
+   * directly. When the run stops, uncommitted `runEntries` are discarded.
    */
   async *
-      #runFunctionCalls(functionCalls: FunctionCalls, textResponse: string, options: {signal?: AbortSignal}):
-          AsyncGenerator<ResponseData, FunctionCallsOutcome, void> {
+      #runFunctionCalls(
+          functionCalls: FunctionCalls,
+          textResponse: string,
+          options: {signal?: AbortSignal},
+          runEntries: Host.AidaClient.Content[],
+          ): AsyncGenerator<ResponseData, FunctionCallsOutcome, void> {
     // Each call keeps its own `thoughtSignature`, if it has one.
-    const modelParts: Host.AidaClient.Part[] = textResponse ? [{text: textResponse}] : [];
+    const modelParts: Host.AidaClient.Part[] = textResponse.trim() ? [{text: textResponse}] : [];
     modelParts.push(...functionCalls.map(functionCall => ({functionCall})));
-    this.#history.push({
+    runEntries.push({
       parts: modelParts,
       role: Host.AidaClient.Role.MODEL,
     });
 
+    const onlySuggestFollowUps = functionCalls.every(call => call.name === SUGGEST_FOLLOW_UPS_FUNCTION_NAME);
     const functionResponses: Host.AidaClient.Part[] = [];
     try {
       for (const [index, functionCall] of functionCalls.entries()) {
         if (functionCall.name === SUGGEST_FOLLOW_UPS_FUNCTION_NAME) {
+          // Reaching `#runFunctionCalls()` with `onlySuggestFollowUps` means `textResponse` was empty;
+          // otherwise other tools are present and `suggestFollowUps` was called prematurely.
           functionResponses.push({
             functionResponse: {
               name: functionCall.name,
               response: {
-                result:
-                    'Ignored: call suggestFollowUps only in the final response after all other tool calls complete.',
+                result: onlySuggestFollowUps ? SUGGEST_FOLLOW_UPS_MISSING_TEXT_RESULT :
+                                               SUGGEST_FOLLOW_UPS_PREMATURE_RESULT,
               },
             },
           });
@@ -1304,8 +1396,7 @@ export abstract class AiAgent<T> {
         const result = yield* this.#callFunction(functionCall.name, functionCall.args, options);
 
         if (options.signal?.aborted) {
-          // The remaining calls do not run. The ABORT response removes the run
-          // from history.
+          // The remaining calls do not run. The ABORT response discards the uncommitted `runEntries`.
           yield this.#createErrorResponse(ErrorType.ABORT);
           return {type: 'stopped'};
         }
@@ -1313,10 +1404,11 @@ export abstract class AiAgent<T> {
         if ('context' in result) {
           functionResponses.push(
               ...this.#contextChangeResponses(functionCall, functionCalls.slice(index + 1), result.description));
-          this.#history.push({
+          runEntries.push({
             parts: functionResponses,
             role: Host.AidaClient.Role.ROLE_UNSPECIFIED,
           });
+          this.#commitRun(runEntries);
           yield {
             type: ResponseType.CONTEXT_CHANGE,
             description: result.description,
@@ -1653,16 +1745,9 @@ export abstract class AiAgent<T> {
     }
   }
 
-  #removeLastRunParts(): void {
-    this.#history.splice(this.#history.findLastIndex(item => {
-      return item.role === Host.AidaClient.Role.USER;
-    }));
-  }
-
   #createErrorResponse(error: ErrorType): ResponseData {
-    // If we hit MAX_STEPS, we still want to keep the call history as this may be relevant for follow-up requests.
+    // MAX_STEPS runs commit their history before yielding this error, so preserve subclass caches for follow-up requests.
     if (error !== ErrorType.MAX_STEPS) {
-      this.#removeLastRunParts();
       this.clearCache();
     }
     if (error !== ErrorType.ABORT) {
@@ -1677,9 +1762,10 @@ export abstract class AiAgent<T> {
 }
 
 /**
- * Validates and sanitizes raw follow-up suggestions from the model (either
- * `args.suggestions` from a `suggestFollowUps` tool call or a `JSON.parse`d
- * `SUGGESTIONS:` text directive).
+ * Validates and sanitizes raw follow-up suggestions from the model. Used for
+ * `args.suggestions` from `suggestFollowUps` tool calls, and for parsed
+ * `SUGGESTIONS:` text directives while V1 agents (`StylingAgent`,
+ * `PerformanceAgent`) exist.
  *
  * Expects `parsed` to be a `string[]`, but accepts `unknown` because model
  * output is untrusted. Returns non-empty string items with whitespace
@@ -1708,14 +1794,67 @@ export function sanitizeSuggestionsList(parsed: unknown): [string, ...string[]]|
   return sanitized as [string, ...string[]];
 }
 
+function isSuggestFollowUpsCall(part: Host.AidaClient.Part): part is {functionCall: Host.AidaClient.AidaFunctionCall} {
+  return 'functionCall' in part && part.functionCall.name === SUGGEST_FOLLOW_UPS_FUNCTION_NAME;
+}
+
+function isSuggestFollowUpsResponse(part: Host.AidaClient.Part): boolean {
+  return 'functionResponse' in part && part.functionResponse.name === SUGGEST_FOLLOW_UPS_FUNCTION_NAME;
+}
+
+/**
+ * Returns whether `content` exists, has at least one part, and every part
+ * matches `predicate`. The length check is needed because `Array#every()`
+ * returns `true` for an empty array, which would treat a message with no
+ * parts as matching.
+ */
+function consistsOnlyOf(content: Host.AidaClient.Content|undefined,
+                        predicate: (part: Host.AidaClient.Part) => boolean): boolean {
+  return content !== undefined && content.parts.length > 0 && content.parts.every(predicate);
+}
+
+/**
+ * Returns whether `current` and `next` form an empty-text `suggestFollowUps`
+ * step: a `MODEL` entry with only `suggestFollowUps` calls (no text), followed
+ * by an entry with only their `functionResponse` parts.
+ */
+function isEmptyTextFollowUpStep(current: Host.AidaClient.Content, next: Host.AidaClient.Content|undefined): boolean {
+  if (current.role !== Host.AidaClient.Role.MODEL) {
+    return false;
+  }
+  return consistsOnlyOf(current, isSuggestFollowUpsCall) && consistsOnlyOf(next, isSuggestFollowUpsResponse);
+}
+
+/**
+ * Returns `runEntries` without empty-text `suggestFollowUps` steps, and the
+ * `suggestFollowUps` call from the last removed step.
+ *
+ * If history keeps these steps, the model treats them as examples and repeats
+ * the empty-text call in later turns.
+ */
+function removeEmptyTextFollowUpSteps(runEntries: Host.AidaClient.Content[]):
+    {entries: Host.AidaClient.Content[], removedCall?: Host.AidaClient.AidaFunctionCall} {
+  const entries: Host.AidaClient.Content[] = [];
+  let removedCall: Host.AidaClient.AidaFunctionCall|undefined;
+  for (let i = 0; i < runEntries.length; i++) {
+    if (isEmptyTextFollowUpStep(runEntries[i], runEntries[i + 1])) {
+      removedCall = runEntries[i].parts.findLast(isSuggestFollowUpsCall)?.functionCall;
+      i++;  // Also skip the step's `functionResponse` entry.
+      continue;
+    }
+    entries.push(runEntries[i]);
+  }
+  return {entries, removedCall};
+}
+
 /**
  * Parses `suggestions` as a JSON array and returns its non-empty string items,
  * with whitespace collapsed and each item truncated to `MAX_SUGGESTION_LENGTH`.
  * Returns `undefined` if `suggestions` is not valid JSON, not an array, or no
  * items remain.
  *
- * TODO(b/568697679): Remove this JSON-string wrapper and consolidate into a
- * single function once legacy `SUGGESTIONS:` text parsing is removed.
+ * This JSON-string sanitization wrapper remains only while V1 agents
+ * (`StylingAgent`, `PerformanceAgent`) exist.
  */
 export function sanitizeSuggestions(suggestions: string): [string, ...string[]]|undefined {
   try {

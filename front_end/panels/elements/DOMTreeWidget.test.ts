@@ -140,7 +140,8 @@ describeWithEnvironment('DOMTreeWidget', () => {
       renderElementIntoDOM(domTree);
       domTree.detach();
 
-      const setting = Common.Settings.Settings.instance().moduleSetting('show-html-comments');
+      const setting =
+          Common.Settings.Settings.instance().resolve(SettingsUI.ElementsSettings.showHTMLCommentsSettingDescriptor);
       setting.set(false);
       assert.isTrue(domTree.showComments);
 
@@ -150,7 +151,8 @@ describeWithEnvironment('DOMTreeWidget', () => {
     });
 
     it('retains an explicit showComments=false override when shown if the setting has not changed', () => {
-      const setting = Common.Settings.Settings.instance().moduleSetting('show-html-comments');
+      const setting =
+          Common.Settings.Settings.instance().resolve(SettingsUI.ElementsSettings.showHTMLCommentsSettingDescriptor);
       setting.set(true);
 
       const domTree = new Elements.DOMTreeWidget.DOMTreeWidget();
@@ -335,6 +337,98 @@ describeWithEnvironment('DOMTreeWidget', () => {
       }
     });
 
+    it('shows issue tooltip when hovering over a violating text node or its entity span', async () => {
+      const domModel = target.model(SDK.DOMModel.DOMModel) as SDK.DOMModel.DOMModel;
+      sinon.stub(domModel, 'requestDocument').resolves(null);
+      const {domTree} = setupDOMTreeWidget(target);
+      const previousGlassPaneContainer = UI.GlassPane.GlassPane.container(document);
+      let clock: sinon.SinonFakeTimers|undefined;
+
+      try {
+        const rootNode = createTestDOMTree(domModel, {
+          nodeId: 1,
+          nodeName: 'SELECT',
+          children: [
+            {
+              nodeId: 2,
+              nodeName: 'OPTION',
+            },
+            {
+              nodeId: 3,
+              backendNodeId: 3,
+              nodeName: '#text',
+              nodeValue: 'Stray\u00a0select text',
+            },
+          ],
+        });
+        domTree.expandRoot = true;
+        domTree.rootDOMNode = rootNode;
+        domTree.performUpdate();
+        await waitForTreeUpdates();
+
+        const textNode = rootNode.children()?.[1];
+        assert.exists(textNode);
+        const textNodeTreeElement = requireTreeElement(domTree, textNode);
+        const widget = treeWidgetOf(textNodeTreeElement);
+        assert.exists(widget);
+
+        const accessibilityIssue = new IssuesManager.ElementAccessibilityIssue.ElementAccessibilityIssue({
+          nodeId: 3 as Protocol.DOM.BackendNodeId,
+          elementAccessibilityIssueReason: Protocol.Audits.ElementAccessibilityIssueReason.DisallowedSelectChild,
+          hasDisallowedAttributes: false,
+        },
+                                                                                                         null);
+        const unsupportedIssue = new IssuesManager.ContentSecurityPolicyIssue.ContentSecurityPolicyIssue({
+          violatedDirective: 'script-src',
+          isReportOnly: false,
+          contentSecurityPolicyViolationType: Protocol.Audits.ContentSecurityPolicyViolationType.KInlineViolation,
+        },
+                                                                                                         null);
+
+        sinon.stub(widget, 'issues').get(() => [accessibilityIssue, unsupportedIssue]);
+        widget.performUpdate();
+
+        const violatingText = widget.contentElement.querySelector('.webkit-html-text-node');
+        assert.exists(violatingText);
+        assert.isTrue(violatingText.classList.contains('violating-element'));
+
+        UI.GlassPane.GlassPane.setContainer(domTree.element);
+        clock = sinon.useFakeTimers();
+        const createPopoverSpy = sinon.spy(UI.PopoverHelper.PopoverHelper, 'createPopover');
+
+        const getHoveredTargets = [
+          () => widget.contentElement.querySelector('.webkit-html-text-node'),
+          () => widget.contentElement.querySelector('.webkit-html-text-node .webkit-html-entity-value'),
+        ];
+
+        for (const getHoveredTarget of getHoveredTargets) {
+          const hoveredTarget = getHoveredTarget();
+          assert.exists(hoveredTarget);
+          createPopoverSpy.resetHistory();
+          hoveredTarget.dispatchEvent(new MouseEvent('mousemove', {
+            bubbles: true,
+            cancelable: true,
+            composed: true,
+          }));
+          await clock.tickAsync(300);
+
+          sinon.assert.calledOnce(createPopoverSpy);
+          const popover = createPopoverSpy.firstCall.returnValue;
+          const items = popover.contentElement.querySelectorAll('.squiggles-content-item');
+          assert.lengthOf(items, 1);
+          assert.include(items[0].textContent, 'Invalid element or text node within <select>');
+
+          domTree.selectDOMNode(null);
+        }
+      } finally {
+        clock?.restore();
+        domTree.detach();
+        if (previousGlassPaneContainer) {
+          UI.GlassPane.GlassPane.setContainer(previousGlassPaneContainer);
+        }
+      }
+    });
+
     it('hides popovers when selectDOMNode, hideImagePreview, and detach are called', () => {
       const domTree = new Elements.DOMTreeWidget.DOMTreeWidget();
       domTree.markAsRoot();
@@ -417,12 +511,10 @@ describeWithEnvironment('DOMTreeWidget', () => {
 
   // Updating DOMTreeWidget renders the outer devtools-tree element.
   // When devtools-tree connects the child devtools-widget elements, their internal
-  // ElementsTreeWidgets schedule their render updates in a subsequent microtask/tick.
-  // We wait for DOMTreeWidget, yield a tick to allow child widgets to mount, and then
-  // await all child widget updates.
+  // ElementsTreeWidgets schedule their render updates in a subsequent microtask.
+  // We wait for DOMTreeWidget, and then await all child widget updates.
   async function waitForTreeUpdates(): Promise<void> {
     await UI.Widget.Widget.allUpdatesComplete;
-    await new Promise(resolve => setTimeout(resolve, 0));
     await UI.Widget.Widget.allUpdatesComplete;
   }
 
@@ -3053,6 +3145,7 @@ describeWithEnvironment('DOMTreeWidget', () => {
     });
 
     it('renders gutter marker decorations', async () => {
+      runThrottledProcessesImmediately();
       const domModel = target.model(SDK.DOMModel.DOMModel) as SDK.DOMModel.DOMModel;
       sinon.stub(domModel, 'requestDocument').resolves(null);
       const {domTree} = setupDOMTreeWidget(target);
@@ -3090,10 +3183,6 @@ describeWithEnvironment('DOMTreeWidget', () => {
         const divWidget = UI.Widget.Widget.get(divWidgetElement!) as Elements.DOMTreeElementWidget.DOMTreeElementWidget;
         assert.exists(divWidget);
 
-        // Wait for the 100ms #decorationsThrottler delay to settle before waiting for tree updates.
-        await new Promise(resolve => setTimeout(resolve, 150));
-        await waitForTreeUpdates();
-
         const gutter = divWidget.contentElement.querySelector('.gutter-container.has-decorations');
         assert.exists(gutter);
         const decoration = gutter.querySelector('.elements-gutter-decoration');
@@ -3107,6 +3196,7 @@ describeWithEnvironment('DOMTreeWidget', () => {
     });
 
     it('renders descendant gutter marker decorations for collapsed nodes', async () => {
+      runThrottledProcessesImmediately();
       const domModel = target.model(SDK.DOMModel.DOMModel) as SDK.DOMModel.DOMModel;
       sinon.stub(domModel, 'requestDocument').resolves(null);
       const {domTree} = setupDOMTreeWidget(target);
@@ -3152,10 +3242,6 @@ describeWithEnvironment('DOMTreeWidget', () => {
         const divWidgetElement = divTreeElement.listItemElement.querySelector('devtools-widget');
         const divWidget = UI.Widget.Widget.get(divWidgetElement!) as Elements.DOMTreeElementWidget.DOMTreeElementWidget;
         assert.exists(divWidget);
-
-        // Wait for the 100ms #decorationsThrottler delay to settle before waiting for tree updates.
-        await new Promise(resolve => setTimeout(resolve, 150));
-        await waitForTreeUpdates();
 
         const gutter = divWidget.contentElement.querySelector('.gutter-container.has-decorations');
         assert.exists(gutter);
@@ -4887,26 +4973,29 @@ describeWithEnvironment('DOMTreeWidget', () => {
         nodeValue: '',
         childNodeCount: 0,
       });
-      sinon.stub(childNode1, 'duplicate').resolves({error: null, node: duplicatedNode});
+      const duplicate = sinon.stub(childNode1, 'duplicate').resolves({error: null, node: duplicatedNode});
       domTree.duplicateNode(childNode1);
-      await new Promise(resolve => setTimeout(resolve, 0));
+      // `duplicateNode` handles the result in a `then` callback of the promise returned by `duplicate`.
+      await duplicate.firstCall.returnValue;
 
       assert.strictEqual(lastChange(), 'Duplicated node <p>');
       assert.strictEqual(lastChangeBackendNodeId(), 4);
     });
 
     it('does not record a change when duplicateNode fails with an error', async () => {
-      sinon.stub(childNode1, 'duplicate').resolves({error: 'Error duplicating node', node: null});
+      const duplicate = sinon.stub(childNode1, 'duplicate').resolves({error: 'Error duplicating node', node: null});
       domTree.duplicateNode(childNode1);
-      await new Promise(resolve => setTimeout(resolve, 0));
+      // `duplicateNode` handles the result in a `then` callback of the promise returned by `duplicate`.
+      await duplicate.firstCall.returnValue;
 
       assert.isUndefined(lastChange());
     });
 
     it('does not record a change when duplicateNode resolves with a null node', async () => {
-      sinon.stub(childNode1, 'duplicate').resolves({error: null, node: null});
+      const duplicate = sinon.stub(childNode1, 'duplicate').resolves({error: null, node: null});
       domTree.duplicateNode(childNode1);
-      await new Promise(resolve => setTimeout(resolve, 0));
+      // `duplicateNode` handles the result in a `then` callback of the promise returned by `duplicate`.
+      await duplicate.firstCall.returnValue;
 
       assert.isUndefined(lastChange());
     });
@@ -6173,7 +6262,8 @@ describeWithEnvironment('DOMTreeWidget', () => {
     });
 
     it('displays author shadow roots and hides user-agent ones unless show-ua-shadow-dom is enabled', async () => {
-      const setting = Common.Settings.Settings.instance().moduleSetting('show-ua-shadow-dom');
+      const setting =
+          Common.Settings.Settings.instance().resolve(SettingsUI.ElementsSettings.showUAShadowDOMSettingDescriptor);
       const {domTree, domModel} = setupDOMTreeWidget(target);
       try {
         setting.set(false);
@@ -7202,5 +7292,229 @@ describeWithEnvironment('DOMTreeWidget', () => {
     } finally {
       domTree.detach();
     }
+  });
+
+  describe('Edit as HTML preservation across tree updates', () => {
+    async function setupEditAsHTML() {
+      const {domTree, domModel} = setupDOMTreeWidget(target);
+      const rootNode = createTestDOMTree(domModel, {
+        nodeId: 1,
+        nodeName: 'DIV',
+        attributes: ['id', 'root'],
+        children: [
+          {nodeId: 2, nodeName: 'P', attributes: ['class', 'a'], children: [{nodeId: 4, nodeName: 'B'}]},
+          {nodeId: 3, nodeName: 'SPAN', attributes: ['class', 'b']},
+        ],
+      });
+      const [pNode, spanNode] = rootNode.children()!;
+      const getOuterHTMLStub = sinon.stub(pNode, 'getOuterHTML').resolves('<p class="a"><b></b></p>');
+      const setOuterHTMLSpy = sinon.stub(pNode, 'setOuterHTML');
+
+      domTree.rootDOMNode = rootNode;
+      domTree.selectEnabled = true;
+      domTree.setNodeExpanded(rootNode, true);
+      domTree.selectDOMNode(pNode);
+      domTree.performUpdate();
+      await waitForTreeUpdates();
+
+      const pWidget = findElementsTreeWidget(domTree, pNode);
+      assert.exists(pWidget);
+
+      domTree.toggleEditAsHTML(pNode);
+      await waitForTreeUpdates();
+
+      const editorEl = pWidget.contentElement.querySelector('devtools-text-editor');
+      assert.exists(editorEl);
+      editorEl.dispatch({changes: {from: 0, to: editorEl.state.doc.length, insert: '<p class="edited"></p>'}});
+      assert.strictEqual(editorEl.state.doc.toString(), '<p class="edited"></p>');
+
+      return {domTree, pNode, spanNode, pWidget, editorEl, getOuterHTMLStub, setOuterHTMLSpy};
+    }
+
+    it('preserves edits when hovering nodes or leaving the tree', async () => {
+      const {domTree, pNode, spanNode, pWidget, editorEl} = await setupEditAsHTML();
+      try {
+        domTree.setHoveredNode(spanNode);
+        await waitForTreeUpdates();
+        assert.strictEqual(findElementsTreeWidget(domTree, pNode), pWidget);
+        assert.isTrue(pWidget.isEditing);
+        assert.strictEqual(editorEl.state.doc.toString(), '<p class="edited"></p>');
+
+        domTree.setHoveredNode(pNode);
+        await waitForTreeUpdates();
+        assert.strictEqual(editorEl.state.doc.toString(), '<p class="edited"></p>');
+
+        domTree.setHoveredNode(null);
+        await waitForTreeUpdates();
+        assert.strictEqual(editorEl.state.doc.toString(), '<p class="edited"></p>');
+      } finally {
+        domTree.multilineEditing()?.cancel();
+        domTree.detach();
+      }
+    });
+
+    it('preserves edits when resizing the tree', async () => {
+      const {domTree, pWidget, editorEl} = await setupEditAsHTML();
+      try {
+        domTree.visibleWidth = 500;
+        domTree.onResize();
+        await waitForTreeUpdates();
+        assert.isTrue(pWidget.isEditing);
+        assert.strictEqual(editorEl.state.doc.toString(), '<p class="edited"></p>');
+      } finally {
+        domTree.multilineEditing()?.cancel();
+        domTree.detach();
+      }
+    });
+
+    it('preserves edits when re-selecting the edited node', async () => {
+      const {domTree, pNode, pWidget, editorEl} = await setupEditAsHTML();
+      try {
+        domTree.selectDOMNode(pNode);
+        await waitForTreeUpdates();
+        assert.strictEqual(findElementsTreeWidget(domTree, pNode), pWidget);
+        assert.isTrue(pWidget.isEditing);
+        assert.strictEqual(editorEl.state.doc.toString(), '<p class="edited"></p>');
+      } finally {
+        domTree.multilineEditing()?.cancel();
+        domTree.detach();
+      }
+    });
+
+    it('commits edited markup when clicking another row', async () => {
+      const {domTree, spanNode, pWidget, setOuterHTMLSpy} = await setupEditAsHTML();
+      try {
+        const spanTreeEl = requireTreeElement(domTree, spanNode);
+        spanTreeEl.listItemElement.dispatchEvent(
+            new MouseEvent('mousedown', {bubbles: true, composed: true, cancelable: true}));
+        await waitForTreeUpdates();
+        assert.isFalse(pWidget.isEditing);
+        sinon.assert.calledOnceWithMatch(setOuterHTMLSpy, '<p class="edited"></p>');
+      } finally {
+        domTree.multilineEditing()?.cancel();
+        domTree.detach();
+      }
+    });
+
+    it('commits edited markup when another node is selected programmatically', async () => {
+      const {domTree, spanNode, pWidget, setOuterHTMLSpy} = await setupEditAsHTML();
+      try {
+        domTree.selectDOMNode(spanNode);
+        await waitForTreeUpdates();
+        assert.isFalse(pWidget.isEditing);
+        sinon.assert.calledOnceWithMatch(setOuterHTMLSpy, '<p class="edited"></p>');
+      } finally {
+        domTree.multilineEditing()?.cancel();
+        domTree.detach();
+      }
+    });
+
+    it('loads fresh outerHTML when reopening Edit as HTML', async () => {
+      const {domTree, pNode, pWidget, getOuterHTMLStub} = await setupEditAsHTML();
+      try {
+        domTree.multilineEditing()?.cancel();
+        await waitForTreeUpdates();
+
+        getOuterHTMLStub.resolves('<p class="fresh"></p>');
+        domTree.toggleEditAsHTML(pNode);
+        await waitForTreeUpdates();
+        const reopenedEditorEl = pWidget.contentElement.querySelector('devtools-text-editor');
+        assert.exists(reopenedEditorEl);
+        assert.strictEqual(reopenedEditorEl.state.doc.toString(), '<p class="fresh"></p>');
+      } finally {
+        domTree.multilineEditing()?.cancel();
+        domTree.detach();
+      }
+    });
+  });
+
+  describe('inline attribute editing preservation across tree updates', () => {
+    async function setupInlineAttributeEditing() {
+      const {domTree, domModel} = setupDOMTreeWidget(target);
+      const rootNode = createTestDOMTree(domModel, {
+        nodeId: 1,
+        nodeName: 'DIV',
+        attributes: ['id', 'root'],
+        children: [
+          {nodeId: 2, nodeName: 'P', attributes: ['class', 'a'], children: [{nodeId: 4, nodeName: 'B'}]},
+          {nodeId: 3, nodeName: 'SPAN', attributes: ['class', 'b']},
+        ],
+      });
+      const [pNode, spanNode] = rootNode.children()!;
+      const setAttributeSpy = sinon.stub(pNode, 'setAttribute');
+
+      domTree.rootDOMNode = rootNode;
+      domTree.selectEnabled = true;
+      domTree.setNodeExpanded(rootNode, true);
+      domTree.setNodeExpanded(pNode, true);
+      domTree.selectDOMNode(pNode);
+      domTree.performUpdate();
+      await waitForTreeUpdates();
+
+      const pWidget = findElementsTreeWidget(domTree, pNode);
+      assert.exists(pWidget);
+
+      domTree.startEditing(pNode, 'class');
+      await waitForTreeUpdates();
+      assert.isTrue(pWidget.isEditing);
+      const editingEl = pWidget.contentElement.querySelector<HTMLElement>('.being-edited');
+      assert.exists(editingEl);
+      editingEl.textContent = 'class="edited"';
+
+      return {domTree, domModel, pNode, spanNode, pWidget, editingEl, setAttributeSpy};
+    }
+
+    it('preserves inline edits when hovering another row', async () => {
+      const {domTree, pNode, spanNode, pWidget, editingEl} = await setupInlineAttributeEditing();
+      try {
+        const spanTreeEl = requireTreeElement(domTree, spanNode);
+        spanTreeEl.listItemElement.dispatchEvent(new MouseEvent('mousemove', {bubbles: true, composed: true}));
+        await waitForTreeUpdates();
+        assert.strictEqual(findElementsTreeWidget(domTree, pNode), pWidget);
+        assert.isTrue(pWidget.isEditing);
+        assert.strictEqual(editingEl.textContent, 'class="edited"');
+      } finally {
+        pWidget.editing?.cancel();
+        domTree.detach();
+      }
+    });
+
+    it('preserves inline edits when a child node is inserted into the edited element', async () => {
+      const {domTree, domModel, pNode, pWidget, editingEl} = await setupInlineAttributeEditing();
+      try {
+        domModel.childNodeInserted(pNode.id, 4 as Protocol.DOM.NodeId, {
+          nodeId: 5 as Protocol.DOM.NodeId,
+          backendNodeId: 5 as Protocol.DOM.BackendNodeId,
+          nodeType: Node.ELEMENT_NODE,
+          nodeName: 'I',
+          localName: 'i',
+          nodeValue: '',
+          childNodeCount: 0,
+        });
+        domTree.updateModifiedNodes();
+        await waitForTreeUpdates();
+        assert.strictEqual(findElementsTreeWidget(domTree, pNode), pWidget);
+        assert.isTrue(pWidget.isEditing);
+        assert.strictEqual(editingEl.textContent, 'class="edited"');
+      } finally {
+        pWidget.editing?.cancel();
+        domTree.detach();
+      }
+    });
+
+    it('commits the edited attribute when clicking another row', async () => {
+      const {domTree, spanNode, pWidget, setAttributeSpy} = await setupInlineAttributeEditing();
+      try {
+        const spanTreeEl = requireTreeElement(domTree, spanNode);
+        spanTreeEl.listItemElement.dispatchEvent(
+            new MouseEvent('mousedown', {bubbles: true, composed: true, cancelable: true}));
+        await waitForTreeUpdates();
+        assert.isFalse(pWidget.isEditing);
+        sinon.assert.calledOnceWithMatch(setAttributeSpy, 'class', 'class="edited"');
+      } finally {
+        pWidget.editing?.cancel();
+        domTree.detach();
+      }
+    });
   });
 });

@@ -432,6 +432,11 @@ export declare abstract class Browser extends EventEmitter<BrowserEvents> {
    * In case of multiple {@link BrowserContext | browser contexts}, this returns
    * all {@link Target | targets} in all
    * {@link BrowserContext | browser contexts}.
+   *
+   * @remarks
+   *
+   * With CDP, this includes `"tab"` targets and targets with a
+   * {@link Target.subtype | subtype}, such as prerendered pages.
    */
   abstract targets(): Target[];
   /**
@@ -454,6 +459,9 @@ export declare abstract class Browser extends EventEmitter<BrowserEvents> {
    * compared to launching the browser with network restrictions, where such targets
    * are detached immediately upon initial attach.
    *
+   * The restrictions have the same WebTransport and WebRTC limitations as
+   * {@link ConnectOptions.blocklist} and {@link ConnectOptions.allowlist}.
+   *
    * @experimental
    */
   restrictNetwork(conditions?: NetworkRestrictions | null): Promise<void>;
@@ -467,10 +475,21 @@ export declare abstract class Browser extends EventEmitter<BrowserEvents> {
    *
    * ```ts
    * await page.evaluate(() => window.open('https://www.example.com/'));
-   * const newWindowTarget = await browser.waitForTarget(
-   *   target => target.url() === 'https://www.example.com/',
-   * );
+   * const newWindowTarget = await browser.waitForTarget(target => {
+   *   return (
+   *     target.type() === 'page' &&
+   *     !target.subtype() &&
+   *     target.url() === 'https://www.example.com/'
+   *   );
+   * });
    * ```
+   *
+   * @remarks
+   *
+   * With CDP, a tab has a `"tab"` target and a `"page"` target with the same
+   * URL, and a prerendered page has a `"page"` target with the `"prerender"`
+   * {@link Target.subtype | subtype}. Check the type and the subtype in the
+   * predicate, as the example shows.
    */
   waitForTarget(
     predicate: (x: Target) => boolean | Promise<boolean>,
@@ -581,16 +600,23 @@ export declare abstract class Browser extends EventEmitter<BrowserEvents> {
     }>
   ): Promise<void>;
   /**
-   * Installs an extension and returns the ID.
+   * Installs an extension and returns the corresponding {@link Extension}.
+   *
+   * @remarks
+   * In WebDriver BiDi only {@link Extension.id} and {@link Extension.path}
+   * are populated.
    */
   abstract installExtension(
     path: string,
     options?: ExtensionInstallOptions,
-  ): Promise<string>;
+  ): Promise<Extension>;
   /**
    * Uninstalls an extension.
+   *
+   * @param extensionOrId - The {@link Extension} or the ID of the extension to
+   * uninstall.
    */
-  abstract uninstallExtension(id: string): Promise<void>;
+  abstract uninstallExtension(extensionOrId: Extension | string): Promise<void>;
   /**
    * Installs a Progressive Web App (PWA) and returns its manifest id.
    *
@@ -729,6 +755,11 @@ export declare abstract class BrowserContext extends EventEmitter<BrowserContext
   /**
    * Gets all active {@link Target | targets} inside this
    * {@link BrowserContext | browser context}.
+   *
+   * @remarks
+   *
+   * With CDP, this includes `"tab"` targets and targets with a
+   * {@link Target.subtype | subtype}, such as prerendered pages.
    */
   abstract targets(): Target[];
   /**
@@ -741,10 +772,21 @@ export declare abstract class BrowserContext extends EventEmitter<BrowserContext
    *
    * ```ts
    * await page.evaluate(() => window.open('https://www.example.com/'));
-   * const newWindowTarget = await browserContext.waitForTarget(
-   *   target => target.url() === 'https://www.example.com/',
-   * );
+   * const newWindowTarget = await browserContext.waitForTarget(target => {
+   *   return (
+   *     target.type() === 'page' &&
+   *     !target.subtype() &&
+   *     target.url() === 'https://www.example.com/'
+   *   );
+   * });
    * ```
+   *
+   * @remarks
+   *
+   * With CDP, a tab has a `"tab"` target and a `"page"` target with the same
+   * URL, and a prerendered page has a `"page"` target with the `"prerender"`
+   * {@link Target.subtype | subtype}. Check the type and the subtype in the
+   * predicate, as the example shows.
    */
   waitForTarget(
     predicate: (x: Target) => boolean | Promise<boolean>,
@@ -872,8 +914,8 @@ export declare abstract class BrowserContext extends EventEmitter<BrowserContext
  */
 export declare const enum BrowserContextEvent {
   /**
-   * Emitted when the url of a target inside the browser context changes.
-   * Contains a {@link Target} instance.
+   * Emitted when the URL or the {@link Target.subtype | subtype} of a target
+   * inside the browser context changes. Contains a {@link Target} instance.
    */
   TargetChanged = 'targetchanged',
   /**
@@ -883,6 +925,11 @@ export declare const enum BrowserContextEvent {
    * or by {@link BrowserContext.newPage | browserContext.newPage}
    *
    * Contains a {@link Target} instance.
+   *
+   * @remarks
+   *
+   * With CDP, this event is also emitted for `"tab"` targets and for targets
+   * with a {@link Target.subtype | subtype}, such as prerendered pages.
    */
   TargetCreated = 'targetcreated',
   /**
@@ -1057,11 +1104,14 @@ export declare const enum BrowserEvent {
    */
   Disconnected = 'disconnected',
   /**
-   * Emitted when the URL of a target changes. Contains a {@link Target}
-   * instance.
+   * Emitted when the URL or the {@link Target.subtype | subtype} of a target
+   * changes. Contains a {@link Target} instance.
    *
    * @remarks Note that this includes target changes in all browser
    * contexts.
+   *
+   * With CDP, a prerendered page target emits this event when Chrome
+   * activates it, because Chrome removes its `"prerender"` subtype.
    */
   TargetChanged = 'targetchanged',
   /**
@@ -1073,6 +1123,10 @@ export declare const enum BrowserEvent {
    *
    * @remarks Note that this includes target creations in all browser
    * contexts.
+   *
+   * With CDP, this event is also emitted for `"tab"` targets and for targets
+   * with a {@link Target.subtype | subtype}, such as prerendered pages. A new
+   * tab emits this event for its `"tab"` target and for its `"page"` target.
    */
   TargetCreated = 'targetcreated',
   /**
@@ -1227,6 +1281,35 @@ export declare abstract class BrowserLauncher {
 }
 
 /**
+ * A single location in the JavaScript stack.
+ *
+ * @remarks
+ * Line and column numbers are 0-based and refer to the raw (possibly
+ * minified) script coordinates as reported by the browser.
+ *
+ * @public
+ */
+export declare interface CallFrame {
+  /**
+   * URL of the script if known or `undefined` otherwise.
+   */
+  url?: string;
+  /**
+   * 0-based line number.
+   */
+  lineNumber?: number;
+  /**
+   * 0-based column number.
+   */
+  columnNumber?: number;
+  /**
+   * Name of the function. Empty string for anonymous functions and top-level
+   * code.
+   */
+  functionName?: string;
+}
+
+/**
  * @public
  */
 export declare type CDPEvents = {
@@ -1364,7 +1447,8 @@ export declare interface ChromeSettings {
   /**
    * Tells Puppeteer to not download the browser during installation.
    *
-   * Can be overridden by `PUPPETEER_CHROME_SKIP_DOWNLOAD`.
+   * Can be overridden by `PUPPETEER_CHROME_SKIP_DOWNLOAD`
+   * or `PUPPETEER_SKIP_CHROME_DOWNLOAD`.
    *
    * @defaultValue false
    */
@@ -1384,8 +1468,7 @@ export declare interface ChromeSettings {
   /**
    * Specifies a certain version of the browser you'd like Puppeteer to use.
    *
-   * Can be overridden by `PUPPETEER_CHROME_VERSION`
-   * or `PUPPETEER_SKIP_CHROME_DOWNLOAD`.
+   * Can be overridden by `PUPPETEER_CHROME_VERSION`.
    *
    * See {@link PuppeteerNode.launch | puppeteer.launch} on how executable path
    * is inferred.
@@ -1413,6 +1496,14 @@ export declare interface ClickOptions extends MouseClickOptions {
    * @experimental
    */
   debugHighlight?: boolean;
+  /**
+   * Whether to check that the click point is not covered by another element.
+   * Set to `false` to skip the check and click even if the click point is
+   * covered.
+   *
+   * @defaultValue `true`
+   */
+  checkCoverage?: boolean;
 }
 
 /**
@@ -1623,6 +1714,7 @@ export declare interface ConnectOptions {
   slowMo?: number;
   /**
    * Callback to decide if Puppeteer should connect to a given target or not.
+   * Supported only with CDP.
    */
   targetFilter?: TargetFilterCallback;
   /**
@@ -1713,6 +1805,12 @@ export declare interface ConnectOptions {
    * attached to every service worker while this option is set. As a
    * consequence, the browser never idle-terminates service workers.
    *
+   * The blocklist does not apply to WebTransport and WebRTC at this time.
+   * The browser opens WebTransport connections to URLs that match a blocked
+   * pattern. The browser also connects WebRTC peers and sends requests to
+   * STUN and TURN servers (over UDP and TCP) on blocked hosts. Patterns such
+   * as `stun:*` and `turn:*` do not block these requests.
+   *
    * Cannot be used along with {@link ConnectOptions.allowlist}.
    *
    * @experimental
@@ -1756,6 +1854,15 @@ export declare interface ConnectOptions {
    * requests they forward on behalf of controlled pages), Puppeteer stays
    * attached to every service worker while this option is set. As a
    * consequence, the browser never idle-terminates service workers.
+   *
+   * The allowlist does not apply to WebTransport and to TURN over TCP at
+   * this time. The browser opens WebTransport connections to URLs that do
+   * not match a pattern in the allowlist. The browser also opens TCP
+   * connections to TURN servers that are not in the allowlist.
+   *
+   * The allowlist blocks all WebRTC traffic over UDP. WebRTC peers do not
+   * connect and the browser does not send UDP requests to STUN and TURN
+   * servers. A pattern in the allowlist cannot allow this traffic.
    *
    * Cannot be used along with {@link ConnectOptions.blocklist}.
    *
@@ -2844,6 +2951,11 @@ export declare abstract class ElementHandle<
    * This method scrolls element into view if needed, and then
    * uses {@link Page.mouse} to click in the center of the element.
    * If the element is detached from DOM, the method throws an error.
+   * If another element covers the click point, the element is scrolled to the
+   * center of the viewport, and the method throws an error if the click point
+   * is still covered. The covered check does not run for elements in child
+   * frames and can be turned off with
+   * {@link ClickOptions.checkCoverage | `options.checkCoverage`}.
    */
   click(
     this: ElementHandle<Element>,
@@ -3169,7 +3281,7 @@ export declare class EventEmitter<
    * Emit an event and call any associated listeners.
    *
    * @param type - the event you'd like to emit
-   * @param eventData - any data you'd like to emit with the event
+   * @param event - any data you'd like to emit with the event
    * @returns `true` if there are any listeners, `false` if there are not.
    */
   emit<Key extends keyof EventsWithWildcard<Events>>(
@@ -3402,7 +3514,8 @@ export declare interface FirefoxSettings {
   /**
    * Tells Puppeteer to not download the browser during installation.
    *
-   * Can be overridden by `PUPPETEER_FIREFOX_SKIP_DOWNLOAD`.
+   * Can be overridden by `PUPPETEER_FIREFOX_SKIP_DOWNLOAD`
+   * or `PUPPETEER_SKIP_FIREFOX_DOWNLOAD`.
    *
    * @defaultValue true
    */
@@ -4260,7 +4373,7 @@ export declare abstract class HTTPRequest {
    */
   responseForRequest(): Partial<ResponseForRequest> | null;
   /**
-   * The most recent reason for aborting the request
+   * The reason for aborting the request that was given the highest priority
    */
   abortErrorReason(): Protocol.Network.ErrorReason | null;
   /**
@@ -4347,7 +4460,9 @@ export declare abstract class HTTPRequest {
    *
    * @remarks
    *
-   * Headers are copied to the new Request instance. The request URL and
+   * Headers are copied to the new Request instance, except HTTP/2
+   * pseudo-headers such as `:authority`, which the Fetch API does not
+   * accept. The request URL and
    * method are preserved. The body is built from
    * {@link HTTPRequest.content} when the request has post data,
    * otherwise the Request is created without a body. For `GET` and
@@ -5021,8 +5136,8 @@ export declare abstract class Keyboard {
    * To press a special key, like `Control` or `ArrowDown`,
    * use {@link Keyboard.press}.
    *
-   * Modifier keys DO NOT effect `keyboard.type`.
-   * Holding down `Shift` will not type the text in upper case.
+   * Modifier keys DO influence `keyboard.type`, the same as {@link Keyboard.press}.
+   * Holding down `Shift` will type the text in upper case.
    *
    * @example
    *
@@ -6342,12 +6457,21 @@ export declare interface NetworkRestrictions {
    * A list of {@link https://urlpattern.spec.whatwg.org/ | URLPattern} strings to block.
    * Mutually exclusive with {@link NetworkRestrictions.allowlist}.
    * Passing `[]` or omitting this option means no restriction.
+   *
+   * @remarks
+   * The blocklist does not apply to WebTransport and WebRTC at this time.
+   * See {@link ConnectOptions.blocklist}.
    */
   blocklist?: string[];
   /**
    * A list of {@link https://urlpattern.spec.whatwg.org/ | URLPattern} strings to allow.
    * Mutually exclusive with {@link NetworkRestrictions.blocklist}.
    * Passing `[]` or omitting this option means no restriction.
+   *
+   * @remarks
+   * The allowlist does not apply to WebTransport and to TURN over TCP at
+   * this time. It blocks all WebRTC traffic over UDP.
+   * See {@link ConnectOptions.allowlist}.
    */
   allowlist?: string[];
 }
@@ -7208,8 +7332,8 @@ export declare abstract class Page extends EventEmitter<PageEvents> {
   abstract setExtraHTTPHeaders(headers: HeadersInput): Promise<void>;
   /**
    * @param userAgent - Specific user agent to use in this page
-   * @param userAgentData - Specific user agent client hint data to use in this
-   * page
+   * @param userAgentMetadata - Specific user agent client hint data to use in
+   * this page
    * @returns Promise which resolves when the user agent is set.
    * @deprecated Use {@link Page.(setUserAgent:2) } instead.
    */
@@ -7908,7 +8032,7 @@ export declare abstract class Page extends EventEmitter<PageEvents> {
    *
    * @remarks
    *
-   * While a screenshot is being taken in a {@link BrowserContext}, the
+   * While a screenshot is being taken in a {@link Browser}, the
    * following methods will automatically wait for the screenshot to
    * finish to prevent interference with the screenshot process:
    * {@link BrowserContext.newPage}, {@link Browser.newPage},
@@ -8457,6 +8581,16 @@ export declare const enum PageEvent {
    * Emitted when the page crashes. Will contain an `Error`.
    */
   Error = 'error',
+  /**
+   * Emitted when an uncaught exception happens within the page or one of its
+   * dedicated workers. Contains a {@link RemoteException}.
+   *
+   * @remarks
+   * The {@link RemoteException.handle | handle} of the exception is disposed
+   * right after the event has been dispatched. Call `move()` on it
+   * synchronously inside the listener to keep it alive.
+   */
+  Exception = 'exception',
   /** Emitted when a frame is attached. Will contain a {@link Frame}. */
   FrameAttached = 'frameattached',
   /** Emitted when a frame is detached. Will contain a {@link Frame}. */
@@ -8464,8 +8598,32 @@ export declare const enum PageEvent {
   /**
    * Emitted when a frame is navigated to a new URL. Will contain a
    * {@link Frame}.
+   *
+   * @remarks
+   * This event is emitted for both same-document navigations (for example,
+   * fragment navigations) and navigations to a new document. Use
+   * {@link PageEvent.FrameNavigatedSameDocument} or
+   * {@link PageEvent.FrameNavigatedNewDocument} to distinguish between the
+   * two.
    */
   FrameNavigated = 'framenavigated',
+  /**
+   * Emitted when a frame navigates within the same document, for example, to
+   * a different fragment (`#hash`) or via the History API. Will contain a
+   * {@link Frame}.
+   *
+   * @remarks
+   * Emitted after {@link PageEvent.FrameNavigated}.
+   */
+  FrameNavigatedSameDocument = 'framenavigatedsamedocument',
+  /**
+   * Emitted when a frame is navigated to a new document. Will contain a
+   * {@link Frame}.
+   *
+   * @remarks
+   * Emitted after {@link PageEvent.FrameNavigated}.
+   */
+  FrameNavigatedNewDocument = 'framenavigatednewdocument',
   /**
    * Emitted when the JavaScript
    * {@link https://developer.mozilla.org/en-US/docs/Web/Events/load | load}
@@ -8487,6 +8645,8 @@ export declare const enum PageEvent {
   /**
    * Emitted when an uncaught exception happens within the page. Contains an
    * `Error` or data of type unknown.
+   *
+   * @deprecated Use {@link PageEvent.Exception} instead.
    */
   PageError = 'pageerror',
   /**
@@ -8577,9 +8737,12 @@ export declare interface PageEvents extends Record<EventType, unknown> {
   [PageEvent.DOMContentLoaded]: undefined;
   [PageEvent.Issue]: Issue;
   [PageEvent.Error]: Error;
+  [PageEvent.Exception]: RemoteException;
   [PageEvent.FrameAttached]: Frame;
   [PageEvent.FrameDetached]: Frame;
   [PageEvent.FrameNavigated]: Frame;
+  [PageEvent.FrameNavigatedSameDocument]: Frame;
+  [PageEvent.FrameNavigatedNewDocument]: Frame;
   [PageEvent.Load]: undefined;
   [PageEvent.Metrics]: {
     title: string;
@@ -9133,6 +9296,7 @@ declare namespace Puppeteer_2 {
     PaperFormat,
     PDFOptions,
     SupportedBrowser,
+    CallFrame,
     AwaitablePredicate,
     Moveable,
     AwaitableIterable,
@@ -9208,6 +9372,7 @@ declare namespace Puppeteer_2 {
     EventEmitter,
     FileChooser,
     Puppeteer,
+    RemoteException,
     SecurityDetails,
     disposeSymbol,
     asyncDisposeSymbol,
@@ -9451,11 +9616,17 @@ export declare abstract class Realm {
    * This is typically populated when the realm was created by an extension
    * content script injected into a page.
    *
-   * @returns A promise that resolves to the {@link Extension}
-   * or `null` if not created by an extension.
+   * @remarks
+   * Extensions installed via {@link Browser.installExtension} or listed via
+   * {@link Browser.extensions} are always known. For extensions installed
+   * outside Puppeteer, call {@link Browser.extensions} first to make sure
+   * they are known.
+   *
+   * @returns The {@link Extension} or `null` if not created by an extension
+   * or if the extension is not yet known to Puppeteer.
    * @experimental
    */
-  abstract extension(): Promise<Extension | null>;
+  abstract extension(): Extension | null;
   /**
    * Evaluates a function in the realm's context and returns a
    * {@link JSHandle} to the result.
@@ -9605,7 +9776,7 @@ export declare interface ReloadOptions extends WaitForOptions {
   /**
    * If set to true, the browser caches are ignored for the page reload.
    *
-   * @defaultValue true
+   * @defaultValue false
    * @public
    */
   ignoreCache?: boolean;
@@ -9617,6 +9788,130 @@ export declare interface ReloadOptions extends WaitForOptions {
 export declare interface RemoteAddress {
   ip?: string;
   port?: number;
+}
+
+/**
+ * A protocol-agnostic description of an uncaught exception thrown in a page
+ * or worker. Dispatched via the `exception` event on {@link Page} and
+ * {@link WebWorker}.
+ *
+ * @remarks
+ * Unlike the deprecated `pageerror` event, `RemoteException` does not
+ * reconstruct a Node.js `Error`. When the protocol supports it (CDP), it
+ * exposes the live remote exception value through {@link RemoteException.handle}.
+ *
+ * @example
+ *
+ * ```ts
+ * page.on('exception', exception => {
+ *   console.log(exception.name(), exception.text());
+ *   console.log(exception.location());
+ * });
+ * ```
+ *
+ * @public
+ */
+export declare class RemoteException {
+  #private;
+  /**
+   * The text of the exception as rendered by the browser, for example
+   * `Error: boom` or
+   * `TypeError: Cannot read properties of undefined (reading 'foo')`.
+   *
+   * @remarks
+   * For errors this is `${name}: ${message}` (or just the name if the
+   * message is empty), without the stack. For other thrown values it is
+   * their description, for example `Object` for a plain object or the
+   * string itself for a thrown string.
+   */
+  text(): string;
+  /**
+   * The name of the exception, for example `Error`, `TypeError`,
+   * `SyntaxError` or `AbortError`.
+   *
+   * @remarks
+   * This is the `name` of the thrown error as rendered by the browser, which
+   * can differ from its constructor (for example `AbortError` for a
+   * `DOMException`).
+   *
+   * Empty string if the thrown value is not an error, for example a
+   * primitive, a plain object or a symbol.
+   *
+   * Always `null` with WebDriver BiDi, which does not report the name of the
+   * exception.
+   */
+  name(): string | null;
+  /**
+   * The call frames on the stack at the time the exception was thrown,
+   * innermost first.
+   *
+   * @remarks
+   * Empty for compilation and syntax errors.
+   */
+  stackTrace(): CallFrame[];
+  /**
+   * The primary location where the exception occurred.
+   *
+   * @remarks
+   * For runtime errors this is `stackTrace()[0]`. For compilation and syntax
+   * errors (where `stackTrace()` is empty), it falls back to the top-level
+   * coordinates reported for the exception.
+   */
+  location(): CallFrame;
+  /**
+   * The live remote exception value, if available.
+   *
+   * @remarks
+   * Only available with CDP, when the browser reports a reference to the
+   * thrown value (objects and symbols) and Puppeteer can bind it to the
+   * worker, the main world of a frame or Puppeteer's own isolated world.
+   *
+   * It is `undefined`:
+   *
+   * - for thrown primitives other than symbols;
+   *
+   * - for exceptions thrown in other isolated worlds, for example ones
+   *   created by extensions or via CDP;
+   *
+   * - for exceptions thrown by code that Puppeteer injected, for example from
+   *   a callback scheduled inside {@link Page.evaluate}, because the browser
+   *   does not report a remote exception object for them;
+   *
+   * - always with WebDriver BiDi.
+   *
+   * The handle is **disposed automatically right after the `exception` event
+   * has been dispatched** so that the browser can release the exception. To
+   * keep using it beyond the synchronous part of your listener, call
+   * {@link JSHandle.move} synchronously inside the listener and dispose of
+   * the handle yourself once you are done with it:
+   *
+   * ```ts
+   * page.on('exception', async exception => {
+   *   // Must be called before the first `await`.
+   *   const handle = exception.handle()?.move();
+   *   if (!handle) {
+   *     return;
+   *   }
+   *   try {
+   *     const code = await handle.evaluate(error => {
+   *       return (error as {code?: string}).code;
+   *     });
+   *     console.log(code);
+   *   } finally {
+   *     await handle.dispose();
+   *   }
+   * });
+   * ```
+   *
+   * Using the handle after an `await` without calling `move()` first will
+   * throw because the handle has already been disposed.
+   *
+   * The handle is shared by all listeners of the event: calling `move()`
+   * returns the same `JSHandle` instance in every listener, and disposing it
+   * invalidates it for all of them. If more than one listener needs the handle
+   * after the event, have only one of them call `move()` and dispose of it.
+   */
+  handle(): JSHandle | undefined;
 }
 
 /**
@@ -10123,6 +10418,25 @@ export declare interface TabInfo {
  * {@link https://chromedevtools.github.io/devtools-protocol/tot/Target/ | CDP target}.
  * In CDP a target is something that can be debugged, such as a frame, a page or a
  * worker.
+ *
+ * @remarks
+ *
+ * With CDP, Puppeteer reports all targets that it attaches to. This includes
+ * `"tab"` targets and targets with a {@link Target.subtype | subtype}, such as
+ * prerendered pages. Each tab has a `"tab"` target and a `"page"` target with
+ * the same URL. To find the target that shows the content of a tab, check the
+ * type and the subtype:
+ *
+ * ```ts
+ * const target = await browser.waitForTarget(target => {
+ *   return (
+ *     target.type() === 'page' &&
+ *     !target.subtype() &&
+ *     target.url() === 'https://www.example.com/'
+ *   );
+ * });
+ * ```
+ *
  * @public
  */
 export declare abstract class Target {
@@ -10132,14 +10446,30 @@ export declare abstract class Target {
    */
   worker(): Promise<WebWorker | null>;
   /**
-   * If the target is not of type `"page"`, `"webview"` or `"background_page"`,
-   * returns `null`.
+   * Returns the {@link Page} of the target, or `null` if the target has no
+   * page.
+   *
+   * @remarks
+   *
+   * - A `"tab"` target and its primary `"page"` target return the same
+   *   {@link Page}.
+   * - A target with the `"prerender"` {@link Target.subtype | subtype} returns
+   *   `null`. After Chrome activates the prerendered page, the target returns
+   *   the {@link Page} of the tab.
+   * - Targets that are not of type `"page"`, `"tab"`, `"webview"` or
+   *   `"background_page"` return `null`.
    */
   page(): Promise<Page | null>;
   /**
    * Forcefully creates a page for a target of any type. It is useful if you
    * want to handle a CDP target of type `other` as a page. If you deal with a
    * regular page target, use {@link Target.page}.
+   *
+   * @remarks
+   *
+   * For a `"tab"` target, forces a page for the child target that shows the
+   * content of the tab, and throws if the tab has no such child yet. Throws
+   * for a target with the `"prerender"` {@link Target.subtype | subtype}.
    */
   abstract asPage(): Promise<Page>;
   abstract url(): string;
@@ -10167,6 +10497,71 @@ export declare abstract class Target {
    * Get the target that opened this target. Top-level targets return `null`.
    */
   abstract opener(): Target | undefined;
+  /**
+   * Closes the target.
+   *
+   * @remarks
+   *
+   * It does not create a {@link Page} for the target, so it also closes a
+   * page target whose page could not be created. It does not run
+   * `beforeunload` handlers.
+   *
+   * Throws if the target does not support closing, for example the browser
+   * target, the target of a frame or a dedicated worker.
+   *
+   * Chrome destroys a service worker only after all CDP sessions attached to
+   * it detach. While a different session, for example one from
+   * {@link Target.createCDPSession}, stays attached to a service worker,
+   * `close()` might not resolve.
+   *
+   * @experimental
+   */
+  abstract close(): Promise<void>;
+  /**
+   * Returns the subtype of the target, as CDP reports it. For example,
+   * a prerendered page has the subtype `"prerender"`. Returns `undefined` if
+   * the target has no subtype.
+   *
+   * @remarks
+   *
+   * Only supported for Chrome and the CDP protocol. With WebDriver BiDi,
+   * returns `undefined`.
+   */
+  subtype(): string | undefined;
+  /**
+   * Returns `true` if the target is a `"tab"` target and the tab has no
+   * loaded document, for example after a discard, after session restore
+   * without a load, or after a renderer crash.
+   *
+   * @remarks
+   *
+   * An unloaded tab without a page target (for example, a discarded tab or a
+   * tab that session restore did not load yet) returns `null` from
+   * {@link Target.page}, throws from {@link Target.asPage}, and is not
+   * included in {@link Browser.pages}. A crashed tab keeps its page target,
+   * so {@link Target.page} still returns its {@link Page}.
+   *
+   * A {@link Page} that is open when its tab is discarded closes. When the
+   * tab loads again, it gets a new page target and a new {@link Page}.
+   *
+   * Puppeteer emits `targetchanged` for the tab target when its unloaded
+   * state changes.
+   *
+   * Only supported for Chrome and the CDP protocol. With WebDriver BiDi,
+   * returns `false`.
+   */
+  isUnloaded(): boolean;
+  /**
+   * Returns the target that Puppeteer attached this target through. For
+   * example, the parent of a `"page"` target is the `"tab"` target of its tab.
+   * Returns `undefined` for top-level targets, such as `"tab"` targets.
+   *
+   * @remarks
+   *
+   * Only supported for Chrome and the CDP protocol. With WebDriver BiDi,
+   * returns `undefined`.
+   */
+  parent(): Target | undefined;
 }
 
 /**
@@ -10185,6 +10580,11 @@ export declare enum TargetType {
   BROWSER = 'browser',
   WEBVIEW = 'webview',
   OTHER = 'other',
+  /**
+   * A browser tab. With CDP, a tab target is the parent of the page target
+   * that shows the tab content.
+   */
+  TAB = 'tab',
 }
 
 /**
@@ -10806,8 +11206,83 @@ export declare enum WebWorkerEvent {
   Console = 'console',
   /**
    * Emitted when the worker throws an exception.
+   *
+   * @deprecated Use {@link WebWorkerEvent.Exception} instead.
    */
   Error = 'error',
+  /**
+   * Emitted when an uncaught exception happens within the worker. Contains a
+   * {@link RemoteException}.
+   *
+   * @remarks
+   * The {@link RemoteException.handle | handle} of the exception is disposed
+   * right after the event has been dispatched. Call `move()` on it
+   * synchronously inside the listener to keep it alive.
+   */
+  Exception = 'exception',
+  /**
+   * Emitted when the worker issues a request. Contains a {@link HTTPRequest}.
+   *
+   * @remarks
+   * Only supported with CDP. With WebDriver BiDi these events are never
+   * emitted.
+   *
+   * For service workers and shared workers, network events are only
+   * delivered once a {@link WebWorker} instance exists, i.e. after
+   * {@link Target.worker} has been called. Requests issued before that,
+   * such as requests made while a service worker starts up, are not
+   * reported.
+   *
+   * Listeners are bound to this worker instance: if the worker is terminated
+   * and restarted (e.g. an idle extension service worker), a new
+   * {@link WebWorker} is created and listeners must be re-attached.
+   *
+   * Requests issued by service workers and shared workers cannot be
+   * intercepted: `request.continue()`, `abort()` and `respond()` throw.
+   *
+   * @experimental
+   */
+  Request = 'request',
+  /**
+   * Emitted when a request issued by the worker is served from cache.
+   * Contains a {@link HTTPRequest}.
+   *
+   * @remarks
+   * The same delivery rules as for {@link WebWorkerEvent.Request} apply.
+   *
+   * @experimental
+   */
+  RequestServedFromCache = 'requestservedfromcache',
+  /**
+   * Emitted when a response is received for a request issued by the worker.
+   * Contains a {@link HTTPResponse}.
+   *
+   * @remarks
+   * The same delivery rules as for {@link WebWorkerEvent.Request} apply.
+   *
+   * @experimental
+   */
+  Response = 'response',
+  /**
+   * Emitted when a request issued by the worker fails. Contains a
+   * {@link HTTPRequest}.
+   *
+   * @remarks
+   * The same delivery rules as for {@link WebWorkerEvent.Request} apply.
+   *
+   * @experimental
+   */
+  RequestFailed = 'requestfailed',
+  /**
+   * Emitted when a request issued by the worker finishes successfully.
+   * Contains a {@link HTTPRequest}.
+   *
+   * @remarks
+   * The same delivery rules as for {@link WebWorkerEvent.Request} apply.
+   *
+   * @experimental
+   */
+  RequestFinished = 'requestfinished',
 }
 
 /**
@@ -10816,6 +11291,12 @@ export declare enum WebWorkerEvent {
 export declare interface WebWorkerEvents extends Record<EventType, unknown> {
   [WebWorkerEvent.Console]: ConsoleMessage;
   [WebWorkerEvent.Error]: Error;
+  [WebWorkerEvent.Exception]: RemoteException;
+  [WebWorkerEvent.Request]: HTTPRequest;
+  [WebWorkerEvent.RequestServedFromCache]: HTTPRequest;
+  [WebWorkerEvent.Response]: HTTPResponse;
+  [WebWorkerEvent.RequestFailed]: HTTPRequest;
+  [WebWorkerEvent.RequestFinished]: HTTPRequest;
 }
 
 /**

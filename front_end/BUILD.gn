@@ -125,6 +125,7 @@ group("unittests") {
     "entrypoints/wasmparser_worker:unittests",
     "models/ai-utils:unittests",
     "models/ai_assistance:unittests",
+    "models/extensions:unittests",
     "panels/accessibility:unittests",
     "panels/ai_assistance:unittests",
     "panels/animation:unittests",
@@ -276,6 +277,7 @@ group("foundation_unittests") {
     "models/computed_style:foundation_unittests",
     "models/cpu_profile:foundation_unittests",
     "models/crux-manager:foundation_unittests",
+    "models/devtools_state:foundation_unittests",
     "models/elements:foundation_unittests",
     "models/emulation:foundation_unittests",
     "models/extensions:foundation_unittests",
@@ -314,7 +316,12 @@ group("api_tests") {
     "core/sdk:api_tests",
     "entrypoints/heap_snapshot_worker:api_tests",
     "foundation:api_tests",
+    "models/bindings:api_tests",
+    "models/persistence:api_tests",
     "models/source_map_scopes:api_tests",
+    "models/workspace:api_tests",
+    "panels/coverage:api_tests",
+    "panels/recorder/models:api_tests",
   ]
 }
 

@@ -3,7 +3,7 @@
 // found in the LICENSE file.
 
 import {assert} from 'chai';
-import {describe, it} from 'mocha';
+import {afterEach, describe, it} from 'mocha';
 import sinon from 'sinon';
 
 import * as Common from '../../core/common/common.js';
@@ -11,15 +11,50 @@ import * as Host from '../../core/host/host.js';
 import * as Platform from '../../core/platform/platform.js';
 import * as SDK from '../../core/sdk/sdk.js';
 import * as Protocol from '../../generated/protocol.js';
+import * as Bindings from '../../models/bindings/bindings.js';
 import * as Logs from '../../models/logs/logs.js';
-import {createTarget, describeWithEnvironment} from '../../testing/EnvironmentHelpers.js';
+import * as Workspace from '../../models/workspace/workspace.js';
+import {raf, renderElementIntoDOM} from '../../testing/DOMHelpers.js';
+import {createTarget, describeWithEnvironment, registerNoopActions} from '../../testing/EnvironmentHelpers.js';
 import {dispatchEvent} from '../../testing/MockConnection.js';
 import {createNetworkRequest} from '../../testing/NetworkRequestHelpers.js';
 import {getMainFrame} from '../../testing/ResourceHelpers.js';
+import * as DataGrid from '../../ui/legacy/components/data_grid/data_grid.js';
+import * as Components from '../../ui/legacy/components/utils/utils.js';
+import * as UI from '../../ui/legacy/legacy.js';
 
 import * as Network from './network.js';
 
 const {urlString} = Platform.DevToolsPath;
+
+function createParentView(): sinon.SinonStubbedInstance<Network.NetworkLogView.NetworkLogView> {
+  return sinon.createStubInstance(Network.NetworkLogView.NetworkLogView);
+}
+
+function renderNodeRow(
+    node: Network.NetworkDataGridNode.NetworkRequestNode,
+    columnIds: string[] = ['name'],
+    ): HTMLTableRowElement {
+  const dataGrid = new DataGrid.DataGrid.DataGridImpl<Network.NetworkDataGridNode.NetworkNode>({
+    displayName: 'Network Log' as Platform.UIString.LocalizedString,
+    columns: columnIds.map(id => ({id, title: id as Platform.UIString.LocalizedString, sortable: false})),
+  });
+  node.dataGrid = dataGrid;
+  node.parent = dataGrid.rootNode();
+  const tr = document.createElement('tr');
+  node.createCells(tr);
+  return tr;
+}
+
+function renderNodeCell(
+    node: Network.NetworkDataGridNode.NetworkRequestNode,
+    columnId: string,
+    columnIds: string[] = [columnId],
+    ): HTMLTableCellElement {
+  const tr = renderNodeRow(node, columnIds);
+  const index = columnIds.indexOf(columnId);
+  return tr.cells[index >= 0 ? index : 0];
+}
 
 describeWithEnvironment('NetworkLogView', () => {
   it('adds marker to requests with overridden headers', async () => {
@@ -31,10 +66,8 @@ describeWithEnvironment('NetworkLogView', () => {
     });
     request.setWasIntercepted(true);
 
-    const networkRequestNode = new Network.NetworkDataGridNode.NetworkRequestNode(
-        {} as Network.NetworkDataGridNode.NetworkLogViewInterface, request);
-    const el = document.createElement('div');
-    networkRequestNode.renderCell(el, 'name');
+    const networkRequestNode = new Network.NetworkDataGridNode.NetworkRequestNode(createParentView(), request);
+    const el = renderNodeCell(networkRequestNode, 'name');
     const marker = el.querySelector('.network-override-marker');
     const tooltip = el.querySelector('[title="Request headers are overridden"]');
     assert.instanceOf(marker, HTMLDivElement);
@@ -49,10 +82,8 @@ describeWithEnvironment('NetworkLogView', () => {
     request.setWasIntercepted(true);
     request.hasOverriddenContent = true;
 
-    const networkRequestNode = new Network.NetworkDataGridNode.NetworkRequestNode(
-        {} as Network.NetworkDataGridNode.NetworkLogViewInterface, request);
-    const el = document.createElement('div');
-    networkRequestNode.renderCell(el, 'name');
+    const networkRequestNode = new Network.NetworkDataGridNode.NetworkRequestNode(createParentView(), request);
+    const el = renderNodeCell(networkRequestNode, 'name');
     const marker = el.querySelector('.network-override-marker');
     const tooltip = el.querySelector('[title="Request content is overridden"]');
     assert.instanceOf(marker, HTMLDivElement);
@@ -69,10 +100,8 @@ describeWithEnvironment('NetworkLogView', () => {
     request.setWasIntercepted(true);
     request.hasOverriddenContent = true;
 
-    const networkRequestNode = new Network.NetworkDataGridNode.NetworkRequestNode(
-        {} as Network.NetworkDataGridNode.NetworkLogViewInterface, request);
-    const el = document.createElement('div');
-    networkRequestNode.renderCell(el, 'name');
+    const networkRequestNode = new Network.NetworkDataGridNode.NetworkRequestNode(createParentView(), request);
+    const el = renderNodeCell(networkRequestNode, 'name');
     const marker = el.querySelector('.network-override-marker');
     const tooltip = el.querySelector('[title="Both request content and headers are overridden"]');
     assert.instanceOf(marker, HTMLDivElement);
@@ -85,10 +114,8 @@ describeWithEnvironment('NetworkLogView', () => {
       statusCode: 200,
     });
 
-    const networkRequestNode = new Network.NetworkDataGridNode.NetworkRequestNode(
-        {} as Network.NetworkDataGridNode.NetworkLogViewInterface, request);
-    const el = document.createElement('div');
-    networkRequestNode.renderCell(el, 'name');
+    const networkRequestNode = new Network.NetworkDataGridNode.NetworkRequestNode(createParentView(), request);
+    const el = renderNodeCell(networkRequestNode, 'name');
     const marker = el.querySelector('.network-override-marker');
     assert.isNull(marker);
   });
@@ -100,10 +127,8 @@ describeWithEnvironment('NetworkLogView', () => {
     });
     request.setWasIntercepted(true);
 
-    const networkRequestNode = new Network.NetworkDataGridNode.NetworkRequestNode(
-        {} as Network.NetworkDataGridNode.NetworkLogViewInterface, request);
-    const el = document.createElement('div');
-    networkRequestNode.renderCell(el, 'name');
+    const networkRequestNode = new Network.NetworkDataGridNode.NetworkRequestNode(createParentView(), request);
+    const el = renderNodeCell(networkRequestNode, 'name');
     const marker = el.querySelector('.network-override-marker');
     assert.isNull(marker);
   });
@@ -114,11 +139,8 @@ describeWithEnvironment('NetworkLogView', () => {
       statusCode: 404,
     });
 
-    const networkRequestNode = new Network.NetworkDataGridNode.NetworkRequestNode(
-        {} as Network.NetworkDataGridNode.NetworkLogViewInterface, request);
-    const el = document.createElement('div');
-
-    networkRequestNode.renderCell(el, 'name');
+    const networkRequestNode = new Network.NetworkDataGridNode.NetworkRequestNode(createParentView(), request);
+    const el = renderNodeCell(networkRequestNode, 'name');
     const iconElement = el.querySelector('.icon') as HTMLElement;
     const iconImage = iconElement.getAttribute('name');
     assert.strictEqual('cross-circle-filled', iconImage);
@@ -131,11 +153,8 @@ describeWithEnvironment('NetworkLogView', () => {
       mimeType: 'text/html',
     });
 
-    const networkRequestNode = new Network.NetworkDataGridNode.NetworkRequestNode(
-        {} as Network.NetworkDataGridNode.NetworkLogViewInterface, request);
-    const el = document.createElement('div');
-
-    networkRequestNode.renderCell(el, 'name');
+    const networkRequestNode = new Network.NetworkDataGridNode.NetworkRequestNode(createParentView(), request);
+    const el = renderNodeCell(networkRequestNode, 'name');
     const iconElement = el.querySelector('.icon') as HTMLElement;
     const iconImage = iconElement.getAttribute('name');
     assert.strictEqual('file-document', iconImage);
@@ -151,11 +170,8 @@ describeWithEnvironment('NetworkLogView', () => {
       mimeType: 'audio/mpeg',
     });
 
-    const networkRequestNode = new Network.NetworkDataGridNode.NetworkRequestNode(
-        {} as Network.NetworkDataGridNode.NetworkLogViewInterface, request);
-    const el = document.createElement('div');
-
-    networkRequestNode.renderCell(el, 'name');
+    const networkRequestNode = new Network.NetworkDataGridNode.NetworkRequestNode(createParentView(), request);
+    const el = renderNodeCell(networkRequestNode, 'name');
     const iconElement = el.querySelector('.icon') as HTMLElement;
     const iconImage = iconElement.getAttribute('name');
     assert.strictEqual('file-media', iconImage);
@@ -168,11 +184,8 @@ describeWithEnvironment('NetworkLogView', () => {
       mimeType: 'application/wasm',
     });
 
-    const networkRequestNode = new Network.NetworkDataGridNode.NetworkRequestNode(
-        {} as Network.NetworkDataGridNode.NetworkLogViewInterface, request);
-    const el = document.createElement('div');
-
-    networkRequestNode.renderCell(el, 'name');
+    const networkRequestNode = new Network.NetworkDataGridNode.NetworkRequestNode(createParentView(), request);
+    const el = renderNodeCell(networkRequestNode, 'name');
     const iconElement = el.querySelector('.icon') as HTMLElement;
     const iconImage = iconElement.getAttribute('name');
     assert.strictEqual('file-wasm', iconImage);
@@ -185,11 +198,8 @@ describeWithEnvironment('NetworkLogView', () => {
       mimeType: '',
     });
 
-    const networkRequestNode = new Network.NetworkDataGridNode.NetworkRequestNode(
-        {} as Network.NetworkDataGridNode.NetworkLogViewInterface, request);
-    const el = document.createElement('div');
-
-    networkRequestNode.renderCell(el, 'name');
+    const networkRequestNode = new Network.NetworkDataGridNode.NetworkRequestNode(createParentView(), request);
+    const el = renderNodeCell(networkRequestNode, 'name');
     const iconElement = el.querySelector('.icon') as HTMLElement;
     const iconImage = iconElement.getAttribute('name');
     assert.strictEqual('file-websocket', iconImage);
@@ -202,11 +212,8 @@ describeWithEnvironment('NetworkLogView', () => {
       mimeType: '',
     });
 
-    const networkRequestNode = new Network.NetworkDataGridNode.NetworkRequestNode(
-        {} as Network.NetworkDataGridNode.NetworkLogViewInterface, request);
-    const el = document.createElement('div');
-
-    networkRequestNode.renderCell(el, 'name');
+    const networkRequestNode = new Network.NetworkDataGridNode.NetworkRequestNode(createParentView(), request);
+    const el = renderNodeCell(networkRequestNode, 'name');
     const iconElement = el.querySelector('.icon') as HTMLElement;
     const iconImage = iconElement.getAttribute('name');
     assert.strictEqual('file-fetch-xhr', iconImage);
@@ -219,11 +226,8 @@ describeWithEnvironment('NetworkLogView', () => {
       mimeType: 'application/octet-stream',
     });
 
-    const networkRequestNode = new Network.NetworkDataGridNode.NetworkRequestNode(
-        {} as Network.NetworkDataGridNode.NetworkLogViewInterface, request);
-    const el = document.createElement('div');
-
-    networkRequestNode.renderCell(el, 'name');
+    const networkRequestNode = new Network.NetworkDataGridNode.NetworkRequestNode(createParentView(), request);
+    const el = renderNodeCell(networkRequestNode, 'name');
     const iconElement = el.querySelector('.icon') as HTMLElement;
     const iconImage = iconElement.getAttribute('name');
     assert.strictEqual('file-fetch-xhr', iconImage);
@@ -236,11 +240,8 @@ describeWithEnvironment('NetworkLogView', () => {
       mimeType: 'image/svg+xml',
     });
 
-    const networkRequestNode = new Network.NetworkDataGridNode.NetworkRequestNode(
-        {} as Network.NetworkDataGridNode.NetworkLogViewInterface, request);
-    const el = document.createElement('div');
-
-    networkRequestNode.renderCell(el, 'name');
+    const networkRequestNode = new Network.NetworkDataGridNode.NetworkRequestNode(createParentView(), request);
+    const el = renderNodeCell(networkRequestNode, 'name');
     const iconElement = el.querySelector('.icon.image') as HTMLElement;
     const imagePreview = el.querySelector('.image-network-icon-preview') as HTMLImageElement;
 
@@ -255,11 +256,8 @@ describeWithEnvironment('NetworkLogView', () => {
       mimeType: 'text/html',
     });
 
-    const networkRequestNode = new Network.NetworkDataGridNode.NetworkRequestNode(
-        {} as Network.NetworkDataGridNode.NetworkLogViewInterface, request);
-    const el = document.createElement('div');
-
-    networkRequestNode.renderCell(el, 'name');
+    const networkRequestNode = new Network.NetworkDataGridNode.NetworkRequestNode(createParentView(), request);
+    const el = renderNodeCell(networkRequestNode, 'name');
     const iconElement = el.querySelector('.icon') as HTMLElement;
     const iconImage = iconElement.getAttribute('name');
     assert.strictEqual('file-document', iconImage);
@@ -272,11 +270,8 @@ describeWithEnvironment('NetworkLogView', () => {
       mimeType: 'text/plain',
     });
 
-    const networkRequestNode = new Network.NetworkDataGridNode.NetworkRequestNode(
-        {} as Network.NetworkDataGridNode.NetworkLogViewInterface, request);
-    const el = document.createElement('div');
-
-    networkRequestNode.renderCell(el, 'name');
+    const networkRequestNode = new Network.NetworkDataGridNode.NetworkRequestNode(createParentView(), request);
+    const el = renderNodeCell(networkRequestNode, 'name');
     const iconElement = el.querySelector('.icon') as HTMLElement;
     const iconImage = iconElement.getAttribute('name');
     assert.strictEqual('file-generic', iconImage);
@@ -289,11 +284,8 @@ describeWithEnvironment('NetworkLogView', () => {
       mimeType: 'application/javascript',
     });
 
-    const networkRequestNode = new Network.NetworkDataGridNode.NetworkRequestNode(
-        {} as Network.NetworkDataGridNode.NetworkLogViewInterface, request);
-    const el = document.createElement('div');
-
-    networkRequestNode.renderCell(el, 'name');
+    const networkRequestNode = new Network.NetworkDataGridNode.NetworkRequestNode(createParentView(), request);
+    const el = renderNodeCell(networkRequestNode, 'name');
     const iconElement = el.querySelector('.icon') as HTMLElement;
     const iconImage = iconElement.getAttribute('name');
     assert.strictEqual('file-script', iconImage);
@@ -306,11 +298,8 @@ describeWithEnvironment('NetworkLogView', () => {
       mimeType: 'application/json',
     });
 
-    const networkRequestNode = new Network.NetworkDataGridNode.NetworkRequestNode(
-        {} as Network.NetworkDataGridNode.NetworkLogViewInterface, request);
-    const el = document.createElement('div');
-
-    networkRequestNode.renderCell(el, 'name');
+    const networkRequestNode = new Network.NetworkDataGridNode.NetworkRequestNode(createParentView(), request);
+    const el = renderNodeCell(networkRequestNode, 'name');
     const iconElement = el.querySelector('.icon') as HTMLElement;
     const iconImage = iconElement.getAttribute('name');
     assert.strictEqual('file-json', iconImage);
@@ -322,13 +311,44 @@ describeWithEnvironment('NetworkLogView', () => {
       statusCode: 305,
     });
 
-    const networkRequestNode = new Network.NetworkDataGridNode.NetworkRequestNode(
-        {} as Network.NetworkDataGridNode.NetworkLogViewInterface, request);
-    const el = document.createElement('div');
-
-    networkRequestNode.renderCell(el, 'status');
+    const networkRequestNode = new Network.NetworkDataGridNode.NetworkRequestNode(createParentView(), request);
+    const el = renderNodeCell(networkRequestNode, 'status');
 
     assert.strictEqual(el.title, '305 Use Proxy');
+    assert.strictEqual(el.querySelector('.network-cell-subtitle')?.textContent, 'Use Proxy');
+    assert.isFalse(el.classList.contains('network-dim-cell'));
+  });
+
+  it('renders a link to the headers for a request that response headers blocked', async () => {
+    const request = createNetworkRequest({url: 'https://www.example.com'});
+    request.setBlockedReason(Protocol.Network.BlockedReason.CorpNotSameOrigin);
+    const parentView = createParentView();
+
+    const networkRequestNode = new Network.NetworkDataGridNode.NetworkRequestNode(parentView, request);
+    const el = renderNodeCell(networkRequestNode, 'status');
+    const link = el.querySelector<HTMLElement>('.devtools-link');
+    assert.instanceOf(link, HTMLButtonElement);
+    assert.include(link.getAttribute('jslog'), 'context: headers-component');
+    assert.strictEqual(link.textContent, '(blocked:CORP not "same-origin")');
+    assert.strictEqual(el.title,
+                       'This request was blocked due to misconfigured response headers, click to view the headers');
+
+    link.click();
+    sinon.assert.calledOnce(parentView.dispatchEventToListeners);
+    assert.deepEqual(parentView.dispatchEventToListeners.firstCall.args as unknown[],
+                     ['RequestActivated', {showPanel: 'ShowPanel', tab: 'headers-component'}]);
+  });
+
+  it('renders the fail description as a subtitle that is always visible', async () => {
+    const request = createNetworkRequest({url: 'https://www.example.com', failed: true});
+    request.localizedFailDescription = 'net::ERR_FAILED';
+
+    const networkRequestNode = new Network.NetworkDataGridNode.NetworkRequestNode(createParentView(), request);
+    const el = renderNodeCell(networkRequestNode, 'status');
+    const subtitle = el.querySelector('.network-cell-subtitle.always-visible');
+    assert.strictEqual(subtitle?.textContent, 'net::ERR_FAILED');
+    assert.strictEqual(el.title, '(failed) net::ERR_FAILED');
+    assert.isNull(el.querySelector('.devtools-link'));
   });
 
   it('populate has-overrides: headers', async () => {
@@ -340,10 +360,8 @@ describeWithEnvironment('NetworkLogView', () => {
     });
     request.setWasIntercepted(true);
 
-    const networkRequestNode = new Network.NetworkDataGridNode.NetworkRequestNode(
-        {} as Network.NetworkDataGridNode.NetworkLogViewInterface, request);
-    const el = document.createElement('div');
-    networkRequestNode.renderCell(el, 'has-overrides');
+    const networkRequestNode = new Network.NetworkDataGridNode.NetworkRequestNode(createParentView(), request);
+    const el = renderNodeCell(networkRequestNode, 'has-overrides');
     const marker = el.innerText;
     assert.strictEqual(marker, 'headers');
   });
@@ -356,10 +374,8 @@ describeWithEnvironment('NetworkLogView', () => {
     request.setWasIntercepted(true);
     request.hasOverriddenContent = true;
 
-    const networkRequestNode = new Network.NetworkDataGridNode.NetworkRequestNode(
-        {} as Network.NetworkDataGridNode.NetworkLogViewInterface, request);
-    const el = document.createElement('div');
-    networkRequestNode.renderCell(el, 'has-overrides');
+    const networkRequestNode = new Network.NetworkDataGridNode.NetworkRequestNode(createParentView(), request);
+    const el = renderNodeCell(networkRequestNode, 'has-overrides');
     const marker = el.innerText;
     assert.strictEqual(marker, 'content');
   });
@@ -374,10 +390,8 @@ describeWithEnvironment('NetworkLogView', () => {
     request.setWasIntercepted(true);
     request.hasOverriddenContent = true;
 
-    const networkRequestNode = new Network.NetworkDataGridNode.NetworkRequestNode(
-        {} as Network.NetworkDataGridNode.NetworkLogViewInterface, request);
-    const el = document.createElement('div');
-    networkRequestNode.renderCell(el, 'has-overrides');
+    const networkRequestNode = new Network.NetworkDataGridNode.NetworkRequestNode(createParentView(), request);
+    const el = renderNodeCell(networkRequestNode, 'has-overrides');
     const marker = el.innerText;
     assert.strictEqual(marker, 'content, headers');
   });
@@ -389,10 +403,8 @@ describeWithEnvironment('NetworkLogView', () => {
     });
     request.setWasIntercepted(false);
 
-    const networkRequestNode = new Network.NetworkDataGridNode.NetworkRequestNode(
-        {} as Network.NetworkDataGridNode.NetworkLogViewInterface, request);
-    const el = document.createElement('div');
-    networkRequestNode.renderCell(el, 'has-overrides');
+    const networkRequestNode = new Network.NetworkDataGridNode.NetworkRequestNode(createParentView(), request);
+    const el = renderNodeCell(networkRequestNode, 'has-overrides');
     const marker = el.innerText;
     assert.strictEqual(marker, '');
   });
@@ -414,10 +426,8 @@ describeWithEnvironment('NetworkLogView', () => {
       exemptedResponseCookies: undefined,
     });
 
-    const networkRequestNode = new Network.NetworkDataGridNode.NetworkRequestNode(
-        {} as Network.NetworkDataGridNode.NetworkLogViewInterface, request);
-    const el = document.createElement('div');
-    networkRequestNode.renderCell(el, 'set-cookies');
+    const networkRequestNode = new Network.NetworkDataGridNode.NetworkRequestNode(createParentView(), request);
+    const el = renderNodeCell(networkRequestNode, 'set-cookies');
     assert.strictEqual(el.innerText, '1');
   });
 
@@ -432,10 +442,8 @@ describeWithEnvironment('NetworkLogView', () => {
     });
     Logs.NetworkLog.NetworkLog.instance().importRequests([request1, request2]);
 
-    const networkRequestNode = new Network.NetworkDataGridNode.NetworkRequestNode(
-        {} as Network.NetworkDataGridNode.NetworkLogViewInterface, request2);
-    const el = document.createElement('div');
-    networkRequestNode.renderCell(el, 'request-number');
+    const networkRequestNode = new Network.NetworkDataGridNode.NetworkRequestNode(createParentView(), request2);
+    const el = renderNodeCell(networkRequestNode, 'request-number');
 
     assert.strictEqual(el.innerText, '2');
   });
@@ -444,10 +452,8 @@ describeWithEnvironment('NetworkLogView', () => {
     const request = createNetworkRequest({url: 'https://www.example.com'});
     request.setFromEarlyHints();
 
-    const networkRequestNode = new Network.NetworkDataGridNode.NetworkRequestNode(
-        {} as Network.NetworkDataGridNode.NetworkLogViewInterface, request);
-    const el = document.createElement('div');
-    networkRequestNode.renderCell(el, 'initiator');
+    const networkRequestNode = new Network.NetworkDataGridNode.NetworkRequestNode(createParentView(), request);
+    const el = renderNodeCell(networkRequestNode, 'initiator');
 
     assert.strictEqual(el.innerText, 'Early-hints');
     const tooltip = el.getAttribute('title')!;
@@ -457,10 +463,8 @@ describeWithEnvironment('NetworkLogView', () => {
   it('shows other in initiator column when request has no initiator and is not from early hints', async () => {
     const request = createNetworkRequest({url: 'https://www.example.com'});
 
-    const networkRequestNode = new Network.NetworkDataGridNode.NetworkRequestNode(
-        {} as Network.NetworkDataGridNode.NetworkLogViewInterface, request);
-    const el = document.createElement('div');
-    networkRequestNode.renderCell(el, 'initiator');
+    const networkRequestNode = new Network.NetworkDataGridNode.NetworkRequestNode(createParentView(), request);
+    const el = renderNodeCell(networkRequestNode, 'initiator');
 
     assert.strictEqual(el.innerText, 'Other');
     const tooltip = el.getAttribute('title')!;
@@ -479,10 +483,8 @@ describeWithEnvironment('NetworkLogView', () => {
     request.resourceSize = 4;
     request.setTransferSize(2);
 
-    const networkRequestNode = new Network.NetworkDataGridNode.NetworkRequestNode(
-        {} as Network.NetworkDataGridNode.NetworkLogViewInterface, request);
-    const el = document.createElement('div');
-    networkRequestNode.renderCell(el, 'size');
+    const networkRequestNode = new Network.NetworkDataGridNode.NetworkRequestNode(createParentView(), request);
+    const el = renderNodeCell(networkRequestNode, 'size');
     assert.strictEqual(el.innerText, '(ServiceWorker router)0.0\xa0kB');
     const tooltip = el.getAttribute('title')!;
     const expected = 'Matched to ServiceWorker router#1, 0.0\xa0kB transferred over network, resource size: 0.0\xa0kB';
@@ -499,10 +501,8 @@ describeWithEnvironment('NetworkLogView', () => {
     request.resourceSize = 4;
     request.setTransferSize(2);
 
-    const networkRequestNode = new Network.NetworkDataGridNode.NetworkRequestNode(
-        {} as Network.NetworkDataGridNode.NetworkLogViewInterface, request);
-    const el = document.createElement('div');
-    networkRequestNode.renderCell(el, 'size');
+    const networkRequestNode = new Network.NetworkDataGridNode.NetworkRequestNode(createParentView(), request);
+    const el = renderNodeCell(networkRequestNode, 'size');
     assert.strictEqual(el.innerText, '(ServiceWorker)0.0\xa0kB');
     const tooltip = el.getAttribute('title')!;
     assert.strictEqual(tooltip, 'Served from ServiceWorker, resource size: 0.0\xa0kB');
@@ -517,10 +517,8 @@ describeWithEnvironment('NetworkLogView', () => {
     request.resourceSize = 4;
     request.setTransferSize(2);
 
-    const networkRequestNode = new Network.NetworkDataGridNode.NetworkRequestNode(
-        {} as Network.NetworkDataGridNode.NetworkLogViewInterface, request);
-    const el = document.createElement('div');
-    networkRequestNode.renderCell(el, 'size');
+    const networkRequestNode = new Network.NetworkDataGridNode.NetworkRequestNode(createParentView(), request);
+    const el = renderNodeCell(networkRequestNode, 'size');
     assert.strictEqual(el.innerText, '0.0\xa0kB0.0\xa0kB');
     const tooltip = el.getAttribute('title')!;
     const expected = '0.0\xa0kB transferred over network, resource size: 0.0\xa0kB, no matching ServiceWorker routes';
@@ -535,12 +533,8 @@ describeWithEnvironment('NetworkLogView', () => {
       resourceType: Common.ResourceType.resourceTypes.Prefetch,
     });
 
-    const networkRequestNode = new Network.NetworkDataGridNode.NetworkRequestNode(
-        {} as Network.NetworkDataGridNode.NetworkLogViewInterface, request);
-    const el = document.createElement('div');
-    networkRequestNode.createCells(el);
-    const cell = el.appendChild(document.createElement('div'));
-    networkRequestNode.renderCell(cell, 'name');
+    const networkRequestNode = new Network.NetworkDataGridNode.NetworkRequestNode(createParentView(), request);
+    const el = renderNodeRow(networkRequestNode, ['name']);
 
     // The row should have the warning-row class name.
     assert.isTrue(el.classList.contains('network-warning-row'));
@@ -560,12 +554,8 @@ describeWithEnvironment('NetworkLogView', () => {
       initiator: {type: Protocol.Network.InitiatorType.Preload},
     });
 
-    const networkRequestNode = new Network.NetworkDataGridNode.NetworkRequestNode(
-        {} as Network.NetworkDataGridNode.NetworkLogViewInterface, request);
-    const el = document.createElement('div');
-    networkRequestNode.createCells(el);
-    const cell = el.appendChild(document.createElement('div'));
-    networkRequestNode.renderCell(cell, 'name');
+    const networkRequestNode = new Network.NetworkDataGridNode.NetworkRequestNode(createParentView(), request);
+    const el = renderNodeRow(networkRequestNode, ['name']);
 
     // The row should have the warning-row class name.
     assert.isTrue(el.classList.contains('network-warning-row'));
@@ -620,8 +610,7 @@ describeWithEnvironment('NetworkLogView', () => {
           request.responseHeaders = [{name: 'foo', value: 'overridden'}];
           request.originalResponseHeaders = [{name: 'foo', value: 'original'}];
         }
-        return new Network.NetworkDataGridNode.NetworkRequestNode(
-            {} as Network.NetworkDataGridNode.NetworkLogViewInterface, request);
+        return new Network.NetworkDataGridNode.NetworkRequestNode(createParentView(), request);
       };
 
       const nodeNone = createRequest(false, false, 'none');
@@ -647,24 +636,21 @@ describeWithEnvironment('NetworkLogView', () => {
     });
 
     it('should handle null requests correctly', () => {
-      const nodeA = new Network.NetworkDataGridNode.NetworkRequestNode(
-          {} as Network.NetworkDataGridNode.NetworkLogViewInterface, createNetworkRequest({
-            requestId: 'a',
-            url: 'https://www.example.com',
-          }));
+      const nodeA = new Network.NetworkDataGridNode.NetworkRequestNode(createParentView(), createNetworkRequest({
+                                                                         requestId: 'a',
+                                                                         url: 'https://www.example.com',
+                                                                       }));
 
-      const nodeNull1 = new Network.NetworkDataGridNode.NetworkRequestNode(
-          {} as Network.NetworkDataGridNode.NetworkLogViewInterface, createNetworkRequest({
-            requestId: 'null1',
-            url: 'https://www.example.com',
-          }));
+      const nodeNull1 = new Network.NetworkDataGridNode.NetworkRequestNode(createParentView(), createNetworkRequest({
+                                                                             requestId: 'null1',
+                                                                             url: 'https://www.example.com',
+                                                                           }));
       sinon.stub(nodeNull1, 'requestOrFirstKnownChildRequest').returns(null);
 
-      const nodeNull2 = new Network.NetworkDataGridNode.NetworkRequestNode(
-          {} as Network.NetworkDataGridNode.NetworkLogViewInterface, createNetworkRequest({
-            requestId: 'null2',
-            url: 'https://www.example.com',
-          }));
+      const nodeNull2 = new Network.NetworkDataGridNode.NetworkRequestNode(createParentView(), createNetworkRequest({
+                                                                             requestId: 'null2',
+                                                                             url: 'https://www.example.com',
+                                                                           }));
       sinon.stub(nodeNull2, 'requestOrFirstKnownChildRequest').returns(null);
 
       // null vs null -> 0
@@ -687,8 +673,7 @@ describeWithEnvironment('NetworkLogView', () => {
           url: `https://www.example.com/${id}`,
         });
         req.setIsLinkPreload(isLinkPreload);
-        return new Network.NetworkDataGridNode.NetworkRequestNode(
-            {} as Network.NetworkDataGridNode.NetworkLogViewInterface, req);
+        return new Network.NetworkDataGridNode.NetworkRequestNode(createParentView(), req);
       };
 
       const nodePreloaded = createPreloadRequest(true, 'a');
@@ -701,10 +686,8 @@ describeWithEnvironment('NetworkLogView', () => {
     });
 
     it('handles nodes without requests symmetrically', () => {
-      const emptyNodeA =
-          new Network.NetworkDataGridNode.NetworkGroupNode({} as Network.NetworkDataGridNode.NetworkLogViewInterface);
-      const emptyNodeB =
-          new Network.NetworkDataGridNode.NetworkGroupNode({} as Network.NetworkDataGridNode.NetworkLogViewInterface);
+      const emptyNodeA = new Network.NetworkDataGridNode.NetworkGroupNode(createParentView());
+      const emptyNodeB = new Network.NetworkDataGridNode.NetworkGroupNode(createParentView());
 
       assert.strictEqual(Network.NetworkDataGridNode.NetworkRequestNode.IsPreloadedComparator(emptyNodeA, emptyNodeB),
                          0);
@@ -715,16 +698,96 @@ describeWithEnvironment('NetworkLogView', () => {
     const request = createNetworkRequest({url: 'https://www.example.com'});
     request.setIsLinkPreload(true);
 
-    const networkRequestNode = new Network.NetworkDataGridNode.NetworkRequestNode(
-        {} as Network.NetworkDataGridNode.NetworkLogViewInterface, request);
-    const el = document.createElement('div');
-    networkRequestNode.renderCell(el, 'is-preloaded');
+    const networkRequestNode = new Network.NetworkDataGridNode.NetworkRequestNode(createParentView(), request);
+    const el = renderNodeCell(networkRequestNode, 'is-preloaded');
     assert.strictEqual(el.textContent, 'true');
 
-    const el2 = document.createElement('div');
     request.setIsLinkPreload(false);
-    networkRequestNode.renderCell(el2, 'is-preloaded');
+    const el2 = renderNodeCell(networkRequestNode, 'is-preloaded');
     assert.strictEqual(el2.textContent, 'false');
+  });
+
+  describe('time cell', () => {
+    it('renders the duration with the latency as a subtitle', () => {
+      const request = createNetworkRequest({url: 'https://www.example.com'});
+      request.setIssueTime(1, 1);
+      request.responseReceivedTime = 2;
+      request.endTime = 3;
+
+      const networkRequestNode = new Network.NetworkDataGridNode.NetworkRequestNode(createParentView(), request);
+      const el = renderNodeCell(networkRequestNode, 'time');
+      const subtitle = el.querySelector<HTMLElement>('.network-cell-subtitle');
+      assert.exists(subtitle);
+      assert.strictEqual(subtitle.title, 'Latency (response received time - start time)');
+      assert.isNotEmpty(el.title);
+      assert.strictEqual(el.textContent, el.title + subtitle.textContent);
+      assert.isFalse(el.classList.contains('network-dim-cell'));
+      assert.isNull(el.querySelector('devtools-icon'));
+    });
+
+    it('renders a dimmed cell for a pending request', () => {
+      const request = createNetworkRequest({url: 'https://www.example.com'});
+
+      const networkRequestNode = new Network.NetworkDataGridNode.NetworkRequestNode(createParentView(), request);
+      const el = renderNodeCell(networkRequestNode, 'time');
+      assert.strictEqual(el.textContent, 'Pending');
+      assert.strictEqual(el.title, 'Pending');
+      assert.isTrue(el.classList.contains('network-dim-cell'));
+      assert.isNull(el.querySelector('.network-cell-subtitle'));
+    });
+  });
+
+  it('renders the priority cell with the initial priority as a subtitle', () => {
+    const request = createNetworkRequest({url: 'https://www.example.com'});
+    request.setInitialPriority(Protocol.Network.ResourcePriority.Low);
+    request.setPriority(Protocol.Network.ResourcePriority.High);
+
+    const networkRequestNode = new Network.NetworkDataGridNode.NetworkRequestNode(createParentView(), request);
+    const el = renderNodeCell(networkRequestNode, 'priority');
+    assert.strictEqual(el.title, 'High, Initial priority: Low');
+    assert.strictEqual(el.querySelector('.network-cell-subtitle')?.textContent, 'Low');
+    assert.strictEqual(el.textContent, 'HighLow');
+  });
+
+  it('renders the protocol cell with the protocol as text and title', () => {
+    const request = createNetworkRequest({url: 'https://www.example.com'});
+    request.protocol = 'h2';
+
+    const networkRequestNode = new Network.NetworkDataGridNode.NetworkRequestNode(createParentView(), request);
+    const el = renderNodeCell(networkRequestNode, 'protocol');
+    assert.strictEqual(el.textContent, 'h2');
+    assert.strictEqual(el.title, 'h2');
+  });
+
+  it('renders the render-blocking cell without a title', () => {
+    const request = createNetworkRequest({url: 'https://www.example.com'});
+    request.setRenderBlockingBehavior(Protocol.Network.RenderBlockingBehavior.Blocking);
+
+    const networkRequestNode = new Network.NetworkDataGridNode.NetworkRequestNode(createParentView(), request);
+    const el = renderNodeCell(networkRequestNode, 'render-blocking');
+    assert.strictEqual(el.textContent, 'Blocking');
+    assert.isFalse(el.hasAttribute('title'));
+  });
+
+  it('renders no text in the address space cell when the address space is unknown', () => {
+    const request = createNetworkRequest({url: 'https://www.example.com'});
+
+    const networkRequestNode = new Network.NetworkDataGridNode.NetworkRequestNode(createParentView(), request);
+    const el = renderNodeCell(networkRequestNode, 'remote-address-space');
+    assert.strictEqual(el.textContent, '');
+  });
+
+  it('renders a dimmed size cell with the resource size as a subtitle for a memory-cached request', () => {
+    const request = createNetworkRequest({url: 'https://www.example.com', fromMemoryCache: true});
+    request.resourceSize = 100;
+
+    const networkRequestNode = new Network.NetworkDataGridNode.NetworkRequestNode(createParentView(), request);
+    const el = renderNodeCell(networkRequestNode, 'size');
+    const subtitle = el.querySelector('.network-cell-subtitle');
+    assert.exists(subtitle);
+    assert.strictEqual(el.textContent, '(memory cache)' + subtitle.textContent);
+    assert.strictEqual(el.title, `Served from memory cache, resource size: ${subtitle.textContent}`);
+    assert.isTrue(el.classList.contains('network-dim-cell'));
   });
 
   describe('getExecutionContextDescription', () => {
@@ -903,10 +966,8 @@ describeWithEnvironment('NetworkLogView', () => {
         url: 'https://www.example.com',
       });
 
-      const nodeA = new Network.NetworkDataGridNode.NetworkRequestNode(
-          {} as Network.NetworkDataGridNode.NetworkLogViewInterface, requestA);
-      const nodeB = new Network.NetworkDataGridNode.NetworkRequestNode(
-          {} as Network.NetworkDataGridNode.NetworkLogViewInterface, requestB);
+      const nodeA = new Network.NetworkDataGridNode.NetworkRequestNode(createParentView(), requestA);
+      const nodeB = new Network.NetworkDataGridNode.NetworkRequestNode(createParentView(), requestB);
 
       // Both have empty context (no target/frame), so they should be equal
       assert.strictEqual(Network.NetworkDataGridNode.NetworkRequestNode.ExecutionContextComparator(nodeA, nodeB), 0);
@@ -933,10 +994,8 @@ describeWithEnvironment('NetworkLogView', () => {
             return '';
           });
 
-      const nodeA = new Network.NetworkDataGridNode.NetworkRequestNode(
-          {} as Network.NetworkDataGridNode.NetworkLogViewInterface, requestA);
-      const nodeB = new Network.NetworkDataGridNode.NetworkRequestNode(
-          {} as Network.NetworkDataGridNode.NetworkLogViewInterface, requestB);
+      const nodeA = new Network.NetworkDataGridNode.NetworkRequestNode(createParentView(), requestA);
+      const nodeB = new Network.NetworkDataGridNode.NetworkRequestNode(createParentView(), requestB);
 
       assert.isBelow(Network.NetworkDataGridNode.NetworkRequestNode.ExecutionContextComparator(nodeA, nodeB), 0);
       assert.isAbove(Network.NetworkDataGridNode.NetworkRequestNode.ExecutionContextComparator(nodeB, nodeA), 0);
@@ -947,19 +1006,61 @@ describeWithEnvironment('NetworkLogView', () => {
         requestId: 'a',
         url: 'https://www.example.com',
       });
-      const nodeA = new Network.NetworkDataGridNode.NetworkRequestNode(
-          {} as Network.NetworkDataGridNode.NetworkLogViewInterface, requestA);
+      const nodeA = new Network.NetworkDataGridNode.NetworkRequestNode(createParentView(), requestA);
 
-      const nodeNull = new Network.NetworkDataGridNode.NetworkRequestNode(
-          {} as Network.NetworkDataGridNode.NetworkLogViewInterface, createNetworkRequest({
-            requestId: 'null',
-            url: 'https://www.example.com',
-          }));
+      const nodeNull = new Network.NetworkDataGridNode.NetworkRequestNode(createParentView(), createNetworkRequest({
+                                                                            requestId: 'null',
+                                                                            url: 'https://www.example.com',
+                                                                          }));
       sinon.stub(nodeNull, 'requestOrFirstKnownChildRequest').returns(null);
 
       // null sorts before valid
       assert.isBelow(Network.NetworkDataGridNode.NetworkRequestNode.ExecutionContextComparator(nodeNull, nodeA), 0);
       assert.isAbove(Network.NetworkDataGridNode.NetworkRequestNode.ExecutionContextComparator(nodeA, nodeNull), 0);
+    });
+  });
+
+  describe('InitiatorComparator', () => {
+    const {InitiatorComparator} = Network.NetworkDataGridNode.NetworkRequestNode;
+
+    function createNode(initiator: Protocol.Network.Initiator|null): Network.NetworkDataGridNode.NetworkRequestNode {
+      const request = createNetworkRequest({url: 'https://www.example.com/api', initiator});
+      return new Network.NetworkDataGridNode.NetworkRequestNode(createParentView(), request);
+    }
+
+    function scriptInitiator(url: string, lineNumber: number): Protocol.Network.Initiator {
+      const callFrame =
+          {url, scriptId: '1' as Protocol.Runtime.ScriptId, functionName: '', lineNumber, columnNumber: 0};
+      return {type: Protocol.Network.InitiatorType.Script, stack: {callFrames: [callFrame]}};
+    }
+
+    it('sorts script initiators by file name and line number when no cell is rendered', () => {
+      const nodeA = createNode(scriptInitiator('https://www.example.com/a.js', 20));
+      const nodeB = createNode(scriptInitiator('https://www.example.com/b.js', 1));
+      const nodeB2 = createNode(scriptInitiator('https://www.example.com/b.js', 2));
+
+      assert.isBelow(InitiatorComparator(nodeA, nodeB), 0);
+      assert.isAbove(InitiatorComparator(nodeB, nodeA), 0);
+      assert.isBelow(InitiatorComparator(nodeB, nodeB2), 0);
+      assert.strictEqual(InitiatorComparator(nodeB, nodeB), 0);
+    });
+
+    it('sorts parser, other and preload initiators by their cell text', () => {
+      const parserNode = createNode({type: Protocol.Network.InitiatorType.Parser, url: 'https://www.example.com/'});
+      const otherNode = createNode(null);
+      const preloadNode = createNode({type: Protocol.Network.InitiatorType.Preload});
+
+      assert.isBelow(InitiatorComparator(parserNode, otherNode), 0);
+      assert.isBelow(InitiatorComparator(otherNode, preloadNode), 0);
+      assert.isAbove(InitiatorComparator(preloadNode, parserNode), 0);
+    });
+
+    it('sorts a node without a request first', () => {
+      const node = createNode(null);
+      const nodeWithoutRequest = new Network.NetworkDataGridNode.NetworkNode(createParentView());
+
+      assert.isBelow(InitiatorComparator(nodeWithoutRequest, node), 0);
+      assert.isAbove(InitiatorComparator(node, nodeWithoutRequest), 0);
     });
   });
 
@@ -1054,6 +1155,46 @@ describeWithEnvironment('NetworkLogView', () => {
     });
   });
 
+  describe('AI button', () => {
+    const actionId = 'drjones.network-floating-button';
+
+    afterEach(() => {
+      UI.ActionRegistration.maybeRemoveActionExtension(actionId);
+      UI.ActionRegistry.ActionRegistry.reset();
+      UI.ShortcutRegistry.ShortcutRegistry.removeInstance();
+    });
+
+    it('is not rendered when the action is not registered', () => {
+      const request = createNetworkRequest({url: 'https://www.example.com/'});
+      const networkRequestNode = new Network.NetworkDataGridNode.NetworkRequestNode(createParentView(), request);
+      const el = renderNodeCell(networkRequestNode, 'name');
+      assert.isNull(el.querySelector('devtools-floating-button'));
+    });
+
+    it('selects the node and executes the action on click, and does not activate the request', () => {
+      registerNoopActions([actionId]);
+      const execute = sinon.stub(UI.ActionRegistry.ActionRegistry.instance().getAction(actionId), 'execute');
+      const parentView = createParentView();
+      const request = createNetworkRequest({url: 'https://www.example.com/'});
+      const networkRequestNode = new Network.NetworkDataGridNode.NetworkRequestNode(parentView, request);
+      const select = sinon.stub(networkRequestNode, 'select');
+      const el = renderNodeCell(networkRequestNode, 'name');
+
+      const button = el.querySelector('.ai-button-container devtools-floating-button');
+      assert.exists(button);
+      assert.strictEqual(button.getAttribute('title'), 'mock');
+
+      button.dispatchEvent(new MouseEvent('mousedown', {bubbles: true}));
+      button.dispatchEvent(new MouseEvent('dblclick', {bubbles: true}));
+      sinon.assert.notCalled(select);
+      sinon.assert.notCalled(parentView.dispatchEventToListeners);
+
+      button.dispatchEvent(new MouseEvent('click', {bubbles: true}));
+      sinon.assert.calledOnce(select);
+      sinon.assert.calledOnce(execute);
+    });
+  });
+
   describe('console originated icon', () => {
     it('adds icon to console-originated fetch', () => {
       const request = createNetworkRequest({
@@ -1070,10 +1211,8 @@ describeWithEnvironment('NetworkLogView', () => {
         },
       });
 
-      const networkRequestNode = new Network.NetworkDataGridNode.NetworkRequestNode(
-          {} as Network.NetworkDataGridNode.NetworkLogViewInterface, request);
-      const el = document.createElement('div');
-      networkRequestNode.renderCell(el, 'name');
+      const networkRequestNode = new Network.NetworkDataGridNode.NetworkRequestNode(createParentView(), request);
+      const el = renderNodeCell(networkRequestNode, 'name');
       const icon = el.querySelector('.network-console-icon');
       assert.instanceOf(icon, HTMLElement);
     });
@@ -1085,10 +1224,8 @@ describeWithEnvironment('NetworkLogView', () => {
         mimeType: 'text/html',
       });
 
-      const networkRequestNode = new Network.NetworkDataGridNode.NetworkRequestNode(
-          {} as Network.NetworkDataGridNode.NetworkLogViewInterface, request);
-      const el = document.createElement('div');
-      networkRequestNode.renderCell(el, 'name');
+      const networkRequestNode = new Network.NetworkDataGridNode.NetworkRequestNode(createParentView(), request);
+      const el = renderNodeCell(networkRequestNode, 'name');
       const icon = el.querySelector('.network-console-icon');
       assert.isNull(icon);
     });
@@ -1106,10 +1243,8 @@ describeWithEnvironment('NetworkLogView', () => {
           resourceType: Common.ResourceType.resourceTypes.Document,
         });
 
-        const networkRequestNode = new Network.NetworkDataGridNode.NetworkRequestNode(
-            {} as Network.NetworkDataGridNode.NetworkLogViewInterface, request);
-        const el = document.createElement('div');
-        networkRequestNode.renderCell(el, 'name');
+        const networkRequestNode = new Network.NetworkDataGridNode.NetworkRequestNode(createParentView(), request);
+        const el = renderNodeCell(networkRequestNode, 'name');
         el.dispatchEvent(new MouseEvent('dblclick'));
 
         sinon.assert.notCalled(openInNewTabStub);
@@ -1123,10 +1258,8 @@ describeWithEnvironment('NetworkLogView', () => {
         resourceType: Common.ResourceType.resourceTypes.Document,
       });
 
-      const networkRequestNode = new Network.NetworkDataGridNode.NetworkRequestNode(
-          {} as Network.NetworkDataGridNode.NetworkLogViewInterface, request);
-      const el = document.createElement('div');
-      networkRequestNode.renderCell(el, 'name');
+      const networkRequestNode = new Network.NetworkDataGridNode.NetworkRequestNode(createParentView(), request);
+      const el = renderNodeCell(networkRequestNode, 'name');
       el.dispatchEvent(new MouseEvent('dblclick'));
 
       sinon.assert.calledOnceWithExactly(openInNewTabStub, urlString`https://www.example.com/`, undefined);
@@ -1159,10 +1292,8 @@ describeWithEnvironment('NetworkLogView', () => {
       const request = target.model(SDK.NetworkManager.NetworkManager)?.requestForId(requestId);
       assert.exists(request);
 
-      const networkRequestNode = new Network.NetworkDataGridNode.NetworkRequestNode(
-          {} as Network.NetworkDataGridNode.NetworkLogViewInterface, request);
-      const el = document.createElement('div');
-      networkRequestNode.renderCell(el, 'name');
+      const networkRequestNode = new Network.NetworkDataGridNode.NetworkRequestNode(createParentView(), request);
+      const el = renderNodeCell(networkRequestNode, 'name');
       el.dispatchEvent(new MouseEvent('dblclick'));
 
       sinon.assert.calledOnceWithExactly(openInNewTabStub, url, frame.id);
@@ -1192,5 +1323,301 @@ describeWithEnvironment('NetworkLogView', () => {
       assert.isNotNull(span);
       assert.isFalse(span.classList.contains('devtools-link'));
     });
+
+    function renderInitiatorCell(initiator: Protocol.Network.Initiator,
+                                 parentView = createParentView()): HTMLTableCellElement {
+      const request = createNetworkRequest({url: 'https://www.example.com/asset.js', initiator});
+      const networkRequestNode = new Network.NetworkDataGridNode.NetworkRequestNode(parentView, request);
+      return renderNodeCell(networkRequestNode, 'initiator');
+    }
+
+    it('renders a link and the Script subtitle for a script initiator', () => {
+      const parentView = createParentView();
+      parentView.linkifier.returns(new Components.Linkifier.Linkifier());
+      const callFrame = {
+        url: 'https://www.example.com/a.js',
+        scriptId: '1' as Protocol.Runtime.ScriptId,
+        functionName: '',
+        lineNumber: 4,
+        columnNumber: 0,
+      };
+
+      const cell = renderInitiatorCell({type: Protocol.Network.InitiatorType.Script, stack: {callFrames: [callFrame]}},
+                                       parentView);
+
+      assert.lengthOf(cell.children, 2);
+      assert.strictEqual(cell.querySelector('.network-cell-subtitle')?.textContent, 'Script');
+      assert.isTrue(cell.classList.contains('network-script-initiated'));
+      assert.isFalse(cell.classList.contains('network-dim-cell'));
+    });
+
+    it('renders a link and the Parser subtitle for a parser initiator', () => {
+      const cell =
+          renderInitiatorCell({type: Protocol.Network.InitiatorType.Parser, url: 'https://www.example.com/index.html'});
+
+      assert.lengthOf(cell.children, 2);
+      assert.strictEqual(cell.querySelector('.network-cell-subtitle')?.textContent, 'Parser');
+      assert.include(cell.textContent, 'index.html');
+    });
+
+    it('renders a link and a subtitle for a signed exchange initiator', () => {
+      const cell = renderInitiatorCell(
+          {type: Protocol.Network.InitiatorType.SignedExchange, url: 'https://www.example.com/page.sxg'});
+
+      assert.lengthOf(cell.children, 2);
+      assert.strictEqual(cell.querySelector('.network-cell-subtitle')?.textContent, 'signed-exchange');
+      assert.include(cell.textContent, 'page.sxg');
+    });
+
+    it('renders a dimmed text for a preload initiator', () => {
+      const cell = renderInitiatorCell({type: Protocol.Network.InitiatorType.Preload});
+
+      assert.strictEqual(cell.textContent, 'Preload');
+      assert.strictEqual(cell.title, 'Preload');
+      assert.isTrue(cell.classList.contains('network-dim-cell'));
+    });
+  });
+
+  it('renders the method cell with a link that reveals the preflight request', () => {
+    const request = createNetworkRequest({url: 'https://www.example.com/api', requestMethod: 'POST'});
+    const preflightRequest = createNetworkRequest({url: 'https://www.example.com/api', requestMethod: 'OPTIONS'});
+    request.setPreflightRequest(preflightRequest);
+    const revealStub = sinon.stub(Common.Revealer.RevealerRegistry.instance(), 'reveal');
+
+    const networkRequestNode = new Network.NetworkDataGridNode.NetworkRequestNode(createParentView(), request);
+    const el = renderNodeCell(networkRequestNode, 'method');
+    assert.strictEqual(el.textContent, 'POST + Preflight');
+    assert.strictEqual(el.title, 'POST + Preflight');
+    assert.lengthOf(el.children, 1);
+    const link = el.children[0];
+    assert.instanceOf(link, HTMLButtonElement);
+    assert.strictEqual(link.textContent, 'Preflight');
+    assert.strictEqual(link.title, 'Select preflight request');
+
+    link.click();
+    sinon.assert.calledOnceWithExactly(revealStub, preflightRequest, false);
+  });
+
+  it('renders an icon link that reveals the request that triggered a preflight request', () => {
+    const initiatorRequest = createNetworkRequest({url: 'https://www.example.com/api', requestMethod: 'POST'});
+    const request = createNetworkRequest({
+      url: 'https://www.example.com/api',
+      requestMethod: 'OPTIONS',
+      initiator: {type: Protocol.Network.InitiatorType.Preflight},
+    });
+    sinon.stub(request, 'preflightInitiatorRequest').returns(initiatorRequest);
+    const revealStub = sinon.stub(Common.Revealer.RevealerRegistry.instance(), 'reveal');
+
+    const networkRequestNode = new Network.NetworkDataGridNode.NetworkRequestNode(createParentView(), request);
+    const el = renderNodeCell(networkRequestNode, 'initiator');
+    assert.strictEqual(el.textContent, 'Preflight');
+    const link = el.querySelector<HTMLElement>('button.devtools-link.trailing-link-icon');
+    assert.exists(link);
+    assert.strictEqual(link.getAttribute('aria-label'), 'Select the request that triggered this preflight');
+    assert.strictEqual(link.querySelector('devtools-icon')?.getAttribute('name'), 'arrow-up-down-circle');
+
+    link.click();
+    sinon.assert.calledOnceWithExactly(revealStub, initiatorRequest, false);
+  });
+
+  it('renders the disclosure cell of a group node', () => {
+    const groupNode = new Network.NetworkDataGridNode.NetworkGroupNode(createParentView());
+    const dataGrid = new DataGrid.DataGrid.DataGridImpl<Network.NetworkDataGridNode.NetworkNode>({
+      displayName: 'Network Log' as Platform.UIString.LocalizedString,
+      columns: [{id: 'name', title: 'Name' as Platform.UIString.LocalizedString, sortable: false}],
+    });
+    groupNode.dataGrid = dataGrid;
+    groupNode.parent = dataGrid.rootNode();
+    const tr = document.createElement('tr');
+    groupNode.createCells(tr);
+
+    assert.isTrue(tr.cells[0].classList.contains('disclosure'));
+    assert.strictEqual(tr.cells[0].textContent, '');
+  });
+
+  async function renderAdRelatedCellAndExpandTooltip(
+      request: SDK.NetworkRequest.NetworkRequest,
+      ): Promise<{cell: HTMLTableCellElement, tooltip: HTMLElement}> {
+    const networkRequestNode = new Network.NetworkDataGridNode.NetworkRequestNode(createParentView(), request);
+    const table = document.createElement('table');
+    const tr = renderNodeRow(networkRequestNode, ['is-ad-related']);
+    table.appendChild(tr);
+    renderElementIntoDOM(table);
+
+    const cell = tr.cells[0];
+    const tooltip = cell.querySelector('devtools-tooltip');
+    assert.isNotNull(tooltip);
+    assert.strictEqual(cell.getAttribute('aria-details'), tooltip.id);
+    assert.isNull(tooltip.querySelector('.ad-provenance-tooltip'));
+
+    tooltip.showPopover();
+    await raf();
+    return {cell, tooltip};
+  }
+
+  it('renders plain false text without tooltip for non-ad-related request', () => {
+    const request = createNetworkRequest({url: 'https://www.example.com/script.js'});
+    request.setIsAdRelated(false);
+
+    const networkRequestNode = new Network.NetworkDataGridNode.NetworkRequestNode(createParentView(), request);
+    const cell = renderNodeCell(networkRequestNode, 'is-ad-related');
+
+    assert.strictEqual(cell.textContent?.trim(), 'false');
+    assert.isNull(cell.querySelector('devtools-tooltip'));
+    assert.isNull(cell.getAttribute('aria-details'));
+  });
+
+  it('renders ad provenance tooltip with fallback message when provenance is unavailable', async () => {
+    const request = createNetworkRequest({url: 'https://www.example.com/ad.js'});
+    request.setIsAdRelated(true);
+
+    const {cell, tooltip} = await renderAdRelatedCellAndExpandTooltip(request);
+
+    assert.isFalse(cell.hasAttribute('title'));
+    assert.strictEqual(tooltip.querySelector('.ad-provenance-tooltip-title')?.textContent,
+                       'No provenance data is available');
+  });
+
+  it('renders ad provenance tooltip with fallback message when provenance is an empty object', async () => {
+    const request = createNetworkRequest({url: 'https://www.example.com/ad.js'});
+    request.setIsAdRelated(true);
+    request.setAdProvenance({});
+
+    const {tooltip} = await renderAdRelatedCellAndExpandTooltip(request);
+
+    assert.strictEqual(tooltip.querySelector('.ad-provenance-tooltip-title')?.textContent,
+                       'No provenance data is available');
+  });
+
+  it('renders ad provenance tooltip with fallback message when ancestryChain is empty', async () => {
+    const request = createNetworkRequest({url: 'https://www.example.com/ad.js'});
+    request.setIsAdRelated(true);
+    request.setAdProvenance({adScriptAncestry: {ancestryChain: []}});
+
+    const {tooltip} = await renderAdRelatedCellAndExpandTooltip(request);
+
+    assert.strictEqual(tooltip.querySelector('.ad-provenance-tooltip-title')?.textContent,
+                       'No provenance data is available');
+  });
+
+  it('renders ad provenance tooltip with filter list rule', async () => {
+    const request = createNetworkRequest({url: 'https://ads.example.com/banner.png'});
+    request.setIsAdRelated(true);
+    request.setAdProvenance({filterlistRule: '||ads.example.com^'});
+
+    const {tooltip} = await renderAdRelatedCellAndExpandTooltip(request);
+
+    assert.strictEqual(tooltip.querySelector('.ad-provenance-tooltip-title')?.textContent, 'Filter list rule');
+    assert.strictEqual(tooltip.querySelector('.ad-provenance-tooltip-content')?.textContent, '||ads.example.com^');
+  });
+
+  it('renders ad provenance tooltip with script name fallback when target is null', async () => {
+    const request = createNetworkRequest({url: 'https://www.example.com/pixel.gif'});
+    request.setIsAdRelated(true);
+    request.setAdProvenance({
+      adScriptAncestry: {
+        ancestryChain: [
+          {
+            scriptId: '1' as Protocol.Runtime.ScriptId,
+            debuggerId: 'dbg-1' as Protocol.Runtime.UniqueDebuggerId,
+            name: 'https://ads.example.com/child.js',
+          },
+          {
+            scriptId: '2' as Protocol.Runtime.ScriptId,
+            debuggerId: 'dbg-1' as Protocol.Runtime.UniqueDebuggerId,
+            name: 'https://ads.example.com/root.js',
+          },
+        ],
+        rootScriptFilterlistRule: '||ads.example.com/root.js^',
+      },
+    });
+    sinon.stub(SDK.NetworkManager.NetworkManager, 'forRequest').withArgs(request).returns(null);
+
+    const {tooltip} = await renderAdRelatedCellAndExpandTooltip(request);
+
+    const titles = Array.from(tooltip.querySelectorAll('.ad-provenance-tooltip-title')).map(el => el.textContent);
+    assert.deepEqual(titles, ['Creator ad script ancestry', 'Root script filter list rule']);
+    assert.isNull(tooltip.querySelector('.devtools-link'));
+    const contents = tooltip.querySelectorAll('.ad-provenance-tooltip-content');
+    assert.lengthOf(contents, 2);
+    const scriptNames = Array.from(contents[0].querySelectorAll('div')).map(el => el.textContent?.trim());
+    assert.deepEqual(scriptNames, ['https://ads.example.com/child.js', 'https://ads.example.com/root.js']);
+    assert.strictEqual(contents[1].textContent?.trim(), '||ads.example.com/root.js^');
+  });
+
+  it('renders ad provenance tooltip with ad script ancestry and root filter list rule', async () => {
+    const targetManager = SDK.TargetManager.TargetManager.instance();
+    const workspace = Workspace.Workspace.WorkspaceImpl.instance();
+    const resourceMapping = new Bindings.ResourceMapping.ResourceMapping(targetManager, workspace);
+    const ignoreListManager = Workspace.IgnoreListManager.IgnoreListManager.instance({forceNew: true});
+    Bindings.DebuggerWorkspaceBinding.DebuggerWorkspaceBinding.instance({
+      forceNew: true,
+      resourceMapping,
+      targetManager,
+      workspace,
+      ignoreListManager,
+    });
+    const target = createTarget();
+    const networkManager = target.model(SDK.NetworkManager.NetworkManager);
+
+    const childScriptId = '1' as Protocol.Runtime.ScriptId;
+    const rootScriptId = '2' as Protocol.Runtime.ScriptId;
+    const debuggerId = 'dbg-1' as Protocol.Runtime.UniqueDebuggerId;
+    for (const [scriptId, url] of [[childScriptId, 'https://ads.example.com/child.js'],
+                                   [rootScriptId, 'https://ads.example.com/root.js'],
+    ] as const) {
+      dispatchEvent(target, 'Debugger.scriptParsed', {
+        scriptId,
+        url,
+        startLine: 0,
+        startColumn: 0,
+        endLine: 10,
+        endColumn: 10,
+        executionContextId: 1 as Protocol.Runtime.ExecutionContextId,
+        hash: '',
+        buildId: '',
+      });
+    }
+
+    const request = createNetworkRequest({url: 'https://www.example.com/pixel.gif'});
+    request.setIsAdRelated(true);
+    request.setAdProvenance({
+      adScriptAncestry: {
+        ancestryChain: [
+          {scriptId: childScriptId, debuggerId, name: 'https://ads.example.com/child.js'},
+          {scriptId: rootScriptId, debuggerId, name: 'https://ads.example.com/root.js'},
+        ],
+        rootScriptFilterlistRule: '||ads.example.com/root.js^',
+      },
+    });
+    sinon.stub(SDK.NetworkManager.NetworkManager, 'forRequest').withArgs(request).returns(networkManager);
+
+    const {tooltip} = await renderAdRelatedCellAndExpandTooltip(request);
+
+    const titles = Array.from(tooltip.querySelectorAll('.ad-provenance-tooltip-title')).map(el => el.textContent);
+    assert.deepEqual(titles, ['Creator ad script ancestry', 'Root script filter list rule']);
+    const links = Array.from(tooltip.querySelectorAll('.devtools-link')).map(el => el.textContent?.trim());
+    assert.deepEqual(links, ['child.js:1', 'root.js:1']);
+    const contents = tooltip.querySelectorAll('.ad-provenance-tooltip-content');
+    assert.lengthOf(contents, 2);
+    assert.strictEqual(contents[1].textContent?.trim(), '||ads.example.com/root.js^');
+  });
+
+  it('stops mousedown, contextmenu, and copy events from bubbling out of the ad provenance tooltip', async () => {
+    const request = createNetworkRequest({url: 'https://ads.example.com/banner.png'});
+    request.setIsAdRelated(true);
+    request.setAdProvenance({filterlistRule: '||ads.example.com^'});
+
+    const {cell, tooltip} = await renderAdRelatedCellAndExpandTooltip(request);
+    const content = tooltip.querySelector('.ad-provenance-tooltip-content');
+    assert.isNotNull(content);
+
+    for (const eventType of ['mousedown', 'contextmenu', 'copy']) {
+      const cellListener = sinon.spy();
+      cell.addEventListener(eventType, cellListener);
+      content.dispatchEvent(new Event(eventType, {bubbles: true}));
+      sinon.assert.notCalled(cellListener);
+      cell.removeEventListener(eventType, cellListener);
+    }
   });
 });

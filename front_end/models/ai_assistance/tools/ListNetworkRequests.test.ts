@@ -6,6 +6,7 @@ import {assert} from 'chai';
 import {beforeEach, describe, it} from 'mocha';
 import sinon from 'sinon';
 
+import * as Common from '../../../core/common/common.js';
 import * as SDK from '../../../core/sdk/sdk.js';
 import {
   assertIsError,
@@ -28,6 +29,7 @@ describe('ListNetworkRequestsTool', () => {
       url: 'https://example.com/',
       documentURL: 'https://example.com/',
       statusCode: 200,
+      resourceType: Common.ResourceType.resourceTypes.Document,
     });
     request1.setTransferSize(3000);
     request1.setIssueTime(0, 0);
@@ -38,6 +40,7 @@ describe('ListNetworkRequestsTool', () => {
       url: 'https://example.com/ads.js',
       documentURL: 'https://example.com/',
       statusCode: 404,
+      resourceType: Common.ResourceType.resourceTypes.Script,
     });
     request2.setTransferSize(1500);
     request2.setIssueTime(0, 0);
@@ -48,6 +51,7 @@ describe('ListNetworkRequestsTool', () => {
       url: 'https://3rdparty.com/jquery.js',
       documentURL: 'https://example.com/',
       statusCode: 200,
+      resourceType: Common.ResourceType.resourceTypes.Script,
     });
     request3.setTransferSize(5000);
     request3.setIssueTime(0, 0);
@@ -67,10 +71,10 @@ describe('ListNetworkRequestsTool', () => {
     assertIsResult(response);
 
     const expectedResult = `origin: https://example.com (omitted from same-origin /... URLs)
-id;url;status;duration;size
-requestId1;/;200;2\xA0s;3.0\xA0kB
-requestId2;/ads.js;404;1\xA0s;1.5\xA0kB
-requestId3;https://3rdparty.com/jquery.js;200;3\xA0s;5.0\xA0kB`;
+id;type;url;status;duration;size
+requestId1;document;/;200;2\xA0s;3.0\xA0kB
+requestId2;script;/ads.js;404;1\xA0s;1.5\xA0kB
+requestId3;script;https://3rdparty.com/jquery.js;200;3\xA0s;5.0\xA0kB`;
     assert.strictEqual(response.result, expectedResult);
     assert.deepEqual(response.widgets, [{
                        name: 'NETWORK_REQUESTS_LIST',
@@ -78,6 +82,64 @@ requestId3;https://3rdparty.com/jquery.js;200;3\xA0s;5.0\xA0kB`;
                          requests: [request1, request2, request3],
                        },
                      }]);
+  });
+
+  it('formats request durations across in-flight, missing-timing, and zero-duration states', async () => {
+    const req1 = createNetworkRequest({
+      requestId: 'req1',
+      url: 'https://example.com/inflight',
+      documentURL: 'https://example.com/',
+      statusCode: 0,
+    });
+    req1.setIssueTime(1, 1);
+
+    const req2 = createNetworkRequest({
+      requestId: 'req2',
+      url: 'https://example.com/aborted',
+      documentURL: 'https://example.com/',
+      statusCode: 0,
+      finished: true,
+    });
+
+    const req3 = createNetworkRequest({
+      requestId: 'req3',
+      url: 'https://example.com/preserved',
+      documentURL: 'https://example.com/',
+      statusCode: 0,
+    });
+    req3.setIssueTime(1, 1);
+    req3.preserved = true;
+
+    const req4 = createNetworkRequest({
+      requestId: 'req4',
+      url: 'https://example.com/zero',
+      documentURL: 'https://example.com/',
+      statusCode: 200,
+      finished: true,
+    });
+    req4.setIssueTime(1, 1);
+    req4.endTime = 1;
+
+    networkLog.requests.returns([req1, req2, req3, req4]);
+
+    const tool = new AiAssistance.ListNetworkRequests.ListNetworkRequestsTool(networkLog);
+    const context = {
+      getOriginLock: (): AiAssistance.Tool.OriginLockState => ({
+        status: 'ESTABLISHED_ORIGIN',
+        origin: SDK.SecurityOrigin.SecurityOrigin.create('https://example.com'),
+      }),
+    };
+
+    const response = await tool.handler({}, context);
+    assertIsResult(response);
+
+    const expectedResult = `origin: https://example.com (omitted from same-origin /... URLs)
+id;type;url;status;duration;size
+req1;other;/inflight;0;pending;0.0\xA0kB
+req2;other;/aborted;0;-;0.0\xA0kB
+req3;other;/preserved;0;-;0.0\xA0kB
+req4;other;/zero;200;0\xA0s;0.0\xA0kB`;
+    assert.strictEqual(response.result, expectedResult);
   });
 
   it('filters out cross-origin requests', async () => {
@@ -112,8 +174,8 @@ requestId3;https://3rdparty.com/jquery.js;200;3\xA0s;5.0\xA0kB`;
     assertIsResult(response);
 
     const expectedResult = `origin: https://example.com (omitted from same-origin /... URLs)
-id;url;status;duration;size
-requestId1;/;200;0\xA0s;0.0\xA0kB`;
+id;type;url;status;duration;size
+requestId1;other;/;200;0\xA0s;0.0\xA0kB`;
     assert.strictEqual(response.result, expectedResult);
     assert.deepEqual(response.widgets, [{
                        name: 'NETWORK_REQUESTS_LIST',
@@ -158,12 +220,12 @@ requestId1;/;200;0\xA0s;0.0\xA0kB`;
     assertIsResult(response);
 
     const expectedResult = `origin: https://example.com (omitted from same-origin /... URLs)
-id;url;status;duration;size
-requestId0;https://example.com:8443/api;200;0\xA0s;0.0\xA0kB
-requestId1;https://example.com.evil.com/x;200;0\xA0s;0.0\xA0kB
-requestId2;http://example.com/mixed.js;200;0\xA0s;0.0\xA0kB
-requestId3;wss://example.com/ws;200;0\xA0s;0.0\xA0kB
-requestId4;blob:https://example.com/id;200;0\xA0s;0.0\xA0kB`;
+id;type;url;status;duration;size
+requestId0;other;https://example.com:8443/api;200;0\xA0s;0.0\xA0kB
+requestId1;other;https://example.com.evil.com/x;200;0\xA0s;0.0\xA0kB
+requestId2;other;http://example.com/mixed.js;200;0\xA0s;0.0\xA0kB
+requestId3;other;wss://example.com/ws;200;0\xA0s;0.0\xA0kB
+requestId4;other;blob:https://example.com/id;200;0\xA0s;0.0\xA0kB`;
     assert.strictEqual(response.result, expectedResult);
   });
 
@@ -193,8 +255,8 @@ requestId4;blob:https://example.com/id;200;0\xA0s;0.0\xA0kB`;
     assertIsResult(response);
 
     const expectedResult = `origin: https://example.com (omitted from same-origin /... URLs)
-id;url;status;duration;size
-requestId1;/api/users;200;0\xA0s;0.0\xA0kB`;
+id;type;url;status;duration;size
+requestId1;other;/api/users;200;0\xA0s;0.0\xA0kB`;
     assert.strictEqual(response.result, expectedResult);
   });
 
@@ -222,8 +284,8 @@ requestId1;/api/users;200;0\xA0s;0.0\xA0kB`;
     const response = await tool.handler({}, context);
     assertIsResult(response);
 
-    const expectedResult = `id;url;status;duration;size
-requestId1;file:///Users/dev/app.js;200;0\xA0s;0.0\xA0kB`;
+    const expectedResult = `id;type;url;status;duration;size
+requestId1;other;file:///Users/dev/app.js;200;0\xA0s;0.0\xA0kB`;
     assert.strictEqual(response.result, expectedResult);
   });
 
@@ -254,8 +316,8 @@ requestId1;file:///Users/dev/app.js;200;0\xA0s;0.0\xA0kB`;
 
     const truncatedSuffix = 'a'.repeat(99);
     const expectedResult = `origin: https://example.com (omitted from same-origin /... URLs)
-id;url;status;duration;size
-requestId1;/api/search?${truncatedSuffix}...<truncated>;200;0\xA0s;0.0\xA0kB`;
+id;type;url;status;duration;size
+requestId1;other;/api/search?${truncatedSuffix}...<truncated>;200;0\xA0s;0.0\xA0kB`;
     assert.strictEqual(response.result, expectedResult);
   });
 
@@ -286,8 +348,8 @@ requestId1;/api/search?${truncatedSuffix}...<truncated>;200;0\xA0s;0.0\xA0kB`;
 
     const expectedPrefix = `https://3rdparty.com/${longPath}`.slice(0, 300);
     const expectedResult = `origin: https://example.com (omitted from same-origin /... URLs)
-id;url;status;duration;size
-requestId1;${expectedPrefix}...<truncated>;200;0\xA0s;0.0\xA0kB`;
+id;type;url;status;duration;size
+requestId1;other;${expectedPrefix}...<truncated>;200;0\xA0s;0.0\xA0kB`;
     assert.strictEqual(response.result, expectedResult);
   });
 
@@ -316,8 +378,8 @@ requestId1;${expectedPrefix}...<truncated>;200;0\xA0s;0.0\xA0kB`;
     assertIsResult(response);
 
     const expectedResult = `origin: https://example.com (omitted from same-origin /... URLs)
-id;url;status;duration;size
-requestId1;/upper.js;200;0\xA0s;0.0\xA0kB`;
+id;type;url;status;duration;size
+requestId1;other;/upper.js;200;0\xA0s;0.0\xA0kB`;
     assert.strictEqual(response.result, expectedResult);
   });
 
@@ -366,10 +428,10 @@ requestId1;/upper.js;200;0\xA0s;0.0\xA0kB`;
     assertIsResult(response);
 
     const expectedResult = `origin: https://example.com (omitted from same-origin /... URLs)
-id;url;status;duration;size
-requestId1;data:text/plain,hello;200;0\xA0s;0.0\xA0kB
-requestId2;data:image/png;base64,...<truncated>;200;0\xA0s;0.0\xA0kB
-requestId3;data:text/plain;charset=utf-8;xxxxxxxxxxxxxxxxxxxxxxxxxxxxxx...<truncated>;200;0\xA0s;0.0\xA0kB`;
+id;type;url;status;duration;size
+requestId1;other;data:text/plain,hello;200;0\xA0s;0.0\xA0kB
+requestId2;other;data:image/png;base64,...<truncated>;200;0\xA0s;0.0\xA0kB
+requestId3;other;data:text/plain;charset=utf-8;xxxxxxxxxxxxxxxxxxxxxxxxxxxxxx...<truncated>;200;0\xA0s;0.0\xA0kB`;
     assert.strictEqual(response.result, expectedResult);
   });
 
@@ -398,8 +460,8 @@ requestId3;data:text/plain;charset=utf-8;xxxxxxxxxxxxxxxxxxxxxxxxxxxxxx...<trunc
     assertIsResult(response);
 
     const expectedResult = `origin: https://example.com (omitted from same-origin /... URLs)
-id;url;status;duration;size
-requestId1;/foobar;200;0\xA0s;0.0\xA0kB`;
+id;type;url;status;duration;size
+requestId1;other;/foobar;200;0\xA0s;0.0\xA0kB`;
     assert.strictEqual(response.result, expectedResult);
   });
 
@@ -450,7 +512,9 @@ requestId1;/foobar;200;0\xA0s;0.0\xA0kB`;
     };
 
     const response = await tool.handler({}, context);
-    assertIsError(response, 'No requests showing with origin https://example.com. Tell the user to start a new chat');
+    assertIsError(
+        response,
+        'No requests showing with origin https://example.com. This conversation is locked to https://example.com (for example from a selected cross-origin file in Sources or an earlier page). Ask the user to start a new chat and remove the cross-origin file from context (or select a resource from the current page first).');
     assert.notProperty(response, 'widgets');
   });
 
@@ -486,5 +550,285 @@ requestId1;/foobar;200;0\xA0s;0.0\xA0kB`;
 
     const response = await tool.handler({}, context);
     assertIsError(response, 'Cross-origin access blocked due to navigation.');
+  });
+
+  function createTypedRequest(
+      requestId: string,
+      url: string,
+      resourceType: Common.ResourceType.ResourceType,
+      ): SDK.NetworkRequest.NetworkRequest {
+    const request = createNetworkRequest({
+      requestId,
+      url,
+      documentURL: 'https://example.com/',
+      statusCode: 200,
+      resourceType,
+    });
+    request.setTransferSize(0);
+    request.setIssueTime(0, 0);
+    request.endTime = 0;
+    return request;
+  }
+
+  function createEstablishedOriginContext(): {
+    getOriginLock: () => AiAssistance.Tool.OriginLockState,
+  } {
+    return {
+      getOriginLock: (): AiAssistance.Tool.OriginLockState => ({
+        status: 'ESTABLISHED_ORIGIN',
+        origin: SDK.SecurityOrigin.SecurityOrigin.create('https://example.com'),
+      }),
+    };
+  }
+
+  function untrustedArgs(raw: unknown): AiAssistance.ListNetworkRequests.ListNetworkRequestsArgs {
+    return raw as AiAssistance.ListNetworkRequests.ListNetworkRequestsArgs;
+  }
+
+  const filterCases = [
+    {
+      name: 'emits resource type column for varied request types',
+      requestSpecs: [
+        {id: 'req1', url: 'https://example.com/', resourceType: Common.ResourceType.resourceTypes.Document},
+        {id: 'req2', url: 'https://example.com/app.js', resourceType: Common.ResourceType.resourceTypes.Script},
+        {id: 'req3', url: 'https://example.com/api/data', resourceType: Common.ResourceType.resourceTypes.Fetch},
+        {
+          id: 'req4',
+          url: 'https://example.com/captions.vtt',
+          resourceType: Common.ResourceType.resourceTypes.TextTrack,
+        },
+      ],
+      args: {},
+      expectedResult: `origin: https://example.com (omitted from same-origin /... URLs)
+id;type;url;status;duration;size
+req1;document;/;200;0\xA0s;0.0\xA0kB
+req2;script;/app.js;200;0\xA0s;0.0\xA0kB
+req3;fetch;/api/data;200;0\xA0s;0.0\xA0kB
+req4;texttrack;/captions.vtt;200;0\xA0s;0.0\xA0kB`,
+      expectedWidgetIndices: [0, 1, 2, 3],
+    },
+    {
+      name: 'returns all requests when resourceTypes is empty',
+      requestSpecs: [
+        {id: 'req1', url: 'https://example.com/', resourceType: Common.ResourceType.resourceTypes.Document},
+        {id: 'req2', url: 'https://example.com/app.js', resourceType: Common.ResourceType.resourceTypes.Script},
+      ],
+      args: {resourceTypes: []},
+      expectedResult: `origin: https://example.com (omitted from same-origin /... URLs)
+id;type;url;status;duration;size
+req1;document;/;200;0\xA0s;0.0\xA0kB
+req2;script;/app.js;200;0\xA0s;0.0\xA0kB`,
+      expectedWidgetIndices: [0, 1],
+    },
+    {
+      name: 'returns all requests when resourceTypes is null',
+      requestSpecs: [
+        {id: 'req1', url: 'https://example.com/', resourceType: Common.ResourceType.resourceTypes.Document},
+        {id: 'req2', url: 'https://example.com/app.js', resourceType: Common.ResourceType.resourceTypes.Script},
+      ],
+      args: untrustedArgs({resourceTypes: null}),
+      expectedResult: `origin: https://example.com (omitted from same-origin /... URLs)
+id;type;url;status;duration;size
+req1;document;/;200;0\xA0s;0.0\xA0kB
+req2;script;/app.js;200;0\xA0s;0.0\xA0kB`,
+      expectedWidgetIndices: [0, 1],
+    },
+    {
+      name: 'filters by a single resourceTypes value',
+      requestSpecs: [
+        {id: 'req1', url: 'https://example.com/', resourceType: Common.ResourceType.resourceTypes.Document},
+        {id: 'req2', url: 'https://example.com/app.js', resourceType: Common.ResourceType.resourceTypes.Script},
+        {id: 'req3', url: 'https://example.com/api/data', resourceType: Common.ResourceType.resourceTypes.Fetch},
+      ],
+      args: {resourceTypes: ['fetch']},
+      expectedResult: `origin: https://example.com (omitted from same-origin /... URLs)
+id;type;url;status;duration;size
+req3;fetch;/api/data;200;0\xA0s;0.0\xA0kB`,
+      expectedWidgetIndices: [2],
+    },
+    {
+      name: 'filters by multiple resourceTypes case-insensitively',
+      requestSpecs: [
+        {id: 'req1', url: 'https://example.com/', resourceType: Common.ResourceType.resourceTypes.Document},
+        {id: 'req2', url: 'https://example.com/legacy', resourceType: Common.ResourceType.resourceTypes.XHR},
+        {id: 'req3', url: 'https://example.com/api/data', resourceType: Common.ResourceType.resourceTypes.Fetch},
+        {
+          id: 'req4',
+          url: 'https://example.com/captions.vtt',
+          resourceType: Common.ResourceType.resourceTypes.TextTrack,
+        },
+        {id: 'req5', url: 'https://example.com/logo.png', resourceType: Common.ResourceType.resourceTypes.Image},
+      ],
+      args: {resourceTypes: ['XHR', ' Fetch ', 'texttrack']},
+      expectedResult: `origin: https://example.com (omitted from same-origin /... URLs)
+id;type;url;status;duration;size
+req2;xhr;/legacy;200;0\xA0s;0.0\xA0kB
+req3;fetch;/api/data;200;0\xA0s;0.0\xA0kB
+req4;texttrack;/captions.vtt;200;0\xA0s;0.0\xA0kB`,
+      expectedWidgetIndices: [1, 2, 3],
+    },
+  ];
+
+  for (const testCase of filterCases) {
+    it(testCase.name, async () => {
+      const requests = testCase.requestSpecs.map(spec => createTypedRequest(spec.id, spec.url, spec.resourceType));
+      networkLog.requests.returns(requests);
+
+      const tool = new AiAssistance.ListNetworkRequests.ListNetworkRequestsTool(networkLog);
+      const response = await tool.handler(testCase.args, createEstablishedOriginContext());
+      assertIsResult(response);
+
+      assert.strictEqual(response.result, testCase.expectedResult);
+      assert.deepEqual(response.widgets, [{
+                         name: 'NETWORK_REQUESTS_LIST',
+                         data: {
+                           requests: testCase.expectedWidgetIndices.map(index => requests[index]),
+                         },
+                       }]);
+    });
+  }
+
+  it('returns recorded type counts sorted by count and code unit when filter matches zero requests', async () => {
+    const script1 = createTypedRequest('req1', 'https://example.com/a.js', Common.ResourceType.resourceTypes.Script);
+    const script2 = createTypedRequest('req2', 'https://example.com/b.js', Common.ResourceType.resourceTypes.Script);
+    const image1 = createTypedRequest('req3', 'https://example.com/logo.png', Common.ResourceType.resourceTypes.Image);
+    const fetch1 = createTypedRequest('req4', 'https://example.com/api/data', Common.ResourceType.resourceTypes.Fetch);
+    networkLog.requests.returns([script1, script2, image1, fetch1]);
+
+    const tool = new AiAssistance.ListNetworkRequests.ListNetworkRequestsTool(networkLog);
+    const response = await tool.handler({resourceTypes: ['media']}, createEstablishedOriginContext());
+    assertIsResult(response);
+
+    assert.strictEqual(
+        response.result,
+        'No network requests matched resourceTypes [media]. Recorded types for this origin: script (2), fetch (1), image (1). Omit resourceTypes or filter by one of the recorded types to inspect them.');
+    assert.notProperty(response, 'widgets');
+  });
+
+  it('excludes cross-origin requests from resourceTypes filter and recorded type counts', async () => {
+    const script1 = createTypedRequest('req1', 'https://example.com/a.js', Common.ResourceType.resourceTypes.Script);
+    const fetch1 = createTypedRequest('req2', 'https://example.com/api/data', Common.ResourceType.resourceTypes.Fetch);
+    const crossOriginMedia = createNetworkRequest({
+      requestId: 'req3',
+      url: 'https://another.com/video.mp4',
+      documentURL: 'https://another.com/',
+      statusCode: 200,
+      resourceType: Common.ResourceType.resourceTypes.Media,
+    });
+    const crossOriginFont = createNetworkRequest({
+      requestId: 'req4',
+      url: 'https://another.com/font.woff2',
+      documentURL: 'https://another.com/',
+      statusCode: 200,
+      resourceType: Common.ResourceType.resourceTypes.Font,
+    });
+    networkLog.requests.returns([script1, fetch1, crossOriginMedia, crossOriginFont]);
+
+    const tool = new AiAssistance.ListNetworkRequests.ListNetworkRequestsTool(networkLog);
+    const response = await tool.handler({resourceTypes: ['media']}, createEstablishedOriginContext());
+    assertIsResult(response);
+
+    assert.strictEqual(
+        response.result,
+        'No network requests matched resourceTypes [media]. Recorded types for this origin: fetch (1), script (1). Omit resourceTypes or filter by one of the recorded types to inspect them.');
+    assert.notProperty(response, 'widgets');
+  });
+
+  it('returns validation error for unknown or source-map resourceTypes', async () => {
+    const tool = new AiAssistance.ListNetworkRequests.ListNetworkRequestsTool(networkLog);
+    const response =
+        await tool.handler({resourceTypes: ['fetch', 'bogus', 'sm-script']}, createEstablishedOriginContext());
+    assertIsError(response);
+
+    const [prefix, validValues] = response.error.split('Valid values: ');
+    assert.strictEqual(prefix, 'Invalid resourceTypes: bogus, sm-script. ');
+    assert.include(validValues, 'texttrack');
+    assert.notInclude(validValues, 'sm-script');
+  });
+
+  it('returns validation error when resourceTypes is a string instead of an array', async () => {
+    const tool = new AiAssistance.ListNetworkRequests.ListNetworkRequestsTool(networkLog);
+    const response = await tool.handler(untrustedArgs({resourceTypes: 'fetch'}), createEstablishedOriginContext());
+    assertIsError(response);
+
+    const [prefix, validValues] = response.error.split('Valid values: ');
+    assert.strictEqual(prefix, 'Invalid resourceTypes: expected an array of strings. ');
+    assert.include(validValues, 'fetch');
+    assert.notInclude(validValues, 'sm-script');
+  });
+
+  it('returns validation error when resourceTypes is a number instead of an array', async () => {
+    const tool = new AiAssistance.ListNetworkRequests.ListNetworkRequestsTool(networkLog);
+    const response = await tool.handler(untrustedArgs({resourceTypes: 123}), createEstablishedOriginContext());
+    assertIsError(response);
+
+    const [prefix, validValues] = response.error.split('Valid values: ');
+    assert.strictEqual(prefix, 'Invalid resourceTypes: expected an array of strings. ');
+    assert.include(validValues, 'fetch');
+    assert.notInclude(validValues, 'sm-script');
+  });
+
+  it('deduplicates and formats non-string, blank, and control-character resourceTypes errors', async () => {
+    const tool = new AiAssistance.ListNetworkRequests.ListNetworkRequestsTool(networkLog);
+    const response = await tool.handler(untrustedArgs({resourceTypes: ['', '   ', 'bogus', 'bogus', 'foo\nbar', null]}),
+                                        createEstablishedOriginContext());
+    assertIsError(response);
+
+    const [prefix, validValues] = response.error.split('Valid values: ');
+    assert.strictEqual(prefix, 'Invalid resourceTypes: "", "   ", bogus, "foo\\nbar", null. ');
+    assert.include(validValues, 'texttrack');
+  });
+
+  it('prioritizes origin lock error over invalid resourceTypes', async () => {
+    const tool = new AiAssistance.ListNetworkRequests.ListNetworkRequestsTool(networkLog);
+    const context = {
+      getOriginLock: (): AiAssistance.Tool.OriginLockState => ({status: 'BLOCKED_BY_NAVIGATION'}),
+    };
+
+    const response = await tool.handler({resourceTypes: ['bogus']}, context);
+    assertIsError(response, 'Cross-origin access blocked due to navigation.');
+  });
+
+  it('formats displayInfoFromArgs as unfiltered when resourceTypes is omitted or empty', () => {
+    const tool = new AiAssistance.ListNetworkRequests.ListNetworkRequestsTool(networkLog);
+
+    assert.deepEqual(tool.displayInfoFromArgs(), {
+      title: 'Listing network requests',
+      action: 'listNetworkRequests()',
+    });
+    assert.deepEqual(tool.displayInfoFromArgs({}), {
+      title: 'Listing network requests',
+      action: 'listNetworkRequests()',
+    });
+    assert.deepEqual(tool.displayInfoFromArgs({resourceTypes: []}), {
+      title: 'Listing network requests',
+      action: 'listNetworkRequests()',
+    });
+  });
+
+  it('formats displayInfoFromArgs with normalized deduplicated resourceTypes', () => {
+    const tool = new AiAssistance.ListNetworkRequests.ListNetworkRequestsTool(networkLog);
+
+    assert.deepEqual(tool.displayInfoFromArgs({resourceTypes: ['Fetch', ' xhr ', 'fetch']}), {
+      title: 'Listing network requests (fetch, xhr)',
+      action: 'listNetworkRequests({resourceTypes: ["fetch","xhr"]})',
+    });
+  });
+
+  it('sanitizes malformed and control-character resourceTypes in displayInfoFromArgs', () => {
+    const tool = new AiAssistance.ListNetworkRequests.ListNetworkRequestsTool(networkLog);
+
+    assert.deepEqual(tool.displayInfoFromArgs(untrustedArgs({resourceTypes: 'fetch'})), {
+      title: 'Listing network requests',
+      action: 'listNetworkRequests()',
+    });
+    assert.deepEqual(tool.displayInfoFromArgs(untrustedArgs({resourceTypes: [null, 'fetch']})), {
+      title: 'Listing network requests (fetch)',
+      action: 'listNetworkRequests({resourceTypes: ["fetch"]})',
+    });
+    assert.deepEqual(tool.displayInfoFromArgs(untrustedArgs({resourceTypes: ['fetch\nbar']})), {
+      title: 'Listing network requests (fetchbar)',
+      action: 'listNetworkRequests({resourceTypes: ["fetchbar"]})',
+    });
   });
 });

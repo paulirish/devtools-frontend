@@ -20,12 +20,14 @@ import {
   assertScreenshot,
   dispatchClickEvent,
   dispatchKeyDownEvent,
+  getEventPromise,
   renderElementIntoDOM,
   setColorScheme,
 } from '../../testing/DOMHelpers.js';
 import {
   describeWithEnvironment,
 } from '../../testing/EnvironmentHelpers.js';
+import {expectCall} from '../../testing/ExpectStubCall.js';
 import {setupLocaleHooks} from '../../testing/LocaleHelpers.js';
 import {MockDebuggerBackend} from '../../testing/MockScopeChain.js';
 import {setupRuntimeHooks} from '../../testing/RuntimeHelpers.js';
@@ -99,7 +101,6 @@ function createStubBreakpointManagerAndSettings() {
     syncedStorage: dummyStorage,
     globalStorage: dummyStorage,
     localStorage: dummyStorage,
-    settingRegistrations: Common.SettingRegistration.getRegisteredSettings(),
     console: Common.Console.Console.instance(),
   });
   return {breakpointManager, settings};
@@ -318,7 +319,8 @@ function checkCodeSnippet(
   assert.strictEqual(snippetElement.textContent, breakpointItem.codeSnippet);
 }
 
-function checkCheckboxState(checkbox: HTMLInputElement, breakpointItem: Sources.BreakpointsView.BreakpointItem): void {
+function checkCheckboxState(checkbox: UI.UIUtils.CheckboxLabel,
+                            breakpointItem: Sources.BreakpointsView.BreakpointItem): void {
   const checked = checkbox.checked;
   const indeterminate = checkbox.indeterminate;
   if (breakpointItem.status === Sources.BreakpointsView.BreakpointStatus.INDETERMINATE) {
@@ -723,13 +725,7 @@ describe('BreakpointsSidebarController', () => {
 
     target = backend.createTarget();
 
-    Breakpoints.BreakpointManager.BreakpointManager.instance({
-      forceNew: true,
-      targetManager: backend.universe.targetManager,
-      workspace: backend.universe.workspace,
-      debuggerWorkspaceBinding: backend.universe.debuggerWorkspaceBinding,
-      settings: backend.universe.settings,
-    });
+    sinon.stub(Breakpoints.BreakpointManager.BreakpointManager, 'instance').returns(backend.universe.breakpointManager);
   });
 
   function setupBreakpointResponder(url: string = 'test.js', lineNumber: number = 0) {
@@ -986,6 +982,7 @@ describe('BreakpointsView', () => {
   setupLocaleHooks();
 
   let backend: MockDebuggerBackend;
+  let breakpointManagerInstanceStub: sinon.SinonStub;
 
   beforeEach(() => {
     backend = new MockDebuggerBackend();
@@ -996,13 +993,8 @@ describe('BreakpointsView', () => {
     sinon.stub(SDK.TargetManager.TargetManager, 'instance').returns(backend.universe.targetManager);
     sinon.stub(Common.Settings.Settings, 'instance').returns(backend.universe.settings);
 
-    Breakpoints.BreakpointManager.BreakpointManager.instance({
-      forceNew: true,
-      targetManager: backend.universe.targetManager,
-      workspace: backend.universe.workspace,
-      debuggerWorkspaceBinding: backend.universe.debuggerWorkspaceBinding,
-      settings: backend.universe.settings,
-    });
+    breakpointManagerInstanceStub = sinon.stub(Breakpoints.BreakpointManager.BreakpointManager, 'instance')
+                                        .returns(backend.universe.breakpointManager);
   });
 
   it('correctly expands breakpoint groups', async () => {
@@ -1033,7 +1025,8 @@ describe('BreakpointsView', () => {
   it('collapses all groups via the group context menu', async () => {
     const {component, data} = await renderMultipleBreakpoints();
     // Let the `toggle` events of the initial render fire first.
-    await new Promise(resolve => setTimeout(resolve, 0));
+    await Promise.all([...component.contentElement.querySelectorAll(EXPANDED_GROUPS_SELECTOR)].map(
+        details => getEventPromise(details, 'toggle')));
     const controller = Sources.BreakpointsView.BreakpointsSidebarController.instance();
     const expandedStateChanged = sinon.stub(controller, 'expandedStateChanged');
     const expandedGroups = data.groups.filter(group => group.expanded);
@@ -1087,9 +1080,9 @@ describe('BreakpointsView', () => {
       const renderedItem = renderedBreakpointItems[i];
       assert.instanceOf(renderedItem, HTMLDivElement);
 
-      const inputElement = renderedItem.querySelector('input');
-      assert.instanceOf(inputElement, HTMLInputElement);
-      checkCheckboxState(inputElement, breakpointItems[i]);
+      const checkboxElement = renderedItem.querySelector('devtools-checkbox');
+      assert.instanceOf(checkboxElement, UI.UIUtils.CheckboxLabel);
+      checkCheckboxState(checkboxElement, breakpointItems[i]);
     }
   });
 
@@ -1189,8 +1182,8 @@ describe('BreakpointsView', () => {
     const renderedItem = component.contentElement.querySelector(BREAKPOINT_ITEM_SELECTOR);
     assert.instanceOf(renderedItem, HTMLDivElement);
 
-    const checkbox = renderedItem.querySelector('input');
-    assert.instanceOf(checkbox, HTMLInputElement);
+    const checkbox = renderedItem.querySelector('devtools-checkbox');
+    assert.instanceOf(checkbox, UI.UIUtils.CheckboxLabel);
     const checked = checkbox.checked;
 
     const controller = Sources.BreakpointsView.BreakpointsSidebarController.instance();
@@ -1225,9 +1218,11 @@ describe('BreakpointsView', () => {
 
     const controller = Sources.BreakpointsView.BreakpointsSidebarController.instance();
     const expandedStateChanged = sinon.stub(controller, 'expandedStateChanged');
+    // The `toggle` event of the details element is dispatched asynchronously.
+    const expandedStateChangedCalled = expectCall(expandedStateChanged);
     renderedGroupName.click();
 
-    await new Promise(resolve => setTimeout(resolve, 0));
+    await expandedStateChangedCalled;
     const group = data.groups[0];
     assert.isTrue(expandedStateChanged.calledOnceWith(group.url, group.expanded));
     assert.notStrictEqual(group.expanded, expandedInitialValue);
@@ -1253,7 +1248,6 @@ describe('BreakpointsView', () => {
     const controller = Sources.BreakpointsView.BreakpointsSidebarController.instance();
     const breakpointsRemoved = sinon.stub(controller, 'breakpointsRemoved');
     removeFileBreakpointsButton.click();
-    // await new Promise(resolve => setTimeout(resolve, 0));
     assert.isTrue(breakpointsRemoved.calledOnceWith(data.groups[0].breakpointItems));
   });
 
@@ -1269,7 +1263,6 @@ describe('BreakpointsView', () => {
     const controller = Sources.BreakpointsView.BreakpointsSidebarController.instance();
     const breakpointsRemoved = sinon.stub(controller, 'breakpointsRemoved');
     removeFileBreakpointsButton.click();
-    // await new Promise(resolve => setTimeout(resolve, 0));
     sinon.assert.calledOnce(breakpointsRemoved);
     assert.deepEqual(breakpointsRemoved.firstCall.firstArg, [data.groups[0].breakpointItems[0]]);
   });
@@ -1286,7 +1279,6 @@ describe('BreakpointsView', () => {
     const controller = Sources.BreakpointsView.BreakpointsSidebarController.instance();
     const breakpointEdited = sinon.stub(controller, 'breakpointEdited');
     editBreakpointButton.click();
-    // await new Promise(resolve => setTimeout(resolve, 0));
     assert.isTrue(breakpointEdited.calledOnceWith(data.groups[0].breakpointItems[0], true));
   });
 
@@ -1330,8 +1322,8 @@ describe('BreakpointsView', () => {
       assert.isNotNull(component.contentElement);
       const firstGroupSummary = component.contentElement.querySelector(SUMMARY_SELECTOR);
       assert.exists(firstGroupSummary);
-      const groupCheckbox = firstGroupSummary.querySelector('input');
-      assert.instanceOf(groupCheckbox, HTMLInputElement);
+      const groupCheckbox = firstGroupSummary.querySelector('devtools-checkbox');
+      assert.instanceOf(groupCheckbox, UI.UIUtils.CheckboxLabel);
 
       assert.isTrue(groupCheckbox.checked);
     });
@@ -1354,8 +1346,8 @@ describe('BreakpointsView', () => {
       assert.isNotNull(component.contentElement);
       const firstGroupSummary = component.contentElement.querySelector(SUMMARY_SELECTOR);
       assert.exists(firstGroupSummary);
-      const groupCheckbox = firstGroupSummary.querySelector('input');
-      assert.instanceOf(groupCheckbox, HTMLInputElement);
+      const groupCheckbox = firstGroupSummary.querySelector('devtools-checkbox');
+      assert.instanceOf(groupCheckbox, UI.UIUtils.CheckboxLabel);
 
       assert.isFalse(groupCheckbox.checked);
     });
@@ -1380,8 +1372,8 @@ describe('BreakpointsView', () => {
       assert.isNotNull(component.contentElement);
       const firstGroupSummary = component.contentElement.querySelector(SUMMARY_SELECTOR);
       assert.exists(firstGroupSummary);
-      const groupCheckbox = firstGroupSummary.querySelector('input');
-      assert.instanceOf(groupCheckbox, HTMLInputElement);
+      const groupCheckbox = firstGroupSummary.querySelector('devtools-checkbox');
+      assert.instanceOf(groupCheckbox, UI.UIUtils.CheckboxLabel);
 
       // Wait until we receive all events fired that notify us of disabled breakpoints.
       const waitForEventPromise = waitForCheckboxToggledEventsWithCheckedUpdate(numBreakpointItems, false);
@@ -1410,8 +1402,8 @@ describe('BreakpointsView', () => {
       assert.isNotNull(component.contentElement);
       const firstGroupSummary = component.contentElement.querySelector(SUMMARY_SELECTOR);
       assert.exists(firstGroupSummary);
-      const groupCheckbox = firstGroupSummary.querySelector('input');
-      assert.instanceOf(groupCheckbox, HTMLInputElement);
+      const groupCheckbox = firstGroupSummary.querySelector('devtools-checkbox');
+      assert.instanceOf(groupCheckbox, UI.UIUtils.CheckboxLabel);
 
       // Wait until we receive all events fired that notify us of enabled breakpoints.
       const waitForEventPromise = waitForCheckboxToggledEventsWithCheckedUpdate(numBreakpointItems, true);
@@ -1459,6 +1451,8 @@ describe('BreakpointsView', () => {
   });
 
   it('initializes data from the controller on construction', async () => {
+    // `setUpTestWithOneBreakpointLocation()` installs its own `BreakpointManager.instance()` stub.
+    breakpointManagerInstanceStub.restore();
     await setUpTestWithOneBreakpointLocation();
     const component = await createAndInitializeBreakpointsView();
     const renderedGroupName = component.contentElement?.querySelector(GROUP_NAME_SELECTOR);
@@ -1541,15 +1535,15 @@ describe('BreakpointsView', () => {
           component.contentElement.querySelector(PAUSE_ON_UNCAUGHT_EXCEPTIONS_SELECTOR);
       assert.exists(pauseOnUncaughtExceptionsItem);
 
-      const pauseOnUncaughtExceptionsCheckbox = pauseOnUncaughtExceptionsItem.querySelector('input');
-      assert.instanceOf(pauseOnUncaughtExceptionsCheckbox, HTMLInputElement);
+      const pauseOnUncaughtExceptionsCheckbox = pauseOnUncaughtExceptionsItem.querySelector('devtools-checkbox');
+      assert.instanceOf(pauseOnUncaughtExceptionsCheckbox, UI.UIUtils.CheckboxLabel);
       assert.isFalse(pauseOnUncaughtExceptionsCheckbox.checked);
 
       const pauseOnCaughtExceptionsItem = component.contentElement?.querySelector(PAUSE_ON_CAUGHT_EXCEPTIONS_SELECTOR);
       assert.exists(pauseOnCaughtExceptionsItem);
 
-      const pauseOnCaughtExceptionsCheckbox = pauseOnUncaughtExceptionsItem.querySelector('input');
-      assert.instanceOf(pauseOnCaughtExceptionsCheckbox, HTMLInputElement);
+      const pauseOnCaughtExceptionsCheckbox = pauseOnCaughtExceptionsItem.querySelector('devtools-checkbox');
+      assert.instanceOf(pauseOnCaughtExceptionsCheckbox, UI.UIUtils.CheckboxLabel);
       assert.isFalse(pauseOnCaughtExceptionsCheckbox.checked);
     });
 
@@ -1561,17 +1555,17 @@ describe('BreakpointsView', () => {
           component.contentElement.querySelector(PAUSE_ON_UNCAUGHT_EXCEPTIONS_SELECTOR);
       assert.exists(pauseOnUncaughtExceptionsItem);
 
-      const pauseOnUncaughtExceptionsCheckbox = pauseOnUncaughtExceptionsItem.querySelector('input');
+      const pauseOnUncaughtExceptionsCheckbox = pauseOnUncaughtExceptionsItem.querySelector('devtools-checkbox');
       assert.exists(pauseOnUncaughtExceptionsCheckbox);
-      assert.instanceOf(pauseOnUncaughtExceptionsCheckbox, HTMLInputElement);
+      assert.instanceOf(pauseOnUncaughtExceptionsCheckbox, UI.UIUtils.CheckboxLabel);
       assert.isTrue(pauseOnUncaughtExceptionsCheckbox.checked);
 
       const pauseOnCaughtExceptionsItem = component.contentElement?.querySelector(PAUSE_ON_CAUGHT_EXCEPTIONS_SELECTOR);
       assert.exists(pauseOnCaughtExceptionsItem);
 
-      const pauseOnCaughtExceptionsCheckbox = pauseOnCaughtExceptionsItem.querySelector('input');
+      const pauseOnCaughtExceptionsCheckbox = pauseOnCaughtExceptionsItem.querySelector('devtools-checkbox');
       assert.exists(pauseOnCaughtExceptionsCheckbox);
-      assert.instanceOf(pauseOnCaughtExceptionsCheckbox, HTMLInputElement);
+      assert.instanceOf(pauseOnCaughtExceptionsCheckbox, UI.UIUtils.CheckboxLabel);
       assert.isFalse(pauseOnCaughtExceptionsCheckbox.checked);
     });
 
@@ -1583,17 +1577,17 @@ describe('BreakpointsView', () => {
           component.contentElement.querySelector(PAUSE_ON_UNCAUGHT_EXCEPTIONS_SELECTOR);
       assert.exists(pauseOnUncaughtExceptionsItem);
 
-      const pauseOnUncaughtExceptionsCheckbox = pauseOnUncaughtExceptionsItem.querySelector('input');
+      const pauseOnUncaughtExceptionsCheckbox = pauseOnUncaughtExceptionsItem.querySelector('devtools-checkbox');
       assert.exists(pauseOnUncaughtExceptionsCheckbox);
-      assert.instanceOf(pauseOnUncaughtExceptionsCheckbox, HTMLInputElement);
+      assert.instanceOf(pauseOnUncaughtExceptionsCheckbox, UI.UIUtils.CheckboxLabel);
       assert.isTrue(pauseOnUncaughtExceptionsCheckbox.checked);
 
       const pauseOnCaughtExceptionsItem = component.contentElement?.querySelector(PAUSE_ON_CAUGHT_EXCEPTIONS_SELECTOR);
       assert.exists(pauseOnCaughtExceptionsItem);
 
-      const pauseOnCaughtExceptionsCheckbox = pauseOnCaughtExceptionsItem.querySelector('input');
+      const pauseOnCaughtExceptionsCheckbox = pauseOnCaughtExceptionsItem.querySelector('devtools-checkbox');
       assert.exists(pauseOnCaughtExceptionsCheckbox);
-      assert.instanceOf(pauseOnCaughtExceptionsCheckbox, HTMLInputElement);
+      assert.instanceOf(pauseOnCaughtExceptionsCheckbox, UI.UIUtils.CheckboxLabel);
       assert.isTrue(pauseOnCaughtExceptionsCheckbox.checked);
     });
 
@@ -1604,8 +1598,8 @@ describe('BreakpointsView', () => {
       const item = component.contentElement.querySelector(PAUSE_ON_UNCAUGHT_EXCEPTIONS_SELECTOR);
       assert.exists(item);
 
-      const checkbox = item.querySelector('input');
-      assert.instanceOf(checkbox, HTMLInputElement);
+      const checkbox = item.querySelector('devtools-checkbox');
+      assert.instanceOf(checkbox, UI.UIUtils.CheckboxLabel);
       const {checked} = checkbox;
 
       const controller = Sources.BreakpointsView.BreakpointsSidebarController.instance();
@@ -1623,8 +1617,8 @@ describe('BreakpointsView', () => {
       const item = component.contentElement.querySelector(PAUSE_ON_CAUGHT_EXCEPTIONS_SELECTOR);
       assert.exists(item);
 
-      const checkbox = item.querySelector('input');
-      assert.instanceOf(checkbox, HTMLInputElement);
+      const checkbox = item.querySelector('devtools-checkbox');
+      assert.instanceOf(checkbox, UI.UIUtils.CheckboxLabel);
       const {checked} = checkbox;
 
       const controller = Sources.BreakpointsView.BreakpointsSidebarController.instance();
@@ -1642,8 +1636,8 @@ describe('BreakpointsView', () => {
       const item = component.contentElement.querySelector(PAUSE_ON_UNCAUGHT_EXCEPTIONS_SELECTOR);
       assert.exists(item);
 
-      const checkbox = item.querySelector('input');
-      assert.instanceOf(checkbox, HTMLInputElement);
+      const checkbox = item.querySelector('devtools-checkbox');
+      assert.instanceOf(checkbox, UI.UIUtils.CheckboxLabel);
       const {checked} = checkbox;
 
       const controller = Sources.BreakpointsView.BreakpointsSidebarController.instance();
@@ -2043,9 +2037,8 @@ describe('BreakpointsView', () => {
       const component = await createPopulatedBreakpointsView();
 
       const conditionalIndicator =
-          component.contentElement.querySelector('.breakpoint-item.conditional-breakpoint > label > .type-indicator');
-      const logpointIndicator =
-          component.contentElement.querySelector('.breakpoint-item.logpoint > label > .type-indicator');
+          component.contentElement.querySelector('.breakpoint-item.conditional-breakpoint > .type-indicator');
+      const logpointIndicator = component.contentElement.querySelector('.breakpoint-item.logpoint > .type-indicator');
       assert.exists(conditionalIndicator);
       assert.exists(logpointIndicator);
 
@@ -2059,9 +2052,8 @@ describe('BreakpointsView', () => {
       const component = await createPopulatedBreakpointsView();
 
       const conditionalIndicator =
-          component.contentElement.querySelector('.breakpoint-item.conditional-breakpoint > label > .type-indicator');
-      const logpointIndicator =
-          component.contentElement.querySelector('.breakpoint-item.logpoint > label > .type-indicator');
+          component.contentElement.querySelector('.breakpoint-item.conditional-breakpoint > .type-indicator');
+      const logpointIndicator = component.contentElement.querySelector('.breakpoint-item.logpoint > .type-indicator');
       assert.exists(conditionalIndicator);
       assert.exists(logpointIndicator);
 
