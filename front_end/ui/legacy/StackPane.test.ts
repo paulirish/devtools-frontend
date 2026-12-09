@@ -3,12 +3,13 @@
 // found in the LICENSE file.
 
 import {assert} from 'chai';
-import {afterEach, beforeEach, it} from 'mocha';
+import {afterEach, beforeEach, describe, it} from 'mocha';
 import sinon from 'sinon';
 
 import type * as Platform from '../../core/platform/platform.js';
 import {renderElementIntoDOM} from '../../testing/DOMHelpers.js';
-import {describeWithEnvironment} from '../../testing/EnvironmentHelpers.js';
+import {setupGlobalTestUniverseHooks} from '../../testing/GlobalUniverseHelpers.js';
+import {setupLocaleHooks} from '../../testing/LocaleHelpers.js';
 import * as Lit from '../lit/lit.js';
 
 import * as UI from './legacy.js';
@@ -35,11 +36,12 @@ class PaneC extends UI.View.SimpleView {
 }
 
 async function waitForSections(): Promise<void> {
-  await new Promise(resolve => setTimeout(resolve, 0));
   await UI.Widget.Widget.allUpdatesComplete;
 }
 
-describeWithEnvironment('StackPane', () => {
+describe('StackPane', () => {
+  setupLocaleHooks();
+  setupGlobalTestUniverseHooks();
   let root: UI.Widget.Widget;
   let container: HTMLElement;
 
@@ -262,8 +264,10 @@ describeWithEnvironment('StackPane', () => {
     assert.exists(locationWidget);
     assert.isTrue(locationWidget.isShowing());
 
+    // `WidgetElement` detaches its widget in a `setTimeout` after it gets disconnected.
+    const clock = sinon.useFakeTimers({toFake: ['setTimeout', 'clearTimeout']});
     devtoolsWidget.remove();
-    await waitForSections();
+    clock.tick(0);
 
     assert.isFalse(locationWidget.isShowing());
   });

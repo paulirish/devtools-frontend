@@ -7,17 +7,25 @@ import {afterEach, beforeEach, describe, it} from 'mocha';
 import sinon from 'sinon';
 
 import * as Common from '../../core/common/common.js';
+import * as Platform from '../../core/platform/platform.js';
 import * as SDK from '../../core/sdk/sdk.js';
+import * as Protocol from '../../generated/protocol.js';
 import * as Logs from '../../models/logs/logs.js';
+import * as NetworkTimeCalculator from '../../models/network_time_calculator/network_time_calculator.js';
+import * as Trace from '../../models/trace/trace.js';
 import * as Tracing from '../../services/tracing/tracing.js';
+import {dispatchClickEvent} from '../../testing/DOMHelpers.js';
 import {
   createTarget,
-  describeWithEnvironment,
   updateHostConfig,
 } from '../../testing/EnvironmentHelpers.js';
+import {spyCall} from '../../testing/ExpectStubCall.js';
+import {registerActions, setupGlobalTestUniverseHooks} from '../../testing/GlobalUniverseHelpers.js';
+import {setupLocaleHooks} from '../../testing/LocaleHelpers.js';
 import {MockCDPConnection} from '../../testing/MockCDPConnection.js';
 import {createNetworkPanelForMockConnection} from '../../testing/NetworkHelpers.js';
 import {createNetworkRequest} from '../../testing/NetworkRequestHelpers.js';
+import {setupRuntimeHooks} from '../../testing/RuntimeHelpers.js';
 import * as RenderCoordinator from '../../ui/components/render_coordinator/render_coordinator.js';
 import * as PerfUI from '../../ui/legacy/components/perf_ui/perf_ui.js';
 import * as UI from '../../ui/legacy/legacy.js';
@@ -26,7 +34,46 @@ import * as PanelUtils from '../utils/utils.js';
 import * as NetworkForward from './forward/forward.js';
 import * as Network from './network.js';
 
-describeWithEnvironment('NetworkPanel', () => {
+function makeScreenshot(ts: number): Trace.Types.Events.Screenshot {
+  return {
+    cat: 'disabled-by-default-devtools.screenshot',
+    name: Trace.Types.Events.Name.SCREENSHOT,
+    ph: Trace.Types.Events.Phase.INSTANT,
+    pid: Trace.Types.Events.ProcessID(1),
+    tid: Trace.Types.Events.ThreadID(1),
+    ts: Trace.Types.Timing.Micro(ts),
+    s: Trace.Types.Events.Scope.GLOBAL,
+    args: {
+      snapshot: `frame-${ts}`,
+      source_id: 1,
+      frame_sequence: ts,
+      expected_display_time: ts,
+    },
+  };
+}
+
+async function recordFilmStrip(
+    recorder: Network.NetworkPanel.FilmStripRecorder,
+    tracingManager: Tracing.TracingManager.TracingManager,
+    events: Trace.Types.Events.Screenshot[],
+    ): Promise<Trace.Extras.FilmStrip.Data> {
+  recorder.startRecording();
+  tracingManager.eventsCollected(events);
+  const filmStripPromise = new Promise<Trace.Extras.FilmStrip.Data>(resolve => {
+    recorder.stopRecording(resolve);
+  });
+  tracingManager.tracingComplete();
+  return await filmStripPromise;
+}
+
+function screenshotTimestamps(filmStrip: Trace.Extras.FilmStrip.Data): number[] {
+  return filmStrip.frames.map(frame => frame.screenshotEvent.ts);
+}
+
+describe('NetworkPanel', () => {
+  setupLocaleHooks();
+  setupGlobalTestUniverseHooks();
+  setupRuntimeHooks();
   let target: SDK.Target.Target;
   let networkPanel: Network.NetworkPanel.NetworkPanel;
 
@@ -137,6 +184,70 @@ describeWithEnvironment('NetworkPanel', () => {
     assert.isFunction(output.openFileSelector);
   });
 
+  it('renders toolbar controls and export menu toggle in DEFAULT_TOOLBAR_VIEW', () => {
+    const target = document.createElement('div');
+    const output: Network.NetworkPanel.ToolbarViewOutput = {};
+    const filterButton = document.createElement('button');
+    const setting = Common.Settings.Settings.instance().createSetting('network-toolbar-test', false);
+    Network.NetworkPanel.DEFAULT_TOOLBAR_VIEW(
+        {
+          isSidebarOpen: false,
+          showSettingsPane: false,
+          showOptionsToGenerateHarWithSensitiveData: true,
+          filterButton,
+          preserveLogSetting: setting,
+          disableCacheSetting: setting,
+          showSettingsPaneSetting: setting,
+          onSearchToggleClick: () => {},
+          onOpenNetworkConditions: () => {},
+          onImportHarClick: () => {},
+          onExportHarSanitized: () => {},
+          onPopulateExportHarMenu: () => {},
+          progress: null,
+        },
+        output,
+        target,
+    );
+    const toolbars = target.querySelectorAll('devtools-toolbar');
+    assert.lengthOf(toolbars, 2);
+    assert.isTrue(toolbars[0].contains(filterButton));
+    assert.isNotNull(target.querySelector('devtools-menu-button'));
+    assert.isNull(target.querySelector('devtools-progress'));
+    assert.isNull(toolbars[1].querySelector('.toolbar-divider'));
+    assert.isFunction(output.focusSearchToggle);
+    assert.isFunction(output.focusAndHighlightThrottling);
+  });
+
+  it('renders export progress indicator and invokes onCancel on canceled event', () => {
+    const target = document.createElement('div');
+    const onCancel = sinon.spy();
+    const setting = Common.Settings.Settings.instance().createSetting('network-toolbar-progress-test', false);
+    Network.NetworkPanel.DEFAULT_TOOLBAR_VIEW(
+        {
+          isSidebarOpen: false,
+          showSettingsPane: false,
+          showOptionsToGenerateHarWithSensitiveData: false,
+          preserveLogSetting: setting,
+          disableCacheSetting: setting,
+          showSettingsPaneSetting: setting,
+          onSearchToggleClick: () => {},
+          onOpenNetworkConditions: () => {},
+          onImportHarClick: () => {},
+          onExportHarSanitized: () => {},
+          onPopulateExportHarMenu: () => {},
+          progress: {title: 'Exporting', worked: 3, totalWork: 10, onCancel},
+        },
+        {},
+        target,
+    );
+    const toolbars = target.querySelectorAll('devtools-toolbar');
+    assert.isNotNull(toolbars[1].querySelector('.toolbar-divider'));
+    const indicator = target.querySelector('devtools-progress');
+    assert.isNotNull(indicator);
+    indicator.dispatchEvent(new Event('canceled'));
+    sinon.assert.calledOnce(onCancel);
+  });
+
   it('toggles overview pane visibility independently of film strip view', () => {
     const showOverviewSetting = Common.Settings.Settings.instance().createSetting('network-log-show-overview', true);
     const showFilmstripSetting =
@@ -178,7 +289,7 @@ describeWithEnvironment('NetworkPanel', () => {
   it('reveals the network throttling select', async () => {
     const showViewStub = sinon.stub(UI.ViewManager.ViewManager.instance(), 'showView').resolves();
     const highlightStub = sinon.stub(PanelUtils.PanelUtils, 'highlightElement');
-    const throttlingSelect = networkPanel.throttlingSelectForTest().element.querySelector('select');
+    const throttlingSelect = networkPanel.element.querySelector<HTMLSelectElement>('select.network-throttling-select');
     assert.isOk(throttlingSelect);
 
     const revealer = new Network.NetworkPanel.NetworkThrottlingRevealer();
@@ -188,9 +299,200 @@ describeWithEnvironment('NetworkPanel', () => {
     assert.strictEqual(document.activeElement, throttlingSelect);
     sinon.assert.calledOnceWithExactly(highlightStub, throttlingSelect);
   });
+
+  it('deletes parsed screenshot traces after each film strip recording', async () => {
+    SDK.TargetManager.TargetManager.instance().setScopeTarget(target);
+    const tracingManager = target.model(Tracing.TracingManager.TracingManager);
+    assert.exists(tracingManager);
+
+    const createModelSpy = sinon.spy(Trace.TraceModel.Model, 'createWithSubsetOfHandlers');
+    const timeCalculator = new NetworkTimeCalculator.NetworkTimeCalculator(true);
+    const filmStripView = new PerfUI.FilmStripView.FilmStripView();
+    const recorder = new Network.NetworkPanel.FilmStripRecorder(timeCalculator, filmStripView);
+
+    sinon.assert.calledOnce(createModelSpy);
+    const traceModel = createModelSpy.firstCall.returnValue;
+
+    const firstFilmStrip = await recordFilmStrip(recorder, tracingManager, [makeScreenshot(1)]);
+    assert.deepEqual(screenshotTimestamps(firstFilmStrip), [1]);
+    assert.strictEqual(traceModel.size(), 0);
+
+    const secondFilmStrip = await recordFilmStrip(recorder, tracingManager, [makeScreenshot(2), makeScreenshot(3)]);
+    assert.deepEqual(screenshotTimestamps(secondFilmStrip), [2, 3]);
+    assert.strictEqual(traceModel.size(), 0);
+  });
 });
 
-describeWithEnvironment('BackendLinking', () => {
+describe('NetworkPanel request details view', () => {
+  setupLocaleHooks();
+  const env = setupGlobalTestUniverseHooks();
+  setupRuntimeHooks();
+
+  let target: SDK.Target.Target;
+  let connection: MockCDPConnection;
+  let networkPanel: Network.NetworkPanel.NetworkPanel;
+
+  beforeEach(async () => {
+    connection = new MockCDPConnection();
+    target = env.universe.createTarget({connection});
+    registerActions([
+      {
+        actionId: 'network.hide-request-details',
+        category: UI.ActionRegistration.ActionCategory.NETWORK,
+        title: () => 'Hide request details' as Platform.UIString.LocalizedString,
+        contextTypes() {
+          return [Network.NetworkPanel.NetworkPanel];
+        },
+        async loadActionDelegate() {
+          return new Network.NetworkPanel.ActionDelegate();
+        },
+      },
+    ]);
+    networkPanel = await createNetworkPanelForMockConnection();
+  });
+
+  afterEach(async () => {
+    networkPanel.detach();
+    for (const activeTarget of env.universe.targetManager.targets()) {
+      activeTarget.dispose('afterEach');
+    }
+    await UI.Widget.Widget.allUpdatesComplete;
+    await RenderCoordinator.done();
+  });
+
+  async function addRequest(
+      requestId: string,
+      type: Protocol.Network.ResourceType,
+      url: string,
+      ): Promise<SDK.NetworkRequest.NetworkRequest> {
+    const networkManager = target.model(SDK.NetworkManager.NetworkManager);
+    assert.exists(networkManager);
+    const requestUrl = Platform.DevToolsPath.urlString`${url}`;
+    connection.dispatchEvent(
+        'Network.requestWillBeSent',
+        {
+          requestId: requestId as Protocol.Network.RequestId,
+          loaderId: 'loaderId' as Protocol.Network.LoaderId,
+          documentURL: requestUrl,
+          request: {
+            url: requestUrl,
+            method: 'GET',
+            headers: {},
+            initialPriority: Protocol.Network.ResourcePriority.High,
+            referrerPolicy: Protocol.Network.RequestReferrerPolicy.StrictOriginWhenCrossOrigin,
+          },
+          timestamp: 1 as Protocol.Network.MonotonicTime,
+          wallTime: 1 as Protocol.Network.TimeSinceEpoch,
+          initiator: {type: Protocol.Network.InitiatorType.Other},
+          redirectHasExtraInfo: false,
+          type,
+        },
+        target.sessionId,
+    );
+    const request = networkManager.requestForId(requestId as Protocol.Network.RequestId);
+    assert.exists(request);
+    await RenderCoordinator.done();
+    return request;
+  }
+
+  function getNetworkItemView(): Network.NetworkItemView.NetworkItemView|null {
+    return networkPanel.networkItemView;
+  }
+
+  async function openRequestDetails(request: SDK.NetworkRequest.NetworkRequest):
+      Promise<Network.NetworkItemView.NetworkItemView> {
+    const node = networkPanel.networkLogView.nodeForRequest(request);
+    assert.exists(node);
+    const nameCell = node.element().querySelector('td');
+    assert.instanceOf(nameCell, HTMLTableCellElement);
+    nameCell.dispatchEvent(new MouseEvent('mousedown', {button: 0, bubbles: true}));
+    await UI.Widget.Widget.allUpdatesComplete;
+    const itemView = getNetworkItemView();
+    assert.isNotNull(itemView);
+    return itemView;
+  }
+
+  async function closeRequestDetailsViaButton(): Promise<void> {
+    const closeButton = networkPanel.element.querySelector('.network-item-view dt-close-button');
+    assert.instanceOf(closeButton, HTMLElement);
+    const hidden = spyCall(networkPanel, 'hideRequestPanel');
+    dispatchClickEvent(closeButton);
+    await hidden;
+    await UI.Widget.Widget.allUpdatesComplete;
+  }
+
+  it('shows and hides NetworkItemView for a selected request', async () => {
+    const request = await addRequest('foo', Protocol.Network.ResourceType.XHR, 'http://example.com/foo');
+    assert.isNull(getNetworkItemView());
+
+    const itemView = await openRequestDetails(request);
+    assert.isTrue(itemView.isShowing());
+    assert.strictEqual(itemView.request(), request);
+    assert.strictEqual(UI.Context.Context.instance().flavor(SDK.NetworkRequest.NetworkRequest), request);
+    assert.isNotNull(networkPanel.element.querySelector('.network-item-view'));
+
+    networkPanel.hideRequestPanel();
+    await UI.Widget.Widget.allUpdatesComplete;
+    assert.isNull(getNetworkItemView());
+    assert.isNull(networkPanel.element.querySelector('.network-item-view'));
+  });
+
+  it('reopens and closes NetworkItemView via the close button', async () => {
+    const request = await addRequest('foo', Protocol.Network.ResourceType.XHR, 'http://example.com/foo');
+
+    const firstItemView = await openRequestDetails(request);
+    assert.isTrue(firstItemView.isShowing());
+
+    await closeRequestDetailsViaButton();
+    assert.isNull(getNetworkItemView());
+    assert.isNull(networkPanel.element.querySelector('.network-item-view'));
+
+    const secondItemView = await openRequestDetails(request);
+    assert.notStrictEqual(secondItemView, firstItemView);
+    assert.isTrue(secondItemView.isShowing());
+
+    await closeRequestDetailsViaButton();
+    assert.isNull(getNetworkItemView());
+  });
+
+  it('hides NetworkItemView when resource type filter changes', async () => {
+    const docRequest = await addRequest('doc', Protocol.Network.ResourceType.Document, 'http://example.com/page.html');
+    const xhrRequest = await addRequest('xhr', Protocol.Network.ResourceType.XHR, 'http://example.com/data.json');
+
+    const firstItemView = await openRequestDetails(xhrRequest);
+    assert.isTrue(firstItemView.isShowing());
+
+    const xhrCategoryTitle = Common.ResourceType.resourceTypes.XHR.category().title();
+    const xhrFilterOption =
+        networkPanel.element.querySelector(`.filter-bitset-filter [role="option"][title="${xhrCategoryTitle}"]`);
+    assert.instanceOf(xhrFilterOption, HTMLElement);
+    dispatchClickEvent(xhrFilterOption);
+    assert.strictEqual(xhrFilterOption.getAttribute('aria-selected'), 'true');
+    assert.isNull(getNetworkItemView());
+
+    const docNode = networkPanel.networkLogView.nodeForRequest(docRequest);
+    const xhrNode = networkPanel.networkLogView.nodeForRequest(xhrRequest);
+    assert.exists(docNode);
+    assert.exists(xhrNode);
+    assert.isTrue(Network.NetworkLogView.isRequestFilteredOut(docNode));
+    assert.isFalse(Network.NetworkLogView.isRequestFilteredOut(xhrNode));
+
+    const secondItemView = await openRequestDetails(xhrRequest);
+    assert.isTrue(secondItemView.isShowing());
+
+    const allFilterOption = networkPanel.element.querySelector('.filter-bitset-filter [role="option"].all');
+    assert.instanceOf(allFilterOption, HTMLElement);
+    dispatchClickEvent(allFilterOption);
+    assert.strictEqual(allFilterOption.getAttribute('aria-selected'), 'true');
+    assert.isNull(getNetworkItemView());
+    assert.isFalse(Network.NetworkLogView.isRequestFilteredOut(docNode));
+    assert.isFalse(Network.NetworkLogView.isRequestFilteredOut(xhrNode));
+  });
+});
+
+describe('BackendLinking', () => {
+  setupGlobalTestUniverseHooks();
+  setupRuntimeHooks();
   let setting: Common.Settings.Setting<NetworkForward.BackendLinking.BackendLinkingRule[]>;
   let backendLinking: Network.NetworkPanel.BackendLinking;
 

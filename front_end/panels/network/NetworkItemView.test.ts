@@ -3,16 +3,16 @@
 // found in the LICENSE file.
 
 import {assert} from 'chai';
-import {beforeEach, it} from 'mocha';
+import {beforeEach, describe, it} from 'mocha';
 import sinon from 'sinon';
 
 import * as Common from '../../core/common/common.js';
 import * as SDK from '../../core/sdk/sdk.js';
 import * as NetworkTimeCalculator from '../../models/network_time_calculator/network_time_calculator.js';
 import {raf, renderElementIntoDOM} from '../../testing/DOMHelpers.js';
-import {describeWithEnvironment} from '../../testing/EnvironmentHelpers.js';
+import {setupGlobalTestUniverseHooks} from '../../testing/GlobalUniverseHelpers.js';
+import {setupLocaleHooks} from '../../testing/LocaleHelpers.js';
 import {createNetworkRequest} from '../../testing/NetworkRequestHelpers.js';
-import {setUpEnvironment} from '../../testing/OverridesHelpers.js';
 import {createViewFunctionStub} from '../../testing/ViewFunctionHelpers.js';
 import * as UI from '../../ui/legacy/legacy.js';
 
@@ -30,10 +30,9 @@ function createNetworkItemView(request?: SDK.NetworkRequest.NetworkRequest) {
   return {networkItemView, view};
 }
 
-describeWithEnvironment('NetworkItemView', () => {
-  beforeEach(() => {
-    setUpEnvironment();
-  });
+describe('NetworkItemView', () => {
+  setupLocaleHooks();
+  setupGlobalTestUniverseHooks();
 
   it('reveals header in RequestHeadersView', async () => {
     const revealHeader = sinon.stub();
@@ -50,11 +49,12 @@ describeWithEnvironment('NetworkItemView', () => {
   });
 });
 
-describeWithEnvironment('NetworkItemView', () => {
+describe('NetworkItemView', () => {
+  setupLocaleHooks();
+  setupGlobalTestUniverseHooks();
   let request: SDK.NetworkRequest.NetworkRequest;
 
   beforeEach(async () => {
-    setUpEnvironment();
     request = createNetworkRequest({
       url: 'https://www.example.com',
       statusCode: 200,

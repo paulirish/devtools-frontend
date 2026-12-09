@@ -20,6 +20,7 @@ import {
   waitForCSSPropertyValue,
   waitForElementsStyleSection,
 } from '../helpers/elements-helpers.js';
+import {openFileWithQuickOpen} from '../helpers/quick_open-helpers.js';
 import {setIgnoreListPattern, togglePreferenceInSettingsTab} from '../helpers/settings-helpers.js';
 import {
   addBreakpointForLine,
@@ -28,6 +29,7 @@ import {
   getCallFrameNames,
   getValuesForScope,
   isBreakpointSet,
+  isEqualOrAbbreviation,
   openFileInEditor,
   openSourceCodeEditorForFile,
   openSourcesPanel,
@@ -334,6 +336,167 @@ describe('The Sources Tab', function() {
     await devToolsPage.click(RESUME_BUTTON);
     await scriptEvaluation;
   });
+
+  it('sets breakpoints in source-mapped scripts and resolves paused call stack frames',
+     async ({devToolsPage, inspectedPage}) => {
+       const longBarId = `ba${'r'.repeat(449)}`;
+       const addElementsSource = [
+         'function addElements()',
+         '{',
+         '    var button = document.createElement(\'button\');',
+         '    button.id = \'test\';',
+         '    button.addEventListener(\'click\', handleClick, true);',
+         '    document.body.appendChild(button);',
+         '',
+         '    var bar = document.createElement(\'div\');',
+         `    bar.id = '${longBarId}';`,
+         '    document.body.appendChild(bar);',
+         '}',
+         '',
+         'function handleClick(event)',
+         '{',
+         '    var handler = new ClickHandler();',
+         '    handler.handle(event);',
+         '}',
+       ].join('\n');
+       const source2Source = [
+         'function ClickHandler()',
+         '{',
+         '}',
+         '',
+         'ClickHandler.prototype.handle = function(event)',
+         '{',
+         '    console.log(\'button clicked!\');',
+         '}',
+       ].join('\n');
+       const sourceMap = {
+         version: 3,
+         file: 'compiled-2.js',
+         sourceRoot: '',
+         sources: ['add-elements.js', 'source2.js'],
+         sourcesContent: [addElementsSource, source2Source],
+         names: [],
+         mappings: [
+           'AAAA;IAEI,IAAI,MAAM,GAAG,QAAQ,CAAC,aAAa,CAAC,QAAQ,CAAC,CAAC;',
+           'IAC9C,MAAM,CAAC,EAAE,GAAG,MAAM,CAAC;',
+           'IACnB,MAAM,CAAC,gBAAgB,CAAC,OAAO,EAAE,WAAW,EAAE,IAAI,CAAC,CAAC;',
+           'IACpD,QAAQ,CAAC,IAAI,CAAC,WAAW,CAAC,MAAM,CAAC,CAAC;',
+           'IAElC,IAAI,GAAG,GAAG,QAAQ,CAAC,aAAa,CAAC,KAAK,CAAC,CAAC;',
+           'IACxC,GAAG,CAAC,EAAE,GAAG,ocAAoc,CAAC;',
+           'IAC9c,QAAQ,CAAC,IAAI,CAAC,WAAW,CAAC,GAAG,CAAC,CAAC;',
+           'AACnC,CAAC;AAED,qBAAqB,KAAK;',
+           'IAEtB,IAAI,OAAO,GAAG,IAAI,YAAY,EAAE,CAAC;',
+           'IACjC,OAAO,CAAC,MAAM,CAAC,KAAK,CAAC,CAAC;',
+           'AAC1B,CAAC;AChBD;AAEA,CAAC;AAED,YAAY,CAAC,SAAS,CAAC,MAAM,GAAG,UAAS,KAAK;',
+           'IAE1C,OAAO,CAAC,GAAG,CAAC,iBAAiB,CAAC,CAAC;',
+           'AACnC,CAAC,CAAA',
+         ].join(''),
+       };
+       const encodedSourceMap = Buffer.from(JSON.stringify(sourceMap)).toString('base64');
+       const compiledScript = [
+         'function addElements() {',
+         '    var button = document.createElement(\'button\');',
+         '    button.id = \'test\';',
+         '    button.addEventListener(\'click\', handleClick, true);',
+         '    document.body.appendChild(button);',
+         '    var bar = document.createElement(\'div\');',
+         `    bar.id = '${longBarId}';`,
+         '    document.body.appendChild(bar);',
+         '}',
+         'function handleClick(event) {',
+         '    var handler = new ClickHandler();',
+         '    handler.handle(event);',
+         '}',
+         'function ClickHandler() {',
+         '}',
+         'ClickHandler.prototype.handle = function (event) {',
+         '    console.log(\'button clicked!\');',
+         '};',
+         '//# sourceURL=compiled-2.js',
+         `//# sourceMappingURL=data:application/json;base64,${encodedSourceMap}`,
+       ].join('\n');
+       const clickDriverScript = [
+         'function clickButton()',
+         '{',
+         '    document.getElementById(\'test\').click();',
+         '}',
+         '//# sourceURL=compiler-source-mapping-debug.js',
+       ].join('\n');
+
+       await inspectedPage.goToResource('empty.html');
+       await openSourcesPanel(devToolsPage);
+
+       await waitForSourceFiles(devToolsPage, SourceFileEvents.ADDED_TO_SOURCE_TREE,
+                                files => files.some(f => f.endsWith('add-elements.js')), async () => {
+                                  await inspectedPage.evaluate((compiled, driver) => {
+                                    for (const code of [compiled, driver]) {
+                                      const script = document.createElement('script');
+                                      script.textContent = code;
+                                      document.head.appendChild(script);
+                                    }
+                                    (window as unknown as {addElements: () => void}).addElements();
+                                  }, compiledScript, clickDriverScript);
+                                });
+
+       await openFileWithQuickOpen(devToolsPage, 'add-elements.js', 0);
+       const content = await retrieveCodeMirrorEditorContent(devToolsPage);
+       assert.include(content.join('\n'), 'var handler = new ClickHandler();');
+
+       await addBreakpointForLine(devToolsPage, 15);
+       await inspectedPage.evaluate('setTimeout(clickButton, 0)');
+
+       await devToolsPage.waitFor(PAUSE_INDICATOR_SELECTOR);
+
+       const frames = await devToolsPage.waitForFunction(async () => {
+         const names = await getCallFrameNames(devToolsPage);
+         const locationElements =
+             await devToolsPage.$$('.call-frame-item:not([hidden]):not(.hidden) .call-frame-location');
+         try {
+           if (names.length < 2 || locationElements.length < 2) {
+             return undefined;
+           }
+           const locations = await Promise.all(locationElements.slice(0, 2).map(
+               el => el.evaluate(n => ({text: n.textContent ?? '', title: n.getAttribute('title') ?? ''}))));
+           if (locations[0].text.startsWith('compiled-2.js:')) {
+             return undefined;
+           }
+           return {names: names.slice(0, 2), locations};
+         } finally {
+           await Promise.all(locationElements.map(el => el.dispose()));
+         }
+       });
+       assert.deepEqual(frames.names, ['handleClick', 'clickButton']);
+       assert.deepEqual(frames.locations[0], {text: 'add-elements.js:15', title: 'add-elements.js:15'});
+       assert.strictEqual(frames.locations[1].title, 'compiler-source-mapping-debug.js:3');
+       assert.isTrue(
+           isEqualOrAbbreviation(frames.locations[1].text, 'compiler-source-mapping-debug.js:3'),
+           `Unexpected abbreviated frame location "${frames.locations[1].text}"`,
+       );
+
+       const executionLine = await devToolsPage.waitForFunction(async () => {
+         const element = await devToolsPage.$('.cm-executionLine');
+         if (!element) {
+           return undefined;
+         }
+         try {
+           return await element.evaluate(line => {
+             const index = [...line.parentElement?.childNodes || []].indexOf(line);
+             const lineNumbers = line.closest('.cm-editor')?.querySelector('.cm-lineNumbers');
+             const lineNumber = Number(lineNumbers?.childNodes[index + 1]?.textContent);
+             return lineNumber ? {lineNumber, text: line.textContent ?? ''} : undefined;
+           });
+         } finally {
+           await element.dispose();
+         }
+       });
+       assert.deepEqual(executionLine, {
+         lineNumber: 15,
+         text: '    var handler = new ClickHandler();',
+       });
+
+       await devToolsPage.click(RESUME_BUTTON);
+       await devToolsPage.waitForNone(PAUSE_INDICATOR_SELECTOR);
+     });
 
   it('automatically ignore-lists third party code from source maps', async ({devToolsPage, inspectedPage}) => {
     await openSourceCodeEditorForFile(devToolsPage, inspectedPage, 'webpack-main.js', 'webpack-index.html');
@@ -700,13 +863,13 @@ describe('The Sources Tab', function() {
   });
 });
 
+async function readSourcesTreeExcludingPuppeteer(devToolsPage: DevToolsPage): Promise<string[]> {
+  const tree = await readSourcesTreeView(devToolsPage);
+  return tree.filter(item => !item.startsWith('pptr:'));
+}
+
 describe('The Sources Tab', () => {
   setup({devToolsSettings: {'css-source-maps-enabled': true}});
-
-  async function readSourcesTreeExcludingPuppeteer(devToolsPage: DevToolsPage): Promise<string[]> {
-    const tree = await readSourcesTreeView(devToolsPage);
-    return tree.filter(item => !item.startsWith('pptr:'));
-  }
 
   it('adds and removes CSS sourcemap sources when toggling CSS source maps setting',
      async ({devToolsPage, inspectedPage}) => {
@@ -786,6 +949,82 @@ describe('The Sources Tab', () => {
          return tree.includes('sourcemap-origin.scss') && tree.includes('sourcemap-style-2.scss');
        });
        assert.deepEqual(await readSourcesTreeExcludingPuppeteer(devToolsPage), expectedTreeWithSourceMaps);
+     });
+});
+
+describe('JavaScript source maps setting', () => {
+  setup({devToolsSettings: {'js-source-maps-enabled': true}});
+
+  async function waitForSourcesTreeExcludingPuppeteer(devToolsPage: DevToolsPage, expectedTree: string[]) {
+    await devToolsPage.waitForFunction(async () => {
+      const tree = await readSourcesTreeExcludingPuppeteer(devToolsPage);
+      if (tree.length !== expectedTree.length) {
+        return false;
+      }
+      return tree.every((item, index) => item === expectedTree[index]);
+    });
+    assert.deepEqual(await readSourcesTreeExcludingPuppeteer(devToolsPage), expectedTree);
+  }
+
+  it('adds and removes JavaScript sourcemap sources when toggling JavaScript source maps setting',
+     async ({devToolsPage, inspectedPage}) => {
+       await inspectedPage.goToResource('empty.html');
+       await openSourcesPanel(devToolsPage);
+
+       await waitForSourceFiles(
+           devToolsPage,
+           SourceFileEvents.ADDED_TO_SOURCE_TREE,
+           files => files.some(file => file.endsWith('sourcemap-script.js')) &&
+               files.some(file => file.endsWith('sourcemap-typescript.ts')),
+           async () => {
+             await inspectedPage.evaluate(() => {
+               const sourceMap = JSON.stringify({
+                 version: 3,
+                 file: 'sourcemap-script.js',
+                 sourceRoot: '',
+                 sources: ['sourcemap-typescript.ts'],
+                 names: [],
+                 mappings: 'AAAA',
+               });
+               const script = document.createElement('script');
+               script.textContent = 'window.foo = console.log.bind(console, \'foo\');\n' +
+                   `//# sourceURL=${location.origin}/test/e2e/resources/sources/sourcemap-script.js\n` +
+                   `//# sourceMappingURL=data:application/json;charset=utf-8,${encodeURIComponent(sourceMap)}`;
+               document.head.appendChild(script);
+             });
+           },
+       );
+
+       await expandSourceTreeItem(devToolsPage, '[aria-label="top, frame"]');
+       await expandSourceTreeItem(devToolsPage, `[aria-label="localhost:${inspectedPage.serverPort}, domain"]`);
+       await expandSourceTreeItem(devToolsPage, '[aria-label="test/e2e/resources, nw-folder"]');
+       await expandSourceTreeItem(devToolsPage, '[aria-label="sources, nw-folder"]');
+
+       const expectedTreeWithSourceMaps = [
+         'top',
+         'localhost:XXXX',
+         'test/e2e/resources',
+         'sources',
+         'sourcemap-script.js',
+         'sourcemap-typescript.ts',
+         'empty.html',
+       ];
+       const expectedTreeWithoutSourceMaps = [
+         'top',
+         'localhost:XXXX',
+         'test/e2e/resources',
+         'sources',
+         'sourcemap-script.js',
+         'empty.html',
+       ];
+
+       await waitForSourcesTreeExcludingPuppeteer(devToolsPage, expectedTreeWithSourceMaps);
+
+       await togglePreferenceInSettingsTab(devToolsPage, 'JavaScript source maps', false);
+       await waitForSourcesTreeExcludingPuppeteer(devToolsPage, expectedTreeWithoutSourceMaps);
+
+       await togglePreferenceInSettingsTab(devToolsPage, 'JavaScript source maps', true);
+       await waitForSourcesTreeExcludingPuppeteer(devToolsPage, expectedTreeWithSourceMaps);
      });
 });
 

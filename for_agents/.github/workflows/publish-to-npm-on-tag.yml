@@ -1,0 +1,62 @@
+name: publish-on-tag
+
+on:
+  push:
+    tags:
+      - 'chrome-devtools-mcp-v*'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  publish-to-npm:
+    runs-on: ubuntu-latest
+    permissions:
+      id-token: write # Required for OIDC
+      contents: read
+    steps:
+      - name: Check out mirror commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: mirror
+          fetch-depth: 1
+
+      - name: Set up Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: 'mirror/.nvmrc'
+          registry-url: 'https://registry.npmjs.org'
+
+      # Ensure npm 11.5.1 or later is installed for OIDC Trusted Publishing
+      - name: Update npm
+        run: npm install -g npm@latest
+
+      - name: Check out and build DevTools Frontend
+        shell: bash
+        run: node mirror/scripts/setup-devtools-frontend.ts --gn-args=is_debug=false
+
+      - name: Stage npm package
+        shell: bash
+        run: node mirror/scripts/stage-npm-package.ts --devtools-dir=devtools-frontend --dest=mirror
+
+      - name: Verify npm package
+        working-directory: mirror
+        run: npm run verify-npm-package
+
+      - name: Publish chrome-devtools-mcp
+        working-directory: mirror
+        run: npm publish --provenance --access public
+
+      - name: Publish chrome-devtools
+        working-directory: mirror
+        run: |
+          node --input-type=module --eval '
+            import * as fs from "node:fs/promises";
+            const json = await fs.readFile("package.json", "utf8");
+            const pkg = JSON.parse(json);
+            pkg.name = "chrome-devtools";
+            await fs.writeFile("package.json", JSON.stringify(pkg, null, 2) + "\n");
+          '
+          echo 'This is the **Chrome DevTools for agents** package. Docs: https://github.com/ChromeDevTools/chrome-devtools-mcp' > README.md
+          npm publish --provenance --access public

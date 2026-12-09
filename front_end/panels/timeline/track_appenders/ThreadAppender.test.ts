@@ -7,15 +7,14 @@ import {afterEach, beforeEach, describe, it} from 'mocha';
 
 import * as Common from '../../../core/common/common.js';
 import * as Platform from '../../../core/platform/platform.js';
-import * as SDK from '../../../core/sdk/sdk.js';
 import * as Trace from '../../../models/trace/trace.js';
 import * as Workspace from '../../../models/workspace/workspace.js';
-import {describeWithEnvironment} from '../../../testing/EnvironmentHelpers.js';
+import {setupGlobalTestUniverseHooks} from '../../../testing/GlobalUniverseHelpers.js';
+import {setupLocaleHooks} from '../../../testing/LocaleHelpers.js';
 import {
   allThreadEntriesInTrace,
   makeMockRendererHandlerData as makeRendererHandlerData,
   makeProfileCall,
-  setupIgnoreListManagerEnvironment,
 } from '../../../testing/TraceHelpers.js';
 import {TraceLoader} from '../../../testing/TraceLoader.js';
 import * as PerfUI from '../../../ui/legacy/components/perf_ui/perf_ui.js';
@@ -33,7 +32,6 @@ function initTrackAppender(
   threadAppenders: Timeline.ThreadAppender.ThreadAppender[],
   compatibilityTracksAppender: Timeline.CompatibilityTracksAppender.CompatibilityTracksAppender,
 } {
-  setupIgnoreListManagerEnvironment();
   const entityMapper = new Trace.EntityMapper.EntityMapper(parsedTrace);
   const compatibilityTracksAppender = new Timeline.CompatibilityTracksAppender.CompatibilityTracksAppender(
       flameChartData, parsedTrace, entryData, entryTypeByLevel, entityMapper);
@@ -74,7 +72,9 @@ function renderThreadAppendersFromParsedTrace(parsedTrace: Trace.TraceModel.Pars
   };
 }
 
-describeWithEnvironment('ThreadAppender', function() {
+describe('ThreadAppender', function() {
+  setupLocaleHooks();
+  setupGlobalTestUniverseHooks();
   it('creates a thread appender for each thread in a trace', async function() {
     const {threadAppenders} = await renderThreadAppendersFromTrace(this, 'simple-js-program.json.gz');
     const expectedAppenderNames = [
@@ -376,14 +376,7 @@ describeWithEnvironment('ThreadAppender', function() {
   describe('ignore listing', () => {
     let ignoreListManager: Workspace.IgnoreListManager.IgnoreListManager;
     beforeEach(() => {
-      SDK.TargetManager.TargetManager.instance({forceNew: true});
-      Workspace.Workspace.WorkspaceImpl.instance({forceNew: true});
-      ignoreListManager = Workspace.IgnoreListManager.IgnoreListManager.instance({forceNew: true});
-    });
-    afterEach(() => {
-      SDK.TargetManager.TargetManager.removeInstance();
-      Workspace.Workspace.WorkspaceImpl.removeInstance();
-      Workspace.IgnoreListManager.IgnoreListManager.removeInstance();
+      ignoreListManager = Workspace.IgnoreListManager.IgnoreListManager.instance();
     });
     it('removes entries from the data that match the ignored URL', async function() {
       const initialTimelineData = await renderThreadAppendersFromTrace(this, 'react-hello-world.json.gz');
@@ -479,18 +472,10 @@ describeWithEnvironment('ThreadAppender', function() {
     });
   });
   describe('showAllEvents', () => {
-    beforeEach(() => {
-      SDK.TargetManager.TargetManager.instance({forceNew: true});
-      Workspace.Workspace.WorkspaceImpl.instance({forceNew: true});
-      Workspace.IgnoreListManager.IgnoreListManager.instance({forceNew: true});
-    });
     afterEach(() => {
       Common.Settings.Settings.instance()
           .resolve(SettingsUI.TimelineSettings.timelineShowAllEventsSettingDescriptor)
           .set(false);
-      SDK.TargetManager.TargetManager.removeInstance();
-      Workspace.Workspace.WorkspaceImpl.removeInstance();
-      Workspace.IgnoreListManager.IgnoreListManager.removeInstance();
     });
     it('appends unknown events to the flame chart data only when the experiment is enabled', async function() {
       const fileName = 'react-hello-world.json.gz';

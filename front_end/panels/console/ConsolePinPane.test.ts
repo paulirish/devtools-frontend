@@ -13,13 +13,16 @@ import {
   dispatchPasteEvent,
   renderElementIntoDOM,
 } from '../../testing/DOMHelpers.js';
-import {describeWithEnvironment} from '../../testing/EnvironmentHelpers.js';
+import {setupGlobalTestUniverseHooks} from '../../testing/GlobalUniverseHelpers.js';
+import {setupLocaleHooks} from '../../testing/LocaleHelpers.js';
 import * as Buttons from '../../ui/components/buttons/buttons.js';
 import * as UI from '../../ui/legacy/legacy.js';
 
 import * as Console from './console.js';
 
-describeWithEnvironment('ConsolePinPane', () => {
+describe('ConsolePinPane', () => {
+  setupLocaleHooks();
+  setupGlobalTestUniverseHooks();
   it('correctly deletes the second pin when three pins exist', async () => {
     const consolePinPane = new Console.ConsolePinPane.ConsolePinPane();
     renderElementIntoDOM(consolePinPane);
@@ -48,6 +51,80 @@ describeWithEnvironment('ConsolePinPane', () => {
       return p.querySelector('devtools-text-editor')?.state.doc.toString();
     });
     assert.deepEqual(pinTexts, ['1', '3'], 'Remaining pins should have expressions "1" and "3"');
+  });
+
+  describe('keyboard navigation', () => {
+    it('does not add a redundant tabindex on the text editor host', async () => {
+      const consolePinPane = new Console.ConsolePinPane.ConsolePinPane();
+      renderElementIntoDOM(consolePinPane);
+      consolePinPane.wasShown();
+
+      consolePinPane.addPin('1 + 1');
+      await UI.Widget.Widget.allUpdatesComplete;
+
+      const editor = consolePinPane.element.shadowRoot?.querySelector('devtools-text-editor');
+      assert.exists(editor);
+      assert.isFalse(editor.hasAttribute('tabindex'));
+    });
+
+    it('allows Tab and Shift+Tab to move focus natively without discarding edits', async () => {
+      const focusOut = sinon.spy();
+      const consolePinPane = new Console.ConsolePinPane.ConsolePinPane();
+      consolePinPane.focusOut = focusOut;
+      renderElementIntoDOM(consolePinPane);
+      consolePinPane.wasShown();
+
+      consolePinPane.addPin('1');
+      await UI.Widget.Widget.allUpdatesComplete;
+
+      const editor = consolePinPane.element.shadowRoot?.querySelector('devtools-text-editor');
+      assert.exists(editor);
+      const codeMirror = editor.editor.contentDOM;
+
+      editor.focus();
+      editor.dispatch({changes: {from: 0, to: editor.state.doc.length, insert: ' 1 + 2 '}});
+
+      const tabEvent = new KeyboardEvent('keydown', {key: 'Tab', bubbles: true, cancelable: true});
+      codeMirror.dispatchEvent(tabEvent);
+      assert.isFalse(tabEvent.defaultPrevented, 'Tab should allow native browser focus traversal');
+      assert.strictEqual(editor.state.doc.toString(), ' 1 + 2 ', 'Tab should not discard uncommitted edits');
+      sinon.assert.notCalled(focusOut);
+
+      const shiftTabEvent = new KeyboardEvent('keydown', {key: 'Tab', shiftKey: true, bubbles: true, cancelable: true});
+      codeMirror.dispatchEvent(shiftTabEvent);
+      assert.isFalse(shiftTabEvent.defaultPrevented, 'Shift+Tab should allow native browser focus traversal');
+      assert.strictEqual(editor.state.doc.toString(), ' 1 + 2 ', 'Shift+Tab should not discard uncommitted edits');
+      sinon.assert.notCalled(focusOut);
+
+      codeMirror.blur();
+      await UI.Widget.Widget.allUpdatesComplete;
+      assert.strictEqual(editor.state.doc.toString(), '1 + 2', 'Blurring should commit and trim the edited expression');
+      assert.deepEqual(Common.Settings.Settings.instance().createLocalSetting('console-pins', []).get(), ['1 + 2']);
+    });
+
+    it('reverts uncommitted edits and focuses out on Escape', async () => {
+      const focusOut = sinon.spy();
+      const consolePinPane = new Console.ConsolePinPane.ConsolePinPane();
+      consolePinPane.focusOut = focusOut;
+      renderElementIntoDOM(consolePinPane);
+      consolePinPane.wasShown();
+
+      consolePinPane.addPin('1');
+      await UI.Widget.Widget.allUpdatesComplete;
+
+      const editor = consolePinPane.element.shadowRoot?.querySelector('devtools-text-editor');
+      assert.exists(editor);
+      const codeMirror = editor.editor.contentDOM;
+
+      editor.focus();
+      editor.dispatch({changes: {from: 0, to: editor.state.doc.length, insert: 'unsaved'}});
+
+      const escapeEvent = new KeyboardEvent('keydown', {key: 'Escape', bubbles: true, cancelable: true});
+      codeMirror.dispatchEvent(escapeEvent);
+      assert.isTrue(escapeEvent.defaultPrevented);
+      assert.strictEqual(editor.state.doc.toString(), '1');
+      sinon.assert.calledOnce(focusOut);
+    });
   });
 
   describe('Self-XSS Protection', () => {

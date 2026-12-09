@@ -3,21 +3,18 @@
 // found in the LICENSE file.
 
 import {assert} from 'chai';
-import {beforeEach, describe, it} from 'mocha';
+import {describe, it} from 'mocha';
 import sinon from 'sinon';
 
 import * as Common from '../../core/common/common.js';
 import * as Platform from '../../core/platform/platform.js';
 import * as Trace from '../../models/trace/trace.js';
 import {assertScreenshot, raf, renderElementIntoDOM} from '../../testing/DOMHelpers.js';
-import {
-  describeWithEnvironment,
-  registerActions,
-} from '../../testing/EnvironmentHelpers.js';
+import {registerActions, setupGlobalTestUniverseHooks} from '../../testing/GlobalUniverseHelpers.js';
+import {setupLocaleHooks} from '../../testing/LocaleHelpers.js';
 import {
   allThreadEntriesInTrace,
   getMainThread,
-  setupIgnoreListManagerEnvironment,
 } from '../../testing/TraceHelpers.js';
 import {TraceLoader} from '../../testing/TraceLoader.js';
 import * as PerfUi from '../../ui/legacy/components/perf_ui/perf_ui.js';
@@ -28,10 +25,9 @@ import * as Timeline from './timeline.js';
 
 const {urlString} = Platform.DevToolsPath;
 
-describeWithEnvironment('TimelineFlameChartDataProvider', function() {
-  beforeEach(() => {
-    setupIgnoreListManagerEnvironment();
-  });
+describe('TimelineFlameChartDataProvider', function() {
+  setupLocaleHooks();
+  const env = setupGlobalTestUniverseHooks();
 
   it('shows initiator arrows when an event that has them is selected', async function() {
     const dataProvider = new Timeline.TimelineFlameChartDataProvider.TimelineFlameChartDataProvider();
@@ -254,7 +250,7 @@ describeWithEnvironment('TimelineFlameChartDataProvider', function() {
 
   describe('ignoring frames', function() {
     it('removes entries from the data that match the ignored URL', async function() {
-      const {ignoreListManager} = setupIgnoreListManagerEnvironment();
+      const {ignoreListManager} = env.universe;
 
       const dataProvider = new Timeline.TimelineFlameChartDataProvider.TimelineFlameChartDataProvider();
       const parsedTrace = await TraceLoader.traceEngine(this, 'react-hello-world.json.gz');

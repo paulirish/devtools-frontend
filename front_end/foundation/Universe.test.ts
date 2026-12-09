@@ -8,7 +8,7 @@ import sinon from 'sinon';
 
 import * as Common from '../core/common/common.js';
 import * as Host from '../core/host/host.js';
-import type * as Root from '../core/root/root.js';
+import * as Root from '../core/root/root.js';
 import * as SDK from '../core/sdk/sdk.js';
 import type * as Protocol from '../generated/protocol.js';
 import * as DevToolsState from '../models/devtools_state/devtools_state.js';
@@ -162,11 +162,10 @@ describe('Universe', () => {
       targetManager: universe.targetManager,
     });
 
-    // Wait a couple of event loop ticks to allow async initialization tasks to run.
-    const EVENT_LOOP_TICKS = 5;
-    for (let i = 0; i < EVENT_LOOP_TICKS; ++i) {
-      await new Promise(resolve => setTimeout(resolve, 0));
-    }
+    // The only async bootstrapping work that sends CDP commands is the OverlayModel wiring its agent to the
+    // settings. Wait for it to finish on every target.
+    await Promise.all(
+        universe.targetManager.models(SDK.OverlayModel.OverlayModel).map(m => m.wireAgentToSettingsPromiseForTest()));
 
     // CDP commands that are currently called during bootstrapping. Ideally we reduce this to near 0.
     // TODO(crbug.com/493763857): Clean these up so bootstrapping doesn't produce CDP traffic.
@@ -276,10 +275,12 @@ describe('Universe', () => {
       supportsEmulation: false,
     });
 
-    const disposeSpy = sinon.spy(universe.targetManager, 'dispose');
+    const target = createTarget({targetManager: universe.targetManager});
+    const disposeSpy = sinon.spy(target, 'dispose');
     universe.dispose();
 
     sinon.assert.calledOnce(disposeSpy);
+    assert.isEmpty(universe.targetManager.targets());
   });
 
   it('wires StateManager to settings changes', () => {
@@ -402,5 +403,136 @@ describe('Universe', () => {
     universe.stateManager.reset(DevToolsState.State.StateKind.LOCAL_OVERRIDES);
     assert.isFalse(enabledSetting.get());
     universe.dispose();
+  });
+
+  it('deterministically tears down TestUniverse via `using` (Symbol.dispose)', () => {
+    function exerciseScopedTestUniverse(): {
+      targetDisposeSpy: sinon.SinonSpy,
+      isolatedFsDisposeSpy: sinon.SinonSpy,
+    } {
+      using testUniverse = new TestUniverse();
+      const target = testUniverse.createTarget();
+      return {
+        targetDisposeSpy: sinon.spy(target, 'dispose'),
+        isolatedFsDisposeSpy: sinon.spy(testUniverse.isolatedFileSystemManager, 'dispose'),
+      };
+    }
+
+    const {targetDisposeSpy, isolatedFsDisposeSpy} = exerciseScopedTestUniverse();
+    sinon.assert.calledOnce(targetDisposeSpy);
+    sinon.assert.calledOnce(isolatedFsDisposeSpy);
+  });
+
+  it('deterministically tears down Universe via `using` (Symbol.dispose)', () => {
+    function exerciseScopedUniverse(): sinon.SinonSpy {
+      using universe = new Foundation.Universe.Universe({
+        settingsCreationOptions: createSettingsCreationOptions(),
+        hostConfig: {} as Root.Runtime.HostConfig,
+        inspectorFrontendHost: Host.InspectorFrontendHost.InspectorFrontendHostInstance,
+        supportsEmulation: false,
+      });
+      const target = createTarget({targetManager: universe.targetManager});
+      return sinon.spy(target, 'dispose');
+    }
+
+    const targetDisposeSpy = exerciseScopedUniverse();
+    sinon.assert.calledOnce(targetDisposeSpy);
+  });
+
+  it('auto-registers Disposable services in WritableDevToolsContext and disposes them in LIFO order', () => {
+    const order: string[] = [];
+    class FirstService implements Disposable {
+      [Symbol.dispose](): void {
+        order.push('first');
+      }
+    }
+    class SecondService implements Disposable {
+      [Symbol.dispose](): void {
+        order.push('second');
+      }
+    }
+    class PlainService {}
+
+    {
+      using context = new Root.DevToolsContext.WritableDevToolsContext();
+      context.set(FirstService, new FirstService());
+      context.set(PlainService, new PlainService());
+      context.set(SecondService, new SecondService());
+    }
+
+    assert.deepEqual(order, ['second', 'first']);
+  });
+
+  it('does not dispose a Disposable service removed via delete()', () => {
+    const firstDispose = sinon.spy();
+    const secondDispose = sinon.spy();
+    class FirstService implements Disposable {
+      [Symbol.dispose] = firstDispose;
+    }
+    class SecondService implements Disposable {
+      [Symbol.dispose] = secondDispose;
+    }
+
+    {
+      using context = new Root.DevToolsContext.WritableDevToolsContext();
+      context.set(FirstService, new FirstService());
+      context.set(SecondService, new SecondService());
+      context.delete(FirstService);
+    }
+
+    sinon.assert.notCalled(firstDispose);
+    sinon.assert.calledOnce(secondDispose);
+  });
+
+  it('does not dispose replaced instances or double-dispose re-set instances in WritableDevToolsContext', () => {
+    const replacedDispose = sinon.spy();
+    const activeDispose = sinon.spy();
+    class Service implements Disposable {
+      constructor(readonly onDispose: sinon.SinonSpy) {
+      }
+      [Symbol.dispose](): void {
+        this.onDispose();
+      }
+    }
+
+    {
+      using context = new Root.DevToolsContext.WritableDevToolsContext();
+      const replaced = new Service(replacedDispose);
+      const active = new Service(activeDispose);
+      context.set(Service, replaced);
+      context.set(Service, active);
+      context.set(Service, active);
+    }
+
+    sinon.assert.notCalled(replacedDispose);
+    sinon.assert.calledOnce(activeDispose);
+  });
+
+  it('makes WritableDevToolsContext[Symbol.dispose]() idempotent', () => {
+    const onDispose = sinon.spy();
+    class Service implements Disposable {
+      [Symbol.dispose] = onDispose;
+    }
+
+    const context = new Root.DevToolsContext.WritableDevToolsContext();
+    context.set(Service, new Service());
+    context[Symbol.dispose]();
+    context[Symbol.dispose]();
+
+    sinon.assert.calledOnce(onDispose);
+  });
+
+  it('disposes Disposable singletons registered on testUniverse.globalContextForTest', () => {
+    const onDispose = sinon.spy();
+    class ExtraSingleton implements Disposable {
+      [Symbol.dispose] = onDispose;
+    }
+
+    {
+      using testUniverse = new TestUniverse();
+      testUniverse.globalContextForTest.set(ExtraSingleton, new ExtraSingleton());
+    }
+
+    sinon.assert.calledOnce(onDispose);
   });
 });

@@ -52,7 +52,7 @@ devtools_entrypoint("bundle") {
 
   visibility = [
     ":*",
-    "../../../mcp/*",
+    "../../../for_agents/*",
     "../../core/sdk:api_tests",
     "../../core/sdk:api_tests_checked",
     "../../core/sdk:foundation_unittests",
@@ -134,7 +134,6 @@ devtools_foundation_module("foundation_unittests") {
     "../../core/common:bundle",
     "../../core/platform:bundle",
     "../../core/protocol_client:bundle",
-    "../../core/root:bundle",
     "../../core/sdk:bundle",
     "../../core/text_utils:bundle",
     "../../generated",

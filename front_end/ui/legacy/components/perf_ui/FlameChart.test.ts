@@ -13,7 +13,8 @@ import * as Trace from '../../../../models/trace/trace.js';
 import * as Extensions from '../../../../panels/timeline/extensions/extensions.js';
 import {findMenuItemWithLabel} from '../../../../testing/ContextMenuHelpers.js';
 import {assertScreenshot, raf, renderElementIntoDOM, setColorScheme} from '../../../../testing/DOMHelpers.js';
-import {describeWithEnvironment} from '../../../../testing/EnvironmentHelpers.js';
+import {setupGlobalTestUniverseHooks} from '../../../../testing/GlobalUniverseHelpers.js';
+import {setupLocaleHooks} from '../../../../testing/LocaleHelpers.js';
 import {
   allThreadEntriesInTrace,
   FakeFlameChartProvider,
@@ -29,7 +30,9 @@ import * as ThemeSupport from '../../theme_support/theme_support.js';
 
 import * as PerfUI from './perf_ui.js';
 
-describeWithEnvironment('FlameChart', () => {
+describe('FlameChart', () => {
+  setupLocaleHooks();
+  setupGlobalTestUniverseHooks();
   afterEach(() => {
     setColorScheme('light');
     ThemeSupport.ThemeSupport.clearThemeCache();
@@ -139,14 +142,12 @@ describeWithEnvironment('FlameChart', () => {
 
     let mockOffsetWidth = 100;
     let mockOffsetHeight = 100;
-    const vScrollElement = chartInstance.contentElement.querySelector<HTMLElement>('.chart-viewport-v-scroll');
-    assert.isNotNull(vScrollElement);
-    const viewportElement = vScrollElement.parentElement;
+    // The canvas is slotted into the ChartViewport, whose element sizes the chart while it is detached.
+    const viewportElement = chartInstance.contentElement.querySelector('canvas')?.parentElement;
     assert.instanceOf(viewportElement, HTMLElement);
 
     sinon.stub(viewportElement, 'offsetWidth').get(() => mockOffsetWidth);
     sinon.stub(viewportElement, 'offsetHeight').get(() => mockOffsetHeight);
-    sinon.stub(vScrollElement, 'offsetLeft').get(() => mockOffsetWidth);
 
     let mockDpr = 1;
     sinon.stub(window, 'devicePixelRatio').get(() => mockDpr);

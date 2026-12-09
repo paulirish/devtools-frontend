@@ -7,7 +7,6 @@ import {after, afterEach, before, beforeEach, describe, it} from 'mocha';
 import sinon from 'sinon';
 
 import * as Platform from '../../core/platform/platform.js';
-import * as Root from '../../core/root/root.js';
 import * as SDK from '../../core/sdk/sdk.js';
 import type * as Protocol from '../../generated/protocol.js';
 import * as Bindings from '../../models/bindings/bindings.js';
@@ -23,14 +22,16 @@ import {
 } from '../../testing/DOMHelpers.js';
 import {
   createTarget,
-  describeWithEnvironment,
   expectConsoleLogs,
+  updateHostConfig,
 } from '../../testing/EnvironmentHelpers.js';
 import {expectCall} from '../../testing/ExpectStubCall.js';
+import {setupGlobalTestUniverseHooks} from '../../testing/GlobalUniverseHelpers.js';
+import {setupLocaleHooks} from '../../testing/LocaleHelpers.js';
 import {MockCDPConnection} from '../../testing/MockCDPConnection.js';
+import {setupRuntimeHooks} from '../../testing/RuntimeHelpers.js';
 import {
   loadBasicSourceMapExample,
-  setupPageResourceLoaderForSourceMap,
 } from '../../testing/SourceMapHelpers.js';
 import {
   allThreadEntriesInTrace,
@@ -149,7 +150,10 @@ async function waitForImage(container: HTMLElement): Promise<HTMLImageElement> {
   });
 }
 
-describeWithEnvironment('TimelineUIUtils', function() {
+describe('TimelineUIUtils', function() {
+  setupLocaleHooks();
+  setupRuntimeHooks();
+  const env = setupGlobalTestUniverseHooks();
   let target: SDK.Target.Target;
   let connection: MockCDPConnection;
   // Trace events contain script ids as strings. However, the linkifier
@@ -169,17 +173,7 @@ describeWithEnvironment('TimelineUIUtils', function() {
                                  () => ({} as Protocol.Debugger.SetInstrumentationBreakpointResponse));
     target = createTarget({connection});
 
-    const workspace = Workspace.Workspace.WorkspaceImpl.instance();
-    const targetManager = SDK.TargetManager.TargetManager.instance();
-    const resourceMapping = new Bindings.ResourceMapping.ResourceMapping(targetManager, workspace);
-    const ignoreListManager = Workspace.IgnoreListManager.IgnoreListManager.instance({forceNew: true});
-    Bindings.DebuggerWorkspaceBinding.DebuggerWorkspaceBinding.instance({
-      forceNew: true,
-      resourceMapping,
-      targetManager,
-      ignoreListManager,
-      workspace,
-    });
+    Bindings.DebuggerWorkspaceBinding.DebuggerWorkspaceBinding.instance();
   });
 
   describe('script location as an URL', function() {
@@ -299,7 +293,7 @@ describeWithEnvironment('TimelineUIUtils', function() {
         sourcesContent: ['function unminified(par1, par2) {\n  console.log(par1, par2);\n}\n'],
         mappings: 'AAAA,SAASA,EAAWC,EAAMC,GACxBC,QAAQC,IAAIH,EAAMC',
       });
-      setupPageResourceLoaderForSourceMap(sourceMapContent);
+      sinon.stub(env.universe.pageResourceLoader, 'loadResource').resolves({content: sourceMapContent});
       target.setInspectedURL(urlString`https://google.com`);
       const scriptUrl = urlString`https://google.com/script.js`;
       const sourceMapUrl = urlString`script.js.map`;
@@ -855,53 +849,47 @@ describeWithEnvironment('TimelineUIUtils', function() {
         throw new Error('Could not find extension entry.');
       }
 
-      const originalDevToolsDeepLinksConfig = Root.Runtime.hostConfig.devToolsDeepLinksViaExtensibilityApi;
-      Root.Runtime.hostConfig.devToolsDeepLinksViaExtensibilityApi = {enabled: true};
-      try {
-        const cases = [
-          {url: 'https://example.com/node/1', description: 'External docs', expectLink: true},
-          {url: 'foo-extension://node/1', description: 'Node', expectLink: false},
-          {url: 'chrome://version', description: 'Chrome URL', expectLink: false},
-        ];
-        for (const {url, description, expectLink} of cases) {
-          const entry: Trace.Types.Extensions.SyntheticExtensionEntry = {
-            ...extensionEntry,
-            userDetail: {
-              url,
-              description,
-            },
-          };
+      updateHostConfig({devToolsDeepLinksViaExtensibilityApi: {enabled: true}});
+      const cases = [
+        {url: 'https://example.com/node/1', description: 'External docs', expectLink: true},
+        {url: 'foo-extension://node/1', description: 'Node', expectLink: false},
+        {url: 'chrome://version', description: 'Chrome URL', expectLink: false},
+      ];
+      for (const {url, description, expectLink} of cases) {
+        const entry: Trace.Types.Extensions.SyntheticExtensionEntry = {
+          ...extensionEntry,
+          userDetail: {
+            url,
+            description,
+          },
+        };
 
-          const details = await Timeline.TimelineUIUtils.TimelineUIUtils.buildTraceEventDetails(
-              parsedTrace,
-              entry,
-              new Components.Linkifier.Linkifier(),
-              false,
-              null,
-          );
-          const container = document.createElement('div');
-          renderElementIntoDOM(container);
-          try {
-            container.appendChild(details);
-            const row =
-                Array.from(container.querySelectorAll<HTMLDivElement>('.timeline-details-view-row'))
-                    .find(r => r.querySelector<HTMLDivElement>('.timeline-details-view-row-title')?.innerText ===
-                              description);
+        const details = await Timeline.TimelineUIUtils.TimelineUIUtils.buildTraceEventDetails(
+            parsedTrace,
+            entry,
+            new Components.Linkifier.Linkifier(),
+            false,
+            null,
+        );
+        const container = document.createElement('div');
+        renderElementIntoDOM(container);
+        try {
+          container.appendChild(details);
+          const row = Array.from(container.querySelectorAll<HTMLDivElement>('.timeline-details-view-row'))
+                          .find(r => r.querySelector<HTMLDivElement>('.timeline-details-view-row-title')?.innerText ===
+                                    description);
 
-            if (expectLink) {
-              assert.exists(row);
-              assert.exists(row?.querySelector('button.devtools-link'));
-              assert.exists(container.querySelector(`button[title="${url}"]`));
-            } else {
-              assert.notExists(row);
-              assert.notExists(container.querySelector(`button[title="${url}"]`));
-            }
-          } finally {
-            container.remove();
+          if (expectLink) {
+            assert.exists(row);
+            assert.exists(row?.querySelector('button.devtools-link'));
+            assert.exists(container.querySelector(`button[title="${url}"]`));
+          } else {
+            assert.notExists(row);
+            assert.notExists(container.querySelector(`button[title="${url}"]`));
           }
+        } finally {
+          container.remove();
         }
-      } finally {
-        Root.Runtime.hostConfig.devToolsDeepLinksViaExtensibilityApi = originalDevToolsDeepLinksConfig;
       }
     });
 
@@ -1968,24 +1956,17 @@ describeWithEnvironment('TimelineUIUtils', function() {
   });
 });
 
-describeWithEnvironment('TimelineUIUtils - mapping to authored function name when recording is fresh', function() {
+describe('TimelineUIUtils - mapping to authored function name when recording is fresh', function() {
+  setupLocaleHooks();
+  setupRuntimeHooks();
+  setupGlobalTestUniverseHooks();
   let target: SDK.Target.Target;
   expectConsoleLogs({
     error: ['Error: No LanguageSelector instance exists yet.'],
   });
   beforeEach(() => {
     target = createTarget();
-    const workspace = Workspace.Workspace.WorkspaceImpl.instance();
-    const targetManager = SDK.TargetManager.TargetManager.instance();
-    const resourceMapping = new Bindings.ResourceMapping.ResourceMapping(targetManager, workspace);
-    const ignoreListManager = Workspace.IgnoreListManager.IgnoreListManager.instance({forceNew: true});
-    Bindings.DebuggerWorkspaceBinding.DebuggerWorkspaceBinding.instance({
-      forceNew: true,
-      resourceMapping,
-      targetManager,
-      ignoreListManager,
-      workspace,
-    });
+    Bindings.DebuggerWorkspaceBinding.DebuggerWorkspaceBinding.instance();
   });
 
   it('maps to the authored name and script of a profile call', async function() {

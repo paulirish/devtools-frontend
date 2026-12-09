@@ -9,19 +9,37 @@ import * as path from 'node:path';
 import yargs from 'yargs';
 import unparse from 'yargs-unparser';
 
-import {commandLineArgs, expandResponseFiles, normalizeForwardedOptions} from './conductor/commandline.js';
+import {
+  buildUnmatchedTestPolicy,
+  classifyUnmatchedTest,
+  discoverChangedFiles,
+  FAST_CHANGED_SUITES,
+  formatFailureOutput,
+  formatReplayCommand,
+  isCandidateTestFile,
+  isHarnessFixturePath,
+  shouldIncludeFrontendInNode,
+  type SuiteName,
+  type SuiteRunSummary,
+  type TestRunnerSummary,
+} from './conductor/changed_files.js';
+import {asArray, commandLineArgs, expandResponseFiles, normalizeForwardedOptions} from './conductor/commandline.js';
 import {
   BUILD_ROOT,
   BUILD_WITH_CHROMIUM,
   CHECKOUT_ROOT,
   GEN_DIR,
   isContainedInDirectory,
+  isFixturePath,
+  loadManifestBuildPaths,
+  matchesManifest,
   PathPair,
+  SCRIPT_TEST_DIRECTORIES,
   SOURCE_ROOT,
-  TEST_ID_REGEX,
   TestId,
 } from './conductor/paths.js';
-import {isAIAgent} from './conductor/test_config.js';
+import {isAIAgent, TestConfig} from './conductor/test_config.js';
+import {TEST_ID_REGEX} from './conductor/test_expectations_matcher.js';
 
 const options =
     commandLineArgs(yargs(expandResponseFiles(process.argv.slice(2))))
@@ -48,16 +66,35 @@ const options =
         })
         .options('node-unit-tests',
                  {type: 'boolean', default: false, desc: 'whether to run unit tests in node (experimental)'})
+        .options('changed', {
+          type: 'boolean',
+          default: false,
+          desc: 'Run test files changed relative to the upstream branch or origin/main',
+        })
+        .options('summary-json', {
+          type: 'string',
+          desc: 'Write a JSON summary of test execution to the specified file path',
+        })
         .positional('tests', {
           type: 'string',
           desc: 'Path to the test suite, starting from out/Target/gen directory.',
           normalize: true,
-          default: ['front_end', 'test/e2e'].map(f => path.relative(process.cwd(), path.join(SOURCE_ROOT, f))),
         })
         .strict()
         .parseSync();
 
-const CONSUMED_OPTIONS = ['tests', 'skip-ninja', 'debug-driver', 'watch', 'verbose'];
+const CONSUMED_OPTIONS = [
+  'tests',
+  'skip-ninja',
+  'debug-driver',
+  'watch',
+  'verbose',
+  'node-unit-tests',
+  'changed',
+  'summary-json',
+];
+const MAX_PIPE_BUFFER = 50 * 1024 * 1024;
+let captureSuiteOutput = false;
 
 let logLevel = 'error';
 if (Number(options['verbose']) === 1) {
@@ -67,9 +104,14 @@ if (Number(options['verbose']) === 1) {
 }
 
 function forwardOptions(): string[] {
-  const forwardedOptions = {...options};
+  const forwardedOptions: Record<string, unknown> = {...options};
   for (const consume of CONSUMED_OPTIONS) {
     forwardedOptions[consume] = undefined;
+  }
+  if (TestConfig.shuffleSeed !== undefined) {
+    // Pin every child suite to one deterministic seed instead of re-randomizing per suite.
+    forwardedOptions['shuffle-seed'] = TestConfig.shuffleSeed;
+    forwardedOptions['shuffle'] = undefined;
   }
 
   // @ts-expect-error yargs and unparse have slightly different types
@@ -93,7 +135,7 @@ function runProcess(exe: string, args: string[], options: childProcess.SpawnSync
   return result;
 }
 
-function ninja(stdio: 'inherit'|'pipe', ...args: string[]) {
+function ninja(stdio: 'inherit'|'pipe'): number {
   let buildRoot = path.dirname(GEN_DIR);
   while (!fs.existsSync(path.join(buildRoot, 'args.gn'))) {
     const parent = path.dirname(buildRoot);
@@ -102,39 +144,56 @@ function ninja(stdio: 'inherit'|'pipe', ...args: string[]) {
     }
     buildRoot = parent;
   }
+  // Standalone checkouts build everything. Chromium checkouts build only the DevTools
+  // test targets, prefixed by DevTools's repo-relative path (e.g. `third_party/devtools-frontend/src`).
+  const devtoolsDir = path.relative(CHECKOUT_ROOT, SOURCE_ROOT).split(path.sep).join('/');
+  const targets = BUILD_WITH_CHROMIUM ?
+      [
+        'chrome',
+        `${devtoolsDir}/test:test`,
+        `${devtoolsDir}/scripts/hosted_mode:hosted_mode`,
+        `${devtoolsDir}/test/api:devtools_api_tests`,
+        `${devtoolsDir}/test/e2e:devtools_e2e_tests`,
+        `${devtoolsDir}/test/scripts:devtools_script_tests`,
+        `${devtoolsDir}/test/unit:devtools_node_unit_tests`,
+        `${devtoolsDir}/test/unit:devtools_unit_tests`,
+      ] :
+      [];
   // autoninja can't always find ninja if not run from the checkout root, so
   // run it from there and pass the build root as an argument.
-  let result;
-  if (os.platform() === 'win32') {
-    result = runProcess(
-        process.env.ComSpec ?? 'cmd.exe',
-        ['/c', 'autoninja.bat', '-C', buildRoot, ...args],
-        {
-          encoding: 'utf-8',
-          cwd: CHECKOUT_ROOT,
-          stdio,
-        },
-    );
-  } else {
-    result = runProcess(
-        'autoninja',
-        ['-C', buildRoot, ...args],
-        {
-          encoding: 'utf-8',
-          cwd: CHECKOUT_ROOT,
-          stdio,
-        },
-    );
-  }
+  const [exe, ninjaArgs]: [string, string[]] = os.platform() === 'win32' ?
+      [process.env.ComSpec ?? 'cmd.exe', ['/c', 'autoninja.bat', '-C', buildRoot, ...targets]] :
+      ['autoninja', ['-C', buildRoot, ...targets]];
+  const result = runProcess(exe, ninjaArgs, {
+    encoding: 'utf-8',
+    cwd: CHECKOUT_ROOT,
+    stdio,
+    ...(stdio === 'pipe' ? {maxBuffer: MAX_PIPE_BUFFER} : {}),
+  });
 
   if (result.error) {
     throw result.error;
   }
-  const {status, output: [, output]} = result;
-  return {status, output};
+  const exitStatus = result.status ?? 1;
+  if (exitStatus !== 0) {
+    if (result.stdout) {
+      process.stderr.write(result.stdout);
+    }
+    if (result.stderr) {
+      process.stderr.write(result.stderr);
+    }
+  }
+  return exitStatus;
+}
+
+interface RunResult {
+  ok: boolean;
+  stdout: string;
+  stderr: string;
 }
 
 class Tests {
+  readonly suiteName: SuiteName = 'unit';
   readonly suite: PathPair;
   readonly extraPaths: PathPair[];
   protected readonly cwd = path.dirname(GEN_DIR);
@@ -155,14 +214,59 @@ class Tests {
     this.extraPaths = extraPaths.filter((p): p is[string, PathPair] => p[1] !== null).map(p => p[1]);
   }
 
-  match(path: TestId) {
+  protected readonly manifestFile?: string;
+  #manifestEntries?: string[];
+
+  /**
+   * Checks whether `testId` falls within this suite's static path boundaries
+   * without reading generated build manifests (safe before ninja runs).
+   */
+  containsPath(testId: TestId): boolean {
     return [this.suite, ...this.extraPaths].some(
-        pathToCheck => isContainedInDirectory(path.pathPair.buildPath, pathToCheck.buildPath));
+        pathToCheck => isContainedInDirectory(testId.pathPair.buildPath, pathToCheck.buildPath));
+  }
+
+  /**
+   * Checks whether `testId` belongs to this suite, verifying against generated
+   * build manifests when `manifestFile` is configured.
+   */
+  match(testId: TestId): boolean {
+    if (!this.containsPath(testId)) {
+      return false;
+    }
+    const manifestFile = this.manifestFile;
+    if (!manifestFile) {
+      return true;
+    }
+    this.#manifestEntries ??=
+        [this.suite, ...this.extraPaths].flatMap(dir => loadManifestBuildPaths(path.join(dir.buildPath, manifestFile)));
+    return matchesManifest(testId.pathPair.buildPath, this.#manifestEntries);
   }
 
   protected readonly useResponseFile: boolean = true;
 
-  protected run(tests: TestId[], args: string[]) {
+  protected spawnSuite(args: string[], env?: NodeJS.ProcessEnv): RunResult {
+    const stdio = captureSuiteOutput ? 'pipe' : 'inherit';
+    const result = runProcess(this.executable, args, {
+      encoding: 'utf-8',
+      stdio,
+      cwd: this.cwd,
+      ...(env ? {env} : {}),
+      ...(captureSuiteOutput ? {maxBuffer: MAX_PIPE_BUFFER} : {}),
+    });
+    const stdout = result.stdout ?? '';
+    let stderr = result.stderr ?? '';
+    if (result.error) {
+      stderr = stderr ? `${stderr}\n${result.error.message}` : result.error.message;
+    }
+    return {
+      ok: !result.error && (result.status ?? 1) === 0,
+      stdout,
+      stderr,
+    };
+  }
+
+  protected run(tests: TestId[], args: string[]): RunResult {
     const testList = tests.map(t => t.toBuildTestId());
     let tmpDir: string|undefined;
     let testArgs: string[];
@@ -197,12 +301,7 @@ class Tests {
         argumentsForNode.unshift('--inspect');
       }
 
-      const result = runProcess(this.executable, argumentsForNode, {
-        encoding: 'utf-8',
-        stdio: 'inherit',
-        cwd: this.cwd,
-      });
-      return !result.error && (result.status ?? 1) === 0;
+      return this.spawnSuite(argumentsForNode);
     } finally {
       if (tmpDir) {
         try {
@@ -224,6 +323,9 @@ function isUnitTestFile(testId: TestId): boolean {
 }
 
 class MochaFrontendTests extends Tests {
+  override readonly suiteName: SuiteName = 'node-unit';
+  protected override readonly manifestFile = 'foundation_tests.txt';
+
   #getWrapper(): string|undefined {
     const wrapper = path.join(BUILD_ROOT, 'bin', 'run_devtools_node_unit_tests');
     return fs.existsSync(wrapper) ? wrapper : undefined;
@@ -233,24 +335,26 @@ class MochaFrontendTests extends Tests {
     return this.#getWrapper() ?? super.executable;
   }
 
-  override match(path: TestId): boolean {
-    return super.match(path) && !isApiTestFile(path);
+  override containsPath(testId: TestId): boolean {
+    return super.containsPath(testId) && !isApiTestFile(testId);
   }
 
-  override run(tests: TestId[]) {
+  override run(tests: TestId[]): RunResult {
     if (this.#getWrapper()) {
       return super.run(tests, []);
     }
     return super.run(
         tests,
         [
-          path.join(this.suite.buildPath, '..', 'test', 'unit', 'run-mocha.js'),
+          path.join(GEN_DIR, 'test', 'unit', 'run-mocha.js'),
         ],
     );
   }
 }
 
 class MochaApiTests extends Tests {
+  override readonly suiteName: SuiteName = 'api';
+  protected override readonly manifestFile = 'api_tests.txt';
   #getWrapper(): string|undefined {
     const wrapper = path.join(BUILD_ROOT, 'bin', 'run_devtools_api_tests');
     return fs.existsSync(wrapper) ? wrapper : undefined;
@@ -260,11 +364,11 @@ class MochaApiTests extends Tests {
     return this.#getWrapper() ?? super.executable;
   }
 
-  override match(path: TestId): boolean {
-    return super.match(path) && !isUnitTestFile(path);
+  override containsPath(path: TestId): boolean {
+    return super.containsPath(path) && !isUnitTestFile(path);
   }
 
-  override run(tests: TestId[]) {
+  override run(tests: TestId[]): RunResult {
     if (this.#getWrapper()) {
       return super.run(tests, []);
     }
@@ -278,10 +382,13 @@ class MochaApiTests extends Tests {
 }
 
 class MochaTests extends Tests {
+  override readonly suiteName: SuiteName;
+  protected override readonly manifestFile = 'tests.txt';
   readonly #wrapperName?: string;
 
-  constructor(suite: string, wrapperName?: string, ...extraSuites: string[]) {
+  constructor(suiteName: SuiteName, suite: string, wrapperName?: string, ...extraSuites: string[]) {
     super(suite, ...extraSuites);
+    this.suiteName = suiteName;
     this.#wrapperName = wrapperName;
   }
 
@@ -297,7 +404,7 @@ class MochaTests extends Tests {
     return this.#getWrapper() ?? super.executable;
   }
 
-  override run(tests: TestId[]) {
+  override run(tests: TestId[]): RunResult {
     if (this.#getWrapper()) {
       return super.run(tests, []);
     }
@@ -345,6 +452,7 @@ class ScriptTestId extends TestId {
 }
 
 class ScriptTests extends Tests {
+  override readonly suiteName: SuiteName = 'scripts';
   override readonly cwd = SOURCE_ROOT;
 
   #getWrapper(): string|undefined {
@@ -359,7 +467,7 @@ class ScriptTests extends Tests {
     return this.#getWrapper() ?? super.executable;
   }
 
-  override run(tests: TestId[]) {
+  override run(tests: TestId[]): RunResult {
     const scriptTests = tests.map(test => ScriptTestId.getFromTestId(test));
     if (this.#getWrapper()) {
       return super.run(scriptTests, []);
@@ -372,13 +480,19 @@ class ScriptTests extends Tests {
     );
   }
 
-  override match(path: TestId): boolean {
+  override containsPath(testId: TestId): boolean {
+    if (isFixturePath(testId.pathPair.sourcePath)) {
+      return false;
+    }
     return [this.suite, ...this.extraPaths].some(
-        pathToCheck => isContainedInDirectory(path.pathPair.sourcePath, pathToCheck.sourcePath));
+        pathToCheck => isContainedInDirectory(testId.pathPair.sourcePath, pathToCheck.sourcePath));
   }
 }
 
 class KarmaTests extends Tests {
+  override readonly suiteName: SuiteName = 'unit';
+  protected override readonly manifestFile = 'tests.txt';
+
   #getWrapper(): string|undefined {
     if (options['auto-watch']) {
       return undefined;
@@ -391,11 +505,11 @@ class KarmaTests extends Tests {
     return this.#getWrapper() ?? super.executable;
   }
 
-  override match(path: TestId): boolean {
-    return super.match(path) && !isApiTestFile(path);
+  override containsPath(testId: TestId): boolean {
+    return super.containsPath(testId) && !isApiTestFile(testId);
   }
 
-  override run(tests: TestId[]) {
+  override run(tests: TestId[]): RunResult {
     if (this.#getWrapper()) {
       return super.run(tests, []);
     }
@@ -410,8 +524,8 @@ class KarmaTests extends Tests {
 }
 
 class MochaAiEvalsTests extends MochaTests {
-  override match(pathToMatch: TestId): boolean {
-    return super.match(pathToMatch) &&
+  override containsPath(pathToMatch: TestId): boolean {
+    return super.containsPath(pathToMatch) &&
         !isContainedInDirectory(
                pathToMatch.pathPair.buildPath,
                path.join(GEN_DIR, 'test', 'ai_evals', 'report'),
@@ -420,35 +534,281 @@ class MochaAiEvalsTests extends MochaTests {
 }
 
 class ForAgentsTests extends Tests {
+  override readonly suiteName: SuiteName = 'for-agents';
   override readonly cwd = path.join(SOURCE_ROOT, 'for_agents');
 
-  override run(tests: TestId[]) {
-    const scriptPath = path.join(SOURCE_ROOT, 'for_agents', 'scripts', 'test.js');
-    const args = [scriptPath, '--build-dir', BUILD_ROOT];
-    const shardCount = Number(options['shard-count'] ?? 1);
-    const shardNumber = Number(options['shard-number'] ?? 1);
-    if (shardCount > 1) {
-      args.push(`--test-shard=${shardNumber}/${shardCount}`);
+  #getWrapper(): string|undefined {
+    if (options['debug'] || options['debug-driver']) {
+      return undefined;
+    }
+    const wrapper = path.join(BUILD_ROOT, 'bin', 'run_chrome_devtools_mcp_tests');
+    return fs.existsSync(wrapper) ? wrapper : undefined;
+  }
+
+  override get executable() {
+    return this.#getWrapper() ?? super.executable;
+  }
+
+  override run(tests: TestId[]): RunResult {
+    const args: string[] = [];
+    if (!this.#getWrapper()) {
+      if (options['debug-driver']) {
+        args.push('--inspect-brk');
+      } else if (options['debug']) {
+        args.push('--inspect');
+      }
+      args.push(path.join(this.suite.buildPath, 'run-tests.js'));
     }
     const isWholeSuite =
         tests.length === 1 && path.normalize(tests[0].pathPair.buildPath) === path.normalize(this.suite.buildPath);
     if (!isWholeSuite) {
-      for (const test of tests) {
-        args.push(test.pathPair.buildPath);
+      if (tests.some(test => test.subTestId)) {
+        args.push(`--isolated-script-test-filter=${tests.map(test => test.toBuildTestId()).join('::')}`);
+      } else {
+        for (const test of tests) {
+          args.push(test.pathPair.buildPath);
+        }
       }
     }
+    const rawGrep = options['grep'] ? String(options['grep']) :
+        options['fgrep']            ? String(options['fgrep']).replace(/[.*+?^${}()|[\]\\]/g, '\\$&') :
+                                      undefined;
+    if (rawGrep) {
+      args.push(`${options['invert-grep'] ? '--test-skip-pattern' : '--test-name-pattern'}=${rawGrep}`);
+    }
+    if (typeof options['jobs'] === 'number' && options['jobs'] > 0) {
+      args.push(`--test-concurrency=${options['jobs']}`);
+    }
+    if (options['isolated-script-test-output']) {
+      args.push(`--isolated-script-test-output=${path.resolve(String(options['isolated-script-test-output']))}`);
+    }
+    const filterOption = options['isolated-script-test-filter'];
+    const filters = Array.isArray(filterOption) ? filterOption : filterOption ? [filterOption] : [];
+    for (const filter of filters) {
+      args.push(`--isolated-script-test-filter=${String(filter)}`);
+    }
+    const filterFileOption = options['isolated-script-test-filter-file'];
+    const filterFiles = Array.isArray(filterFileOption) ? filterFileOption : filterFileOption ? [filterFileOption] : [];
+    for (const filterFile of filterFiles) {
+      args.push(`--isolated-script-test-filter-file=${path.resolve(String(filterFile))}`);
+    }
+    const repeat = Number(options['repeat'] ?? 1);
+    if (repeat > 1) {
+      args.push(`--repeat=${repeat}`);
+    }
+    const retries = Number(options['retries'] ?? 0);
+    if (retries > 0) {
+      args.push(`--retries=${retries}`);
+    }
     const env: NodeJS.ProcessEnv = {...process.env};
+    const shardCount = Number(options['shard-count'] ?? 1);
+    const shardNumber = Number(options['shard-number'] ?? 1);
+    if (shardCount > 1) {
+      env['GTEST_TOTAL_SHARDS'] = String(shardCount);
+      env['GTEST_SHARD_INDEX'] = String(shardNumber - 1);
+    }
     if (options['chrome-binary']) {
       env['PUPPETEER_EXECUTABLE_PATH'] = String(options['chrome-binary']);
     }
-    const result = runProcess(this.executable, args, {
-      encoding: 'utf-8',
-      stdio: 'inherit',
-      cwd: this.cwd,
-      env,
-    });
-    return !result.error && (result.status ?? 1) === 0;
+    return this.spawnSuite(args, env);
   }
+}
+
+function toRepoRelPath(absPath: string): string {
+  return path.relative(SOURCE_ROOT, absPath).replaceAll('\\', '/');
+}
+
+function writeSummaryJson(filePath: string, summary: TestRunnerSummary): void {
+  const dir = path.dirname(filePath);
+  fs.mkdirSync(dir, {recursive: true});
+  const tmpPath = path.join(dir, `.${path.basename(filePath)}.${process.pid}.tmp`);
+  fs.writeFileSync(tmpPath, `${JSON.stringify(summary, null, 2)}\n`, 'utf-8');
+  try {
+    fs.renameSync(tmpPath, filePath);
+  } catch (error) {
+    try {
+      fs.rmSync(tmpPath, {force: true});
+    } catch {
+      // Ignore cleanup errors when rethrowing rename failure.
+    }
+    throw error;
+  }
+}
+
+interface TestSuite {
+  readonly suiteName: SuiteName;
+  containsPath(testId: TestId): boolean;
+  match(testId: TestId): boolean;
+  run(tests: TestId[]): RunResult;
+}
+
+function selectSuites(): {activeSuites: TestSuite[], excludedSuites: TestSuite[]} {
+  const karmaTests = new KarmaTests(path.join(GEN_DIR, 'front_end'), path.join(GEN_DIR, 'inspector_overlay'));
+  // Run front_end foundation tests in Node alongside Karma for local interactive runs.
+  const includeFrontendInNode = shouldIncludeFrontendInNode({
+    nodeUnitTests: Boolean(options['node-unit-tests']),
+    debug: Boolean(options['debug']),
+    autoWatch: Boolean(options['auto-watch']),
+    isLuci: TestConfig.isLuci,
+    isolatedScriptTestOutput: TestConfig.isolatedScriptTestOutput,
+  });
+  const [firstScriptDir, ...restScriptDirs] = SCRIPT_TEST_DIRECTORIES.map(dir => path.join(SOURCE_ROOT, dir));
+  const allSuites: TestSuite[] = [
+    new MochaApiTests(path.join(GEN_DIR, 'front_end')),
+    karmaTests,
+    ...(includeFrontendInNode ? [new MochaFrontendTests(path.join(GEN_DIR, 'front_end'))] : []),
+    new MochaTests('e2e', path.join(GEN_DIR, 'test/e2e'), 'run_devtools_e2e_tests'),
+    ...(!BUILD_WITH_CHROMIUM ? [new ForAgentsTests(path.join(GEN_DIR, 'for_agents/tests'))] : []),
+    new MochaAiEvalsTests('ai-evals', path.join(GEN_DIR, 'test/ai_evals')),
+    new MochaTests('perf', path.join(GEN_DIR, 'test/perf')),
+    new ScriptTests(firstScriptDir, ...restScriptDirs),
+  ];
+  const isSuiteActive = (suite: TestSuite): boolean => {
+    if (options['node-unit-tests'] && suite.suiteName === 'unit') {
+      return false;
+    }
+    if (options['changed'] && !FAST_CHANGED_SUITES.has(suite.suiteName)) {
+      return false;
+    }
+    return true;
+  };
+  return {
+    activeSuites: allSuites.filter(isSuiteActive),
+    excludedSuites: allSuites.filter(suite => !isSuiteActive(suite)),
+  };
+}
+
+/**
+ * Resolves CLI or `--changed` test inputs, buckets them into active suites, classifies unmatched
+ * explicit test files via the unmatched-test policy, and records an error if explicit inputs
+ * matched nothing.
+ *
+ * Must run after any ninja build because `suite.match()` reads generated build manifests.
+ */
+function matchTestsToSuites(params: {
+  input: {kind: 'changed', testIds: TestId[]}|{kind: 'explicit', rawTests: string[]},
+  activeSuites: TestSuite[],
+  excludedSuites: TestSuite[],
+}): {
+  suites: Map<TestSuite, TestId[]>,
+  skippedTestFiles: string[],
+  inputErrors: string[],
+} {
+  const {input, activeSuites, excludedSuites} = params;
+  const isChanged = input.kind === 'changed';
+  const inputErrors: string[] = [];
+  const recordInputError = (message: string): void => {
+    console.error(message);
+    inputErrors.push(message);
+  };
+
+  let resolvedInputs: Array<{testId: TestId, fromGlob: boolean}>;
+  if (input.kind === 'changed') {
+    resolvedInputs = input.testIds.map(testId => ({testId, fromGlob: false}));
+  } else {
+    const isGlob = (value: string): boolean => /[*?[{]/.test(value);
+    const tests =
+        input.rawTests.length > 0 ? input.rawTests : ['front_end', 'test/e2e'].map(f => path.join(SOURCE_ROOT, f));
+    const expanded = tests.flatMap(t => {
+      if (TEST_ID_REGEX.test(t) || !isGlob(t)) {
+        return [{rawInput: t, fromGlob: false}];
+      }
+      return fs.globSync(t).map(match => ({rawInput: match, fromGlob: true}));
+    });
+    resolvedInputs = [];
+    for (const {rawInput, fromGlob} of expanded) {
+      const testId = TestId.create(rawInput);
+      if (!testId) {
+        if (!fromGlob) {
+          recordInputError(`Could not locate the test input for '${rawInput}'`);
+        }
+        continue;
+      }
+      resolvedInputs.push({testId, fromGlob});
+    }
+  }
+
+  const unmatchedTestPolicy = buildUnmatchedTestPolicy({
+    changed: isChanged,
+    isLuci: TestConfig.isLuci,
+  });
+  const suites = new Map<TestSuite, TestId[]>();
+  const skippedSet = new Set<string>();
+  for (const {testId, fromGlob} of resolvedInputs) {
+    const matchingSuites = activeSuites.filter(kind => kind.match(testId));
+    if (matchingSuites.length > 0) {
+      for (const suite of matchingSuites) {
+        suites.get(suite)?.push(testId) ?? suites.set(suite, [testId]);
+      }
+      continue;
+    }
+    if (fromGlob) {
+      continue;
+    }
+
+    const repoRelPath = toRepoRelPath(testId.pathPair.sourcePath);
+    const matchesExcludedSuite = excludedSuites.some(
+        suite => unmatchedTestPolicy.matchExcludedSuitesByPathOnly ? suite.containsPath(testId) : suite.match(testId));
+    const action = classifyUnmatchedTest({
+      repoRelPath,
+      matchesExcludedSuite,
+      policy: unmatchedTestPolicy,
+    });
+    switch (action.kind) {
+      case 'skip':
+        skippedSet.add(repoRelPath);
+        break;
+      case 'warn':
+        console.error(action.message);
+        break;
+      case 'error':
+        recordInputError(action.message);
+        break;
+    }
+  }
+
+  if (input.kind === 'explicit' && input.rawTests.length > 0 && suites.size === 0 && inputErrors.length === 0 &&
+      skippedSet.size === 0) {
+    recordInputError(`No tests matched: ${input.rawTests.join(', ')}`);
+  }
+
+  return {
+    suites,
+    skippedTestFiles: Array.from(skippedSet).sort(),
+    inputErrors,
+  };
+}
+
+function executeSuites(suites: Map<TestSuite, TestId[]>, summaryJsonPath: string|undefined): {
+  runs: SuiteRunSummary[],
+  allPassed: boolean,
+} {
+  const runs: SuiteRunSummary[] = [];
+  let allPassed = true;
+  for (const [suite, files] of suites) {
+    const repoRelFiles = Array.from(
+        new Set(files.map(file => file.subTestId ? `${toRepoRelPath(file.pathPair.sourcePath)}:${file.subTestId}` :
+                                                   toRepoRelPath(file.pathPair.sourcePath))));
+    const result = suite.run(files);
+    const replayCommand =
+        formatReplayCommand(suite.suiteName, repoRelFiles, TestConfig.repetitions, TestConfig.shuffleSeed);
+    runs.push({
+      runner: suite.suiteName,
+      files: repoRelFiles,
+      repeat: TestConfig.repetitions,
+      ...(TestConfig.shuffleSeed !== undefined ? {shuffleSeed: TestConfig.shuffleSeed} : {}),
+      ok: result.ok,
+      replayCommand,
+      ...(!result.ok ? {failureOutput: formatFailureOutput(result.stdout, result.stderr)} : {}),
+    });
+    if (!result.ok) {
+      allPassed = false;
+      if (!summaryJsonPath && (TestConfig.repetitions > 1 || TestConfig.shuffleSeed !== undefined)) {
+        console.error(`Replay: ${replayCommand}`);
+      }
+    }
+  }
+  return {runs, allPassed};
 }
 
 /**
@@ -456,85 +816,74 @@ class ForAgentsTests extends Tests {
  * - watch
  **/
 function main() {
-  const tests: string[] = typeof options['tests'] === 'string' ? [options['tests']] : options['tests'];
-  const forAgentsTestsScript = path.join(SOURCE_ROOT, 'for_agents', 'scripts', 'test.js');
-  const testKinds = [
-    new MochaApiTests(path.join(GEN_DIR, 'front_end')),
-    new (options['node-unit-tests'] ? MochaFrontendTests : KarmaTests)(
-        path.join(GEN_DIR, 'front_end'), path.join(GEN_DIR, 'inspector_overlay'), path.join(GEN_DIR, 'mcp')),
-    new MochaTests(path.join(GEN_DIR, 'test/e2e'), 'run_devtools_e2e_tests'),
-    ...(fs.existsSync(forAgentsTestsScript) ? [new ForAgentsTests(path.join(GEN_DIR, 'for_agents/tests'))] : []),
-    new MochaAiEvalsTests(path.join(GEN_DIR, 'test/ai_evals')),
-    new MochaTests(path.join(GEN_DIR, 'test/perf')),
-    new ScriptTests(path.join(SOURCE_ROOT, 'scripts/eslint_rules/tests')),
-    new ScriptTests(path.join(SOURCE_ROOT, 'scripts/stylelint_rules/tests')),
-    new ScriptTests(path.join(SOURCE_ROOT, 'scripts/build/tests')),
-    new ScriptTests(path.join(SOURCE_ROOT, 'scripts/gn_deps_verifier/tests')),
-    new ScriptTests(path.join(SOURCE_ROOT, 'scripts/ai_assistance')),
-    new ScriptTests(path.join(SOURCE_ROOT, 'test/ai_evals/report')),
-    new ScriptTests(path.join(SOURCE_ROOT, 'test/conductor')),
-  ];
+  const rawTests = asArray(options['tests']);
+  if (options['changed'] && rawTests.length > 0) {
+    console.error('Cannot combine --changed with explicit test file arguments.');
+    return 2;
+  }
 
-  if (!options['skip-ninja']) {
-    // For a devtools only checkout, it is fast enough to build everything. For
-    // a chromium checkout we want to build only the targets that are needed.
-    // The location of DevTools inside of the chromium checkout, as a GN label
-    // prefix (e.g. `third_party/devtools`).
-    const devtoolsDir = path.relative(CHECKOUT_ROOT, SOURCE_ROOT).split(path.sep).join('/');
-    const targets = BUILD_WITH_CHROMIUM ?
-        [
-          'chrome',
-          `${devtoolsDir}/test:test`,
-          `${devtoolsDir}/scripts/hosted_mode:hosted_mode`,
-          `${devtoolsDir}/test/api:devtools_api_tests`,
-          `${devtoolsDir}/test/e2e:devtools_e2e_tests`,
-          `${devtoolsDir}/test/scripts:devtools_script_tests`,
-          `${devtoolsDir}/test/unit:devtools_node_unit_tests`,
-          `${devtoolsDir}/test/unit:devtools_unit_tests`,
-        ] :
-        [];
-    const {status} = ninja(isAIAgent() ? 'pipe' : 'inherit', ...targets);
-    if (status) {
+  let summaryJsonPath: string|undefined;
+  if (options['summary-json'] !== undefined) {
+    const trimmed = options['summary-json'].trim();
+    if (!trimmed) {
+      console.error('--summary-json requires a non-empty file path.');
+      return 2;
+    }
+    summaryJsonPath = path.resolve(trimmed);
+  }
+  captureSuiteOutput = Boolean(summaryJsonPath);
+
+  const {activeSuites, excludedSuites} = selectSuites();
+
+  let changedTestIds: TestId[]|undefined;
+  if (options['changed']) {
+    let changedFiles: string[];
+    try {
+      changedFiles = discoverChangedFiles(SOURCE_ROOT);
+    } catch (error) {
+      console.error(error instanceof Error ? error.message : String(error));
+      return 2;
+    }
+    // Exclude test/harness/ because it holds intentionally failing fixtures driven by scripts/test_harness.py.
+    changedTestIds = changedFiles
+                         .filter(relPath => isCandidateTestFile(relPath) && !isFixturePath(relPath) &&
+                                     !isHarnessFixturePath(relPath))
+                         .map(relPath => TestId.create(path.join(SOURCE_ROOT, relPath)))
+                         .filter((id): id is TestId => id !== null);
+  }
+
+  const hasChangedActiveCandidate =
+      changedTestIds?.some(id => activeSuites.some(suite => suite.containsPath(id))) ?? false;
+  // Under --changed, skip ninja when no changed test falls under an active suite so
+  // docs-only, production-only, or e2e-only CLs exit cleanly without triggering a build.
+  if (!options['skip-ninja'] && (!changedTestIds || hasChangedActiveCandidate)) {
+    const status = ninja(isAIAgent() || summaryJsonPath ? 'pipe' : 'inherit');
+    if (status !== 0) {
       return status;
     }
   }
 
-  const suites = new Map<(typeof testKinds)[number], TestId[]>();
-  const testIds = tests
-                      .flatMap(t => {
-                        if (TEST_ID_REGEX.test(t)) {
-                          return [t];
-                        }
-                        const globbed = fs.globSync(t);
-                        return globbed.length > 0 ? globbed : [t];
-                      });
-  for (const t of testIds) {
-    const testId = TestId.create(t);
-    if (!testId) {
-      console.error(`Could not locate the test input for '${t}'`);
-      continue;
-    }
+  const {suites, skippedTestFiles, inputErrors} = matchTestsToSuites({
+    input: changedTestIds ? {kind: 'changed', testIds: changedTestIds} : {kind: 'explicit', rawTests},
+    activeSuites,
+    excludedSuites,
+  });
+  const {runs, allPassed} = executeSuites(suites, summaryJsonPath);
 
-    const matchingSuites = testKinds.filter(kind => kind.match(testId));
-    if (matchingSuites.length === 0) {
-      console.error(`Unknown test suite for '${testId.pathPair.sourcePath}'`);
-      continue;
-    }
-
-    for (const suite of matchingSuites) {
-      suites.get(suite)?.push(testId) ?? suites.set(suite, [testId]);
-    }
+  const ok = allPassed && inputErrors.length === 0;
+  if (summaryJsonPath) {
+    writeSummaryJson(summaryJsonPath, {
+      ok,
+      repeat: TestConfig.repetitions,
+      ...(TestConfig.shuffleSeed !== undefined ? {shuffleSeed: TestConfig.shuffleSeed} : {}),
+      runs,
+      skippedTestFiles,
+      inputErrors,
+    });
+  } else if (skippedTestFiles.length > 0) {
+    console.error(`Skipping test file(s) outside enabled suites: ${skippedTestFiles.join(', ')}`);
   }
-
-  if (suites.size > 0) {
-    const success = Array.from(suites).every(([suite, files]) => suite.run(files));
-    return success ? 0 : 1;
-  }
-  if (tests.length > 0) {
-    return 1;
-  }
-  const success = testKinds.every(kind => kind.run([TestId.create(kind.suite.sourcePath)!]));
-  return success ? 0 : 1;
+  return ok ? 0 : 1;
 }
 
 process.exit(main());

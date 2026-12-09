@@ -3,12 +3,38 @@
 // found in the LICENSE file.
 
 import {AST_NODE_TYPES, type TSESLint, type TSESTree} from '@typescript-eslint/utils';
+import * as path from 'node:path';
 
 import {createRule} from './utils/ruleCreator.ts';
 
-type PrivateMemberNode =|TSESTree.MethodDefinition|TSESTree.PropertyDefinition|TSESTree.AccessorProperty;
+type PrivateMemberNode =
+    |TSESTree.MethodDefinition|TSESTree.PropertyDefinition|TSESTree.AccessorProperty|TSESTree.TSParameterProperty;
 
-export default createRule({
+function getMemberName(node: PrivateMemberNode): string|null {
+  if (node.type === AST_NODE_TYPES.TSParameterProperty) {
+    if (node.parameter.type === AST_NODE_TYPES.Identifier) {
+      return node.parameter.name;
+    }
+    if (node.parameter.type === AST_NODE_TYPES.AssignmentPattern &&
+        node.parameter.left.type === AST_NODE_TYPES.Identifier) {
+      return node.parameter.left.name;
+    }
+    return null;
+  }
+  return node.key.type === AST_NODE_TYPES.Identifier ? node.key.name : null;
+}
+
+function getReportNode(node: PrivateMemberNode): TSESTree.Node {
+  return node.type === AST_NODE_TYPES.TSParameterProperty ? node : node.key;
+}
+
+export type MessageIds = 'doNotUsePrivate'|'staleBurndownEntry';
+
+export type Options = [{
+  burndown?: string[],
+}];
+
+export default createRule<Options, MessageIds>({
   name: 'prefer-private-class-members',
   meta: {
     type: 'problem',
@@ -17,16 +43,40 @@ export default createRule({
       category: 'Possible Errors',
     },
     fixable: 'code',
-    schema: [],  // no options
+    schema: [
+      {
+        type: 'object',
+        properties: {
+          burndown: {
+            type: 'array',
+            items: {type: 'string'},
+          },
+        },
+        additionalProperties: false,
+      },
+    ],
     messages: {
       doNotUsePrivate: 'Use private properties (starting with `#`) rather than the `private` modifier.',
+      staleBurndownEntry: '\'{{file}}\' has no `private` class members anymore. ' +
+          'Remove it from the \'burndown\' list of \'@devtools/prefer-private-class-members\' ' +
+          'in eslint.config.mjs.',
     },
   },
-  defaultOptions: [],
-  create: function(context) {
+  defaultOptions: [{}],
+  create: function(context, [options]) {
     const sourceCode = context.sourceCode;
+    const burndownSet = new Set(
+        (options?.burndown ??
+         []).map(entry => path.relative(context.cwd, path.resolve(context.cwd, entry)).replaceAll('\\', '/')),
+    );
+    const relPath = path.relative(context.cwd, path.resolve(context.cwd, context.filename)).replaceAll('\\', '/');
+    const isBurndownFile = burndownSet.has(relPath);
+    const findings: PrivateMemberNode[] = [];
 
     function buildAutofix(node: PrivateMemberNode): TSESLint.ReportFixFunction|undefined {
+      if (node.type === AST_NODE_TYPES.TSParameterProperty) {
+        return undefined;
+      }
       if (node.computed || node.key.type !== AST_NODE_TYPES.Identifier || node.override || node.decorators.length > 0) {
         return undefined;
       }
@@ -122,6 +172,11 @@ export default createRule({
               isSafe = false;
               return;
             }
+            if (node.type === AST_NODE_TYPES.MethodDefinition && node.kind === 'method' &&
+                current.parent.type === AST_NODE_TYPES.AssignmentExpression && current.parent.left === current) {
+              isSafe = false;
+              return;
+            }
             const isValidThis = !inReboundThis && current.object.type === AST_NODE_TYPES.ThisExpression &&
                 Boolean(node.static) === Boolean(inStaticContext);
             const isValidStaticClassRef = Boolean(node.static) && current.object.type === AST_NODE_TYPES.Identifier &&
@@ -191,15 +246,12 @@ export default createRule({
       // Legacy layout tests hook into `*ForTest` / `*ForTests` members via
       // `TestRunner.addSniffer(Class.prototype, 'fooForTest')`, which requires
       // the member to stay accessible by name on the prototype.
-      if (node.key.type === AST_NODE_TYPES.Identifier && /ForTests?$/.test(node.key.name)) {
+      const name = getMemberName(node);
+      if (name && /ForTests?$/.test(name)) {
         return;
       }
       if (node.accessibility === 'private') {
-        context.report({
-          node: node.key,
-          messageId: 'doNotUsePrivate',
-          fix: buildAutofix(node),
-        });
+        findings.push(node);
       }
     }
 
@@ -212,6 +264,24 @@ export default createRule({
       },
       AccessorProperty(node) {
         checkMember(node);
+      },
+      TSParameterProperty(node) {
+        checkMember(node);
+      },
+      'Program:exit'(program) {
+        if (isBurndownFile) {
+          if (findings.length === 0) {
+            context.report({node: program, messageId: 'staleBurndownEntry', data: {file: relPath}});
+          }
+          return;
+        }
+        for (const node of findings) {
+          context.report({
+            node: getReportNode(node),
+            messageId: 'doNotUsePrivate',
+            fix: buildAutofix(node),
+          });
+        }
       },
     };
   },

@@ -229,6 +229,7 @@ export const DEFAULT_VIEW: View = (input, _output, target) => {
           @change=${input.onNavigatorSplitChange}>
         <devtools-widget
             slot="sidebar"
+            class="navigator-tabbed-pane-container"
             ${widget(UI.Widget.WrapperWidget, {
               widget: input.isNavigatorSidebarOpen ? input.navigatorTabbedPane : null,
             })}>
@@ -239,13 +240,14 @@ export const DEFAULT_VIEW: View = (input, _output, target) => {
         </devtools-widget>
       </devtools-split-view>
       ${!input.isTraceApp && input.sidebarPaneStackWidget ? (input.isVertical ? html`
-        <devtools-widget
+        <div
             slot="sidebar"
+            class="vbox flex-auto"
             ${widget(UI.Widget.VBox, {
               minimumSize: new Geometry.Size(minToolbarWidth, 25),
             })}>
           ${renderDebugPaneContent(input)}
-        </devtools-widget>
+        </div>
       ` : html`
         <devtools-split-view
             slot="sidebar"
@@ -253,13 +255,14 @@ export const DEFAULT_VIEW: View = (input, _output, target) => {
             sidebar-position="second"
             name="sources-panel-debugger-sidebar-split-view-state"
             sidebar-initial-size="0.5">
-          <devtools-widget
+          <div
               slot="main"
+              class="vbox flex-auto"
               ${widget(UI.Widget.VBox, {
                 minimumSize: new Geometry.Size(minToolbarWidth, 25),
               })}>
             ${renderDebugPaneContent(input)}
-          </devtools-widget>
+          </div>
           ${input.debuggerSidebarTabbedPane ? html`
             <devtools-widget
                 slot="sidebar"
@@ -743,7 +746,7 @@ export class SourcesPanel extends UI.Panel.Panel implements
   async showUISourceCode(uiSourceCode: Workspace.UISourceCode.UISourceCode,
                          location?: SourceFrame.SourceFrame.RevealPosition, omitFocus?: boolean): Promise<void> {
     if (omitFocus) {
-      if (!this.isShowing() && !UI.Context.Context.instance().flavor(QuickSourceView)) {
+      if (this.isHidden() && !UI.Context.Context.instance().flavor(QuickSourceView)) {
         return;
       }
     } else {
@@ -1593,7 +1596,7 @@ export class QuickSourceView extends UI.Widget.VBox {
   override wasShown(): void {
     UI.Context.Context.instance().setFlavor(QuickSourceView, this);
     super.wasShown();
-    if (!SourcesPanel.instance().isShowing()) {
+    if (SourcesPanel.instance().isHidden()) {
       this.showViewInWrapper();
     } else {
       UI.InspectorView.InspectorView.instance().setDrawerMinimized(true);

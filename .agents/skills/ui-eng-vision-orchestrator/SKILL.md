@@ -99,9 +99,8 @@ principles.
     *   **Separate Infrastructure & Shared-Helper CLs**: Keep shared `ui/legacy`, `ui/kit`, or `UI.UIUtils` changes (e.g., converting a low-fanout helper like `UI.UIUtils.maybeCreateNewBadge` to return `LitTemplate` across its callers, or adding an HTML-native ID/attribute API to `<devtools-menu>`) in separate, preceding CLs rather than inlining helper internals or adding `ref(...)` workarounds at call sites. Always verify with `cog_api.py diff` before uploading that no changes from later commits leaked into earlier infrastructure CLs.
     *   **CL Descriptions & Bug Trailers Across Stacks**: Carry the target Buganizer issue ID across every CL in a split stack (`Bug: <id>` on intermediate CLs, `Fixed: <id>` only on the final complete CL). Write descriptive `<= 72`-character subject lines stating what each CL changes functionally, without pass or step numbers (`Pass 1:`, `(2/6)`) in the subject line.
     *   **Standalone CSS `@scope` CLs**: Migrating a Light DOM widget includes
-        ensuring its stylesheet is wrapped in `@scope to (devtools-widget > *)`
-        (removing the file from the `@devtools/no-unscoped-light-dom-styles`
-        `burndown` list in `eslint.config.mjs` once scoped). Always land this
+        ensuring its stylesheet is wrapped in `@scope to (devtools-widget > *)`.
+        Always land this
         in a small, standalone CSS CL separate from logic, template, or
         widget-promotion CLs for bisectability, with screenshot baselines
         established beforehand.
@@ -189,7 +188,7 @@ The plan you generate **MUST** follow this structure:
 *   **Actions**:
     1.  Perform the **Cross-Repo Runtime Coupling Check** against `legacy_test_runner` and `blink_web_tests` first.
     2.  Convert internal TypeScript `private` fields/methods to ES `#private` (except those reflectively accessed by web tests).
-        *   Remove the target file from the `@devtools/prefer-private-class-members` ignore list in `eslint.config.mjs` (never combine a top-level inline `/* eslint-disable @devtools/prefer-private-class-members */` with an `eslint.config.mjs` ignore entry, because `eslint --fix` strips the inline disable while the rule is off in `eslint.config.mjs`).
+        *   Remove the target file from the `@devtools/prefer-private-class-members` `burndown` list in `eslint.config.mjs`.
         *   Run `./dt lint <file>` to apply the AST autofixer, then manually convert cross-instance `other.m()` calls and rewrite `this.#fn = this.#fn.bind(this)` to arrow properties (`#fn = (): void => { ... }`). Preserve TypeScript `private` with `// eslint-disable-next-line @devtools/prefer-private-class-members` only for `Object.create` prototypes or legacy `*TestRunner.js` / `blink/web_tests` hooks.
     3.  Identify and remove unused dead code, redundant containers, or obsolete split widgets in a dedicated prefactor CL so mechanical renames don't clutter logic and view CLs.
     4.  Verify that all tests and lints pass and stage this prefactor CL before proceeding to logic consolidation.
@@ -199,8 +198,7 @@ The plan you generate **MUST** follow this structure:
 *   **Trigger Condition**: Baseline tests green (screenshot baselines established).
 *   **Actions**:
     1.  Wrap the Light DOM widget's stylesheet in `@scope to (devtools-widget > *)`.
-    2.  Remove the file from the `@devtools/no-unscoped-light-dom-styles` `burndown` list in `eslint.config.mjs`.
-    3.  Verify zero visual regressions against screenshot goldens and land this in a small, standalone CL separate from logic, template, and widget-promotion CLs for bisectability.
+    2.  Verify zero visual regressions against screenshot goldens and land this in a small, standalone CL separate from logic, template, and widget-promotion CLs for bisectability.
 
 ### Logic Consolidation
 
@@ -342,5 +340,5 @@ it in a follow-up CL:
 6.  **ES Private Fields & Config Cleanup**: Uses ECMAScript `#private` fields and
     methods for all internal members not on `Object.create` prototypes or
     accessed by `legacy_test_runner` / `blink/web_tests`, removes the file from
-    the `@devtools/prefer-private-class-members` ignore list in
+    the `@devtools/prefer-private-class-members` `burndown` list in
     `eslint.config.mjs`, and passes `./dt lint <file>`.

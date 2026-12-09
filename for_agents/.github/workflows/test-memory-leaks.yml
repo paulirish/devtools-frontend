@@ -1,0 +1,54 @@
+name: Memory leak tests
+
+permissions:
+  contents: read
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+
+jobs:
+  memory-leak-test:
+    name: 'Check for memory leaks'
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Check out mirror commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: mirror
+          fetch-depth: 1
+
+      - name: Set up Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+
+      - name: Check out and build DevTools Frontend
+        shell: bash
+        run: node mirror/scripts/setup-devtools-frontend.ts
+
+      - name: Install Chrome for Testing
+        shell: bash
+        working-directory: devtools-frontend/for_agents
+        run: |
+          chrome_path=$(node ./node_modules/puppeteer/lib/puppeteer/node/cli.js browsers install chrome@stable --format '{{path}}')
+          test -f "$chrome_path"
+          echo "Installed Chrome for Testing: $chrome_path"
+          echo "PUPPETEER_EXECUTABLE_PATH=$chrome_path" >> "$GITHUB_ENV"
+
+      - name: Disable AppArmor
+        shell: bash
+        run: echo 0 | sudo tee /proc/sys/kernel/apparmor_restrict_unprivileged_userns
+
+      - name: Run memory leak tests
+        shell: bash
+        working-directory: devtools-frontend/for_agents
+        run: node scripts/profile/profile_mcp.ts --threshold-percentage=1
+
+      - name: Check idle memory footprint
+        shell: bash
+        working-directory: devtools-frontend/for_agents
+        run: node scripts/profile/footprint_mcp.ts

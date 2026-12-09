@@ -8,13 +8,21 @@ import sinon from 'sinon';
 
 import * as SDK from '../../../core/sdk/sdk.js';
 import type * as Protocol from '../../../generated/protocol.js';
-import {createTarget, describeWithEnvironment} from '../../../testing/EnvironmentHelpers.js';
+import {assertScreenshot, renderElementIntoDOM} from '../../../testing/DOMHelpers.js';
+import {createTarget} from '../../../testing/EnvironmentHelpers.js';
+import {setupGlobalTestUniverseHooks} from '../../../testing/GlobalUniverseHelpers.js';
+import {setupLocaleHooks} from '../../../testing/LocaleHelpers.js';
 import {MockCDPConnection} from '../../../testing/MockCDPConnection.js';
+import {setupRuntimeHooks} from '../../../testing/RuntimeHelpers.js';
 import {createViewFunctionStub} from '../../../testing/ViewFunctionHelpers.js';
+import * as UI from '../../../ui/legacy/legacy.js';
 
 import * as App from './app.js';
 
-describeWithEnvironment('NodeChildTargetManager', () => {
+describe('NodeChildTargetManager', () => {
+  setupLocaleHooks();
+  setupGlobalTestUniverseHooks({overrideAutoStartModels: new Set([SDK.DebuggerModel.DebuggerModel])});
+  setupRuntimeHooks();
   function setupNodeTargetTest() {
     const connection = new MockCDPConnection();
     const browserTarget = createTarget({type: SDK.Target.Type.BROWSER, connection});
@@ -134,5 +142,33 @@ describe('NodeConnectionsView', () => {
     const deleteInput = await deleteInputPromise;
     assert.deepEqual(deleteInput.connections, ['127.0.0.1:9230']);
     sinon.assert.calledOnceWithExactly(callback, ['127.0.0.1:9230']);
+  });
+});
+
+describe('NodeConnectionsPanel', () => {
+  setupLocaleHooks();
+
+  it('renders connections view', async () => {
+    const widget = renderElementIntoDOM(new UI.Widget.VBox(), {
+      includeCommonStyles: true,
+      width: 600,
+      height: 400,
+    });
+    App.NodeConnectionsPanel.DEFAULT_VIEW(
+        {
+          connections: ['localhost:9229', '127.0.0.1:9230'],
+          editingIndex: null,
+          onAddClick: () => {},
+          onBeginEdit: () => {},
+          onCommitEdit: () => {},
+          onCancelEdit: () => {},
+          onDelete: () => {},
+          validator: App.NodeConnectionsPanel.NodeConnectionsView.validateAddress,
+        },
+        undefined,
+        widget.contentElement,
+    );
+    await UI.Widget.Widget.allUpdatesComplete;
+    await assertScreenshot('node_app/node_connections_view.png');
   });
 });

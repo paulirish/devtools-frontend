@@ -4,10 +4,8 @@
 
 import type * as Mocha from 'mocha';
 
-import * as SDK from '../core/sdk/sdk.js';
 import * as Bindings from '../models/bindings/bindings.js';
 import * as Trace from '../models/trace/trace.js';
-import * as Workspace from '../models/workspace/workspace.js';
 import * as Timeline from '../panels/timeline/timeline.js';
 import * as PerfUI from '../ui/legacy/components/perf_ui/perf_ui.js';
 import * as UI from '../ui/legacy/legacy.js';
@@ -77,17 +75,7 @@ export async function renderFlameChartIntoDOM(context: Mocha.Context|null, optio
   target: HTMLElement,
   parsedTrace: Trace.TraceModel.ParsedTrace,
 }> {
-  const targetManager = SDK.TargetManager.TargetManager.instance({forceNew: true});
-  const workspace = Workspace.Workspace.WorkspaceImpl.instance({forceNew: true});
-  const resourceMapping = new Bindings.ResourceMapping.ResourceMapping(targetManager, workspace);
-  const ignoreListManager = Workspace.IgnoreListManager.IgnoreListManager.instance({forceNew: true});
-  Bindings.DebuggerWorkspaceBinding.DebuggerWorkspaceBinding.instance({
-    forceNew: true,
-    resourceMapping,
-    targetManager,
-    workspace,
-    ignoreListManager,
-  });
+  Bindings.DebuggerWorkspaceBinding.DebuggerWorkspaceBinding.instance();
 
   let parsedTrace: Trace.TraceModel.ParsedTrace|null = null;
 
@@ -286,7 +274,7 @@ export async function renderFlameChartWithFakeProvider(
  * need a parent that is flex + has a height & width in order to render
  * correctly for screenshot tests.
  */
-export function renderWidgetInVbox(widget: UI.Widget.Widget, opts: {
+export function renderWidgetInVbox(widget: UI.Widget.AnyWidget, opts: {
   width?: number,
   height?: number,
   flexAuto?: boolean,
@@ -299,22 +287,4 @@ export function renderWidgetInVbox(widget: UI.Widget.Widget, opts: {
   widget.markAsRoot();
   widget.show(target);
   renderElementIntoDOM(target, {includeCommonStyles: true});
-}
-
-export function setupIgnoreListManagerEnvironment(): {
-  ignoreListManager: Workspace.IgnoreListManager.IgnoreListManager,
-} {
-  const targetManager = SDK.TargetManager.TargetManager.instance({forceNew: true});
-  const workspace = Workspace.Workspace.WorkspaceImpl.instance({forceNew: true});
-  const resourceMapping = new Bindings.ResourceMapping.ResourceMapping(targetManager, workspace);
-  const ignoreListManager = Workspace.IgnoreListManager.IgnoreListManager.instance({forceNew: true});
-  Bindings.DebuggerWorkspaceBinding.DebuggerWorkspaceBinding.instance({
-    forceNew: true,
-    resourceMapping,
-    targetManager,
-    workspace,
-    ignoreListManager,
-  });
-
-  return {ignoreListManager};
 }

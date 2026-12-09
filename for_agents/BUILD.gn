@@ -1,0 +1,20 @@
+# Copyright 2026 Google LLC
+# SPDX-License-Identifier: Apache-2.0
+
+group("for_agents") {
+  testonly = true
+  deps = [
+    ":devtools_deps",
+    "src:all",
+    "tests",
+    "tests:chrome_devtools_mcp_tests",
+  ]
+}
+
+group("devtools_deps") {
+  public_deps = [
+    "../front_end/entrypoints/formatter_worker:worker_entrypoint",
+    "../front_end/entrypoints/heap_snapshot_worker:worker_entrypoint",
+    "../front_end/models/issues_manager:descriptions",
+  ]
+}

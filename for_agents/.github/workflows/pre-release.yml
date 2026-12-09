@@ -1,0 +1,65 @@
+name: Pre-release
+
+permissions:
+  contents: read
+
+on:
+  workflow_dispatch:
+
+jobs:
+  pre-release:
+    name: 'Verify artifacts before release (${{ matrix.os }})'
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os:
+          - ubuntu-latest
+          - windows-latest
+          - macos-latest
+    steps:
+      - name: Check out mirror commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: mirror
+          fetch-depth: 1
+
+      - name: Set up Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: 'mirror/.nvmrc'
+
+      # Ensure npm 11.5.1 or later is installed
+      - name: Update npm
+        shell: bash
+        run: npm install -g npm@latest
+
+      - name: Check out and build DevTools Frontend
+        shell: bash
+        run: node mirror/scripts/setup-devtools-frontend.ts --gn-args=is_debug=false
+
+      - name: Stage npm package
+        shell: bash
+        run: node mirror/scripts/stage-npm-package.ts --devtools-dir=devtools-frontend --dest=mirror
+
+      - name: Verify server.json
+        if: runner.os == 'Linux'
+        shell: bash
+        working-directory: mirror
+        run: npm run verify-server-json-version
+
+      - name: Verify npm package
+        shell: bash
+        working-directory: mirror
+        run: npm run verify-npm-package
+
+      - name: Remove DevTools Frontend checkout
+        shell: bash
+        run: rm -rf devtools-frontend
+
+      - name: Smoke test bundled binaries
+        shell: bash
+        working-directory: mirror
+        run: |
+          node ./out/Default/gen/src/bin/chrome-devtools-mcp.js --version
+          node ./out/Default/gen/src/bin/chrome-devtools.js --version

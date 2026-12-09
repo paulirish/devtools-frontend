@@ -50,12 +50,29 @@ new RuleTester().run('prefer-private-class-members', rule, {
       filename: 'front_end/core/common/Foo.ts',
     },
     {
-      name: 'allows constructor parameter properties',
+      name: 'allows public, protected, and readonly constructor parameter properties',
+      code: `class Foo {
+        constructor(public a: string, protected b: string, readonly c: string) {}
+      }
+      `,
+      filename: 'front_end/models/issues_manager/Foo.ts',
+    },
+    {
+      name: 'allows private *ForTest constructor parameter properties',
+      code: `class Foo {
+        constructor(private readonly barForTest: string) {}
+      }
+      `,
+      filename: 'front_end/models/issues_manager/Foo.ts',
+    },
+    {
+      name: 'suppresses private constructor parameter properties for burndown-listed file',
       code: `class Foo {
         constructor(private readonly bar: string) {}
       }
       `,
-      filename: 'front_end/models/issues_manager/Foo.ts',
+      filename: 'front_end/core/sdk/Foo.ts',
+      options: [{burndown: ['front_end/core/sdk/Foo.ts']}],
     },
     {
       name: 'allows private *ForTest methods used by layout test sniffers',
@@ -80,6 +97,16 @@ new RuleTester().run('prefer-private-class-members', rule, {
       }
       `,
       filename: 'front_end/panels/sources/Foo.ts',
+    },
+    {
+      name: 'suppresses errors for burndown-listed file with private members',
+      code: `class Foo {
+        private field = 1;
+        private method() {}
+      }
+      `,
+      filename: 'front_end/core/common/Foo.ts',
+      options: [{burndown: ['front_end/core/common/Foo.ts']}],
     },
   ],
 
@@ -200,6 +227,67 @@ new RuleTester().run('prefer-private-class-members', rule, {
       `,
       filename: 'front_end/core/common/Foo.ts',
       errors: [{messageId: 'doNotUsePrivate'}],
+    },
+    {
+      name: 'reports without autofix when private method is reassigned via bind(this)',
+      code: `class Foo {
+        private onMove() {}
+        constructor() {
+          this.onMove = this.onMove.bind(this);
+        }
+      }
+      `,
+      filename: 'front_end/core/common/Foo.ts',
+      errors: [{messageId: 'doNotUsePrivate'}],
+    },
+    {
+      name: 'disallows private constructor parameter property',
+      code: `class Foo {
+        constructor(private readonly bar: string) {}
+      }
+      `,
+      filename: 'front_end/models/issues_manager/Foo.ts',
+      errors: [{messageId: 'doNotUsePrivate'}],
+    },
+    {
+      name: 'disallows private constructor parameter property with default value',
+      code: `class Foo {
+        constructor(private bar = 'x') {}
+      }
+      `,
+      filename: 'front_end/models/issues_manager/Foo.ts',
+      errors: [{messageId: 'doNotUsePrivate'}],
+    },
+    {
+      name: 'reports staleBurndownEntry when burndown-listed file has no private members',
+      code: `class Clean {
+        #field = 1;
+        #method() {}
+      }
+      `,
+      filename: 'front_end/core/common/Clean.ts',
+      options: [{burndown: ['front_end/core/common/Clean.ts']}],
+      errors: [
+        {
+          messageId: 'staleBurndownEntry',
+          data: {file: 'front_end/core/common/Clean.ts'},
+        },
+      ],
+    },
+    {
+      name: 'reports staleBurndownEntry when burndown-listed file only has exempted *ForTest members',
+      code: `class Clean {
+        private updatedForTest(): void {}
+      }
+      `,
+      filename: 'front_end/core/common/Clean.ts',
+      options: [{burndown: ['front_end/core/common/Clean.ts']}],
+      errors: [
+        {
+          messageId: 'staleBurndownEntry',
+          data: {file: 'front_end/core/common/Clean.ts'},
+        },
+      ],
     },
   ],
 });

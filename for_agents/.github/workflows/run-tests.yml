@@ -1,0 +1,79 @@
+name: Compile and run tests
+
+permissions:
+  contents: read
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+
+jobs:
+  run-tests:
+    name: Tests on ${{ matrix.os }} with node ${{ matrix.node }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os:
+          - ubuntu-latest
+          - windows-latest
+          - macos-latest
+        node:
+          - 22
+          - 24
+          - 26
+
+    steps:
+      - name: Check out mirror commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: mirror
+          fetch-depth: 1
+
+      - name: Set up Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: ${{ matrix.node }}
+
+      - name: Check out and build DevTools Frontend
+        shell: bash
+        run: node mirror/scripts/setup-devtools-frontend.ts
+
+      - name: Install Chrome for Testing
+        shell: bash
+        working-directory: devtools-frontend/for_agents
+        run: |
+          chrome_path=$(node ./node_modules/puppeteer/lib/puppeteer/node/cli.js browsers install chrome@stable --format '{{path}}')
+          chrome_path="${chrome_path%$'\r'}"
+          test -f "$chrome_path"
+          echo "Installed Chrome for Testing: $chrome_path"
+          echo "PUPPETEER_EXECUTABLE_PATH=$chrome_path" >> "$GITHUB_ENV"
+
+      - name: Disable AppArmor
+        if: ${{ matrix.os == 'ubuntu-latest' }}
+        shell: bash
+        run: echo 0 | sudo tee /proc/sys/kernel/apparmor_restrict_unprivileged_userns
+
+      - name: Run tests
+        shell: bash
+        working-directory: devtools-frontend/for_agents
+        # The hook resolves packages from for_agents/node_modules for the
+        # tests in the GN output directory.
+        run: |
+          hook_url=$(node -p "require('node:url').pathToFileURL(require('node:path').resolve('../scripts/node_modules_hook.mjs')).href")
+          hook_url="${hook_url%$'\r'}"
+          export NODE_OPTIONS="${NODE_OPTIONS:+$NODE_OPTIONS }--import $hook_url"
+          npm run test:no-build
+
+  # Gating job for branch protection.
+  test-success:
+    name: '[Required] Tests passed'
+    runs-on: ubuntu-latest
+    needs: run-tests
+    if: ${{ !cancelled() }}
+    steps:
+      - if: ${{ needs.run-tests.result != 'success' }}
+        run: 'exit 1'
+      - run: 'exit 0'

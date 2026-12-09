@@ -1,0 +1,39 @@
+# Copyright 2026 The Chromium Authors
+# Use of this source code is governed by a BSD-style license that can be
+# found in the LICENSE file.
+
+import("../build/typescript/typescript.gni")
+
+# Node.js runs verify_cl and its tests straight from the source tree, so the
+# build only type-checks them.
+ts_type_check("verify_cl") {
+  testonly = true
+  runs_in = "node"
+  type_stripping = true
+  es_target = "esnext"
+  es_libs = []
+
+  rootdir = ".."
+
+  sources = [
+    "checks/build_gn_boundary.ts",
+    "checks/orphan_test_manifest.ts",
+    "checks/run_tests.ts",
+    "cli.ts",
+    "gn_reader.ts",
+    "tests/build_gn_boundary.test.ts",
+    "tests/gn_reader.test.ts",
+    "tests/orphan_test_manifest.test.ts",
+    "tests/run_tests.test.ts",
+  ]
+
+  inputs = typescript_yargs_types_inputs + [
+             "../gn_deps_verifier/gn_ast/gn_ast.ts",
+             "../gn_deps_verifier/gn_ast/gn_ast_factory.ts",
+             "../gn_deps_verifier/gn_ast/gn_ast_types.ts",
+             "../gn_deps_verifier/gn_ast/gn_ast_visitor.ts",
+             "../gn_deps_verifier/utils/error.ts",
+             "../gn_deps_verifier/utils/gn_label.ts",
+             "../package.json",
+           ]
+}

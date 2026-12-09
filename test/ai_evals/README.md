@@ -21,6 +21,11 @@ Before you run this automated test suite, the prerequisites are:
    ```
 3. Add `"checkout_devtools_ai_evals": True` to `custom_vars` in your `.gclient` file and run `gclient sync`.
 4. A Google OTA (test) account. By default, the test runner uses the shared team OTA account stored in `test/ai_evals/eval_data/ota_account.txt`. If you create your own account instead, make sure to create a production test account, with a password set (see 'updated password flow' during account creation).
+5. A Gemini API key for LLM-based grading. Create a key in [Google AI Studio](https://aistudio.google.com/apikey) (see the [Gemini API key docs](https://ai.google.dev/gemini-api/docs/api-key)) and export it in your shell:
+   ```bash
+   export GEMINI_API_KEY="your-api-key"
+   ```
+   Without `GEMINI_API_KEY`, eval prompts still execute, but grading is skipped and graded tasks are marked as failed.
 
 ---
 
@@ -41,6 +46,14 @@ AI Evals tests (uses the default team OTA account from `eval_data/ota_account.tx
 ```bash
 ./dt test test/ai_evals
 ```
+
+To run each eval multiple times in a single run (useful for checking flakiness):
+
+```bash
+./dt test test/ai_evals/performance/cls-unsized-image.test.ts --repeat=3
+```
+
+When `--repeat=N` is greater than `1`, each attempt is recorded under `<taskId>__attempt_<N>` (with an `attempt:<N>` tag and `task_name` set to the base `<taskId>`) so attempts do not overwrite each other.
 
 To print per-eval step logs and grading tables to the terminal (always uploaded to GCS regardless):
 

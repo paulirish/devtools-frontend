@@ -13,10 +13,11 @@ import puppeteer from 'puppeteer-core';
 import {formatFailedTestsSummary, generateExactTestId} from '../../front_end/testing/TestIdGeneration.js';
 import {resultAssertionsDiff} from '../../test/conductor/diff-utils.js';
 import {formatAsPatch, ResultsDBReporter} from '../../test/conductor/karma-resultsdb-reporter.js';
-import {CHECKOUT_ROOT, GEN_DIR, SOURCE_ROOT, TEST_ID_REGEX} from '../../test/conductor/paths.js';
+import {CHECKOUT_ROOT, GEN_DIR, SOURCE_ROOT} from '../../test/conductor/paths.js';
 import * as ResultsDb from '../../test/conductor/resultsdb.js';
-import {loadTests, TestConfig} from '../../test/conductor/test_config.js';
+import {loadTests, logShuffleSeed, TestConfig} from '../../test/conductor/test_config.js';
 import {getSkippedTests, isExpectedResult} from '../../test/conductor/test_expectations.js';
+import {TEST_ID_REGEX} from '../../test/conductor/test_expectations_matcher.js';
 import {ScreenshotError, ScreenshotErrorReporter} from '../conductor/screenshot-error.js';
 import {areScreenshotsSupported, assertElementScreenshotUnchanged} from '../shared/screenshots.js';
 
@@ -499,17 +500,11 @@ const FailureSummaryReporter = function(this: any, baseReporterDecorator: any) {
     }
   };
 
-  this.specSuccess = function(_browser: any, result: any) {
-    const file = result.mocha?.file;
-    if (!file) {
-      return;
-    }
-    const {exactTestId} = generateExactTestId(GEN_DIR, file, [...(result.suite || []), result.description]);
-    failedTestIds.delete(exactTestId);
-  };
-
   this.onRunComplete = function(_browsers: any, _results: any) {
     const summary = formatFailedTestsSummary(failedTestIds);
+    // Karma reuses this reporter across runs in --debug mode, so clear stale
+    // failures after formatting the summary for the completed run.
+    failedTestIds.clear();
     if (summary) {
       this.write(summary);
     }
@@ -549,6 +544,7 @@ function testsEntrypointMiddleware(config: any) {
 testsEntrypointMiddleware.$inject = ['config'];
 
 export default function(config: any): void {
+  logShuffleSeed();
   const targetDir = path.relative(CHECKOUT_ROOT, GEN_DIR);
   const devToolsRoot = path.relative(CHECKOUT_ROOT, SOURCE_ROOT);
   let logLevel = config.LOG_ERROR;
@@ -737,6 +733,7 @@ export default function(config: any): void {
       pathSeparator: path.sep,
       testIds: TestConfig.tests.filter(t => TEST_ID_REGEX.test(t)),
       repetitions: TestConfig.repetitions,
+      shuffleSeed: TestConfig.shuffleSeed,
       skippedTests: TestConfig.dryRun ? [] : getSkippedTests(),
     },
 

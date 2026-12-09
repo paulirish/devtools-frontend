@@ -40,6 +40,7 @@ import * as TimelineUtils from '../../timeline/utils/utils.js';
 import {PanelUtils} from '../../utils/utils.js';
 
 import chatMessageStyles from './chatMessage.css.js';
+import {renderApprovalDescription} from './PermissionPrompt.js';
 import {getButtonLabel} from './WalkthroughUtils.js';
 import {walkthroughCloseTitle, walkthroughTitle, WalkthroughView} from './WalkthroughView.js';
 
@@ -1502,17 +1503,16 @@ async function makeSourceCodeWidget(widgetData: AiAssistanceModel.AiAgent.Source
   };
 }
 
-function renderFileRevealButton(
-    file: Workspace.UISourceCode.UISourceCode,
-    collapsed: boolean,
-    ): Lit.TemplateResult {
+const SOURCE_FILES_LIST_PREVIEW_LIMIT = 10;
+const expandedSourceFilesWidgets = new WeakSet<AiAssistanceModel.AiAgent.SourceFilesListAiWidget>();
+
+function renderFileRevealButton(file: Workspace.UISourceCode.UISourceCode): Lit.TemplateResult {
   const onReveal = (): void => {
     revealWithSnackbar(file);
   };
   const accessibleLabel = i18n.i18n.lockedString(`Show ${file.fullDisplayName()}`);
-  const className = `widget-reveal-button ${collapsed ? 'collapsed-file' : 'visible-file'}`;
   return html`
-    <devtools-button class=${className}
+    <devtools-button class="widget-reveal-button visible-file"
       .variant=${Buttons.Button.Variant.TEXT}
       .accessibleLabel=${accessibleLabel}
       .jslogContext=${'reveal'}
@@ -1530,16 +1530,30 @@ async function makeSourceFilesListWidget(widgetData: AiAssistanceModel.AiAgent.S
     return null;
   }
 
-  // If there are more than 10 files, only show the first 10, and hide the rest unless "Show all" is clicked.
+  const isExpanded = expandedSourceFilesWidgets.has(widgetData);
+  const displayedFiles = isExpanded ? files : files.slice(0, SOURCE_FILES_LIST_PREVIEW_LIMIT);
+  const onShowAll = (event: Event): void => {
+    expandedSourceFilesWidgets.add(widgetData);
+    if (!(event.currentTarget instanceof HTMLElement)) {
+      return;
+    }
+    const widgetEl = event.currentTarget.closest('.widget');
+    const widget = widgetEl ? UI.Widget.Widget.get(widgetEl) : undefined;
+    widget?.requestUpdate();
+  };
+
+  // Omit rows past the first 10 from the DOM until "Show all" is clicked.
   // clang-format off
   const renderedWidget = html`
     <div class="source-files-widget">
-      ${files.slice(0, 10).map(file => renderFileRevealButton(file, /* collapsed */ false))}
-      ${files.length > 10 ? html`
-        <details class="source-files-details">
-          <summary class="show-more-summary">${i18n.i18n.lockedString(`Show all ${files.length} files`)}</summary>
-          ${files.slice(10).map(file => renderFileRevealButton(file, /* collapsed */ true))}
-        </details> ` : Lit.nothing}
+      ${displayedFiles.map(file => renderFileRevealButton(file))}
+      ${!isExpanded && files.length > SOURCE_FILES_LIST_PREVIEW_LIMIT ? html`
+        <div class="show-all-container">
+          <devtools-button class="show-all-widget-files-button"
+            .variant=${Buttons.Button.Variant.OUTLINED}
+            .jslogContext=${'show-all'}
+            @click=${onShowAll}>${i18n.i18n.lockedString(`Show all ${files.length} files`)}</devtools-button>
+        </div>` : Lit.nothing}
     </div>`;
   // clang-format on
 
@@ -1826,11 +1840,18 @@ export function getDeduplicatedWidgetsMessage(message: ModelChatMessage): ModelC
   };
 }
 
-async function renderWidgets(widgets: AiAssistanceModel.AiAgent.AiWidget[]|undefined,
-                             options: {wrapperClass?: string} = {}): Promise<Lit.LitTemplate> {
+function renderWidgets(widgets: AiAssistanceModel.AiAgent.AiWidget[]|undefined,
+                       options: {wrapperClass?: string} = {}): Lit.LitTemplate|Promise<Lit.LitTemplate> {
+  // Return synchronously when there is nothing to render, so `until` renders
+  // the final result right away instead of waiting on a promise.
   if (!widgets || widgets.length === 0) {
     return Lit.nothing;
   }
+  return renderNonEmptyWidgets(widgets, options);
+}
+
+async function renderNonEmptyWidgets(widgets: AiAssistanceModel.AiAgent.AiWidget[],
+                                     options: {wrapperClass?: string}): Promise<Lit.LitTemplate> {
   const ui = await Promise.all(widgets.map(async widgetData => {
     let response: WidgetMakerResponse|null = null;
     switch (widgetData.name) {
@@ -1916,7 +1937,7 @@ function renderSideEffectConfirmationUi(step: Step): Lit.LitTemplate {
     class="side-effect-confirmation"
     jslog=${VisualLogging.section('side-effect-confirmation')}
   >
-    ${dialog.description ? html`<p>${dialog.description}</p>` : Lit.nothing}
+    ${dialog.description ? html`<p>${renderApprovalDescription(dialog.description)}</p>` : Lit.nothing}
     <div class="side-effect-buttons-container">
       <devtools-button
         .data=${

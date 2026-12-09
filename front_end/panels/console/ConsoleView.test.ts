@@ -13,24 +13,22 @@ import * as Root from '../../core/root/root.js';
 import * as SDK from '../../core/sdk/sdk.js';
 import * as TextUtils from '../../core/text_utils/text_utils.js';
 import * as Protocol from '../../generated/protocol.js';
-import * as Bindings from '../../models/bindings/bindings.js';
 import * as IssuesManager from '../../models/issues_manager/issues_manager.js';
 import * as Workspace from '../../models/workspace/workspace.js';
 import {getAxeViolations} from '../../testing/AxeHelpers.js';
 import {findMenuItemWithLabel, getContextMenuForElement, getMenuItemLabels} from '../../testing/ContextMenuHelpers.js';
 import {assertScreenshot, dispatchPasteEvent, doubleRaf, renderElementIntoDOM} from '../../testing/DOMHelpers.js';
-import {
-  createTarget,
-  describeWithEnvironment,
-  registerNoopActions,
-  updateHostConfig,
-} from '../../testing/EnvironmentHelpers.js';
+import {createTarget, updateHostConfig} from '../../testing/EnvironmentHelpers.js';
 import {expectCall, expectCalled} from '../../testing/ExpectStubCall.js';
 import {stubFileManager} from '../../testing/FileManagerHelpers.js';
+import {registerNoopActions, setupGlobalTestUniverseHooks} from '../../testing/GlobalUniverseHelpers.js';
+import {setupLocaleHooks} from '../../testing/LocaleHelpers.js';
 import {dispatchEvent} from '../../testing/MockConnection.js';
-import {TestUniverse} from '../../testing/TestUniverse.js';
+import {setupRuntimeHooks} from '../../testing/RuntimeHelpers.js';
+import type {TestUniverse} from '../../testing/TestUniverse.js';
 import type * as Buttons from '../../ui/components/buttons/buttons.js';
 import * as TextEditor from '../../ui/components/text_editor/text_editor.js';
+import * as ObjectUI from '../../ui/legacy/components/object_ui/object_ui.js';
 import * as Components from '../../ui/legacy/components/utils/utils.js';
 import * as UI from '../../ui/legacy/legacy.js';
 import * as Settings from '../../ui/settings/settings.js';
@@ -40,19 +38,18 @@ import * as Console from './console.js';
 
 const {urlString} = Platform.DevToolsPath;
 
-describeWithEnvironment('ConsoleView', () => {
+describe('ConsoleView', () => {
+  setupLocaleHooks();
+  const env = setupGlobalTestUniverseHooks();
+  setupRuntimeHooks();
   let consoleView: Console.ConsoleView.ConsoleView;
   let universe: TestUniverse;
 
   beforeEach(async () => {
-    universe = new TestUniverse();
-    sinon.stub(Bindings.DebuggerWorkspaceBinding.DebuggerWorkspaceBinding, 'instance')
-        .returns(universe.debuggerWorkspaceBinding);
-    sinon.stub(Bindings.CSSWorkspaceBinding.CSSWorkspaceBinding, 'instance').returns(universe.cssWorkspaceBinding);
-    sinon.stub(Workspace.IgnoreListManager.IgnoreListManager, 'instance').returns(universe.ignoreListManager);
-    sinon.stub(SDK.TargetManager.TargetManager, 'instance').returns(universe.targetManager);
-    sinon.stub(IssuesManager.IssuesManager.IssuesManager, 'instance').returns(universe.issuesManager);
-    sinon.stub(Common.Settings.Settings, 'instance').returns(universe.settings);
+    universe = env.universe;
+    void universe.debuggerWorkspaceBinding;
+    void universe.cssWorkspaceBinding;
+    void universe.issuesManager;
     sinon.stub(Workspace.Workspace.WorkspaceImpl, 'instance').returns(universe.workspace);
 
     registerNoopActions(['console.clear', 'console.clear.history', 'console.create-pin']);
@@ -477,7 +474,7 @@ describeWithEnvironment('ConsoleView', () => {
     const messagesElement = consoleView.element.querySelector('#console-messages');
     assert.exists(messagesElement);
 
-    await new Promise(resolve => setTimeout(resolve, 0));
+    await consoleView.getScheduledRefreshPromiseForTest();
     return [...messagesElement.querySelectorAll('.console-message-text')].map(e => (e as HTMLElement).innerText);
   }
 
@@ -1037,6 +1034,123 @@ describeWithEnvironment('ConsoleView', () => {
     });
   });
 
+  describe('group click handling', () => {
+    function getRenderedGroupMessages() {
+      const messagesElement = consoleView.element.querySelector('#console-messages');
+      assert.exists(messagesElement);
+      return [...messagesElement.querySelectorAll<HTMLElement>('.console-message-wrapper')].map(
+          wrapper => ({
+            wrapper,
+            isGroupTitle: wrapper.classList.contains('console-group-title'),
+            iconName: wrapper.querySelector('.expand-group-icon')?.getAttribute('name') ?? null,
+            text: wrapper.querySelector('.console-message-text')?.deepTextContent().trim() ?? null,
+          }));
+    }
+
+    it('expands a collapsed group and inline object on click without collapsing the group', async () => {
+      const target = universe.createTarget();
+      universe.targetManager.setScopeTarget(target);
+      const consoleModel = target.model(SDK.ConsoleModel.ConsoleModel);
+      assert.exists(consoleModel);
+      const runtimeModel = target.model(SDK.RuntimeModel.RuntimeModel);
+      assert.exists(runtimeModel);
+      renderElementIntoDOM(consoleView, {height: 400});
+
+      const groupMessage = new SDK.ConsoleModel.ConsoleMessage(
+          runtimeModel,
+          Common.Console.FrontendMessageSource.ConsoleAPI,
+          Protocol.Log.LogEntryLevel.Info,
+          'group with object',
+          {
+            type: Protocol.Runtime.ConsoleAPICalledEventType.StartGroupCollapsed,
+            parameters: ['group with object', SDK.RemoteObject.RemoteObject.fromLocalObject({x: 1})],
+          },
+      );
+      groupMessage.timestamp = ++globalMessageTimestamp;
+      consoleModel.addMessage(groupMessage);
+      addMessage(consoleModel, target, 'Message inside group', Protocol.Runtime.ConsoleAPICalledEventType.Log,
+                 Protocol.Log.LogEntryLevel.Info);
+      addMessage(consoleModel, target, '', Protocol.Runtime.ConsoleAPICalledEventType.EndGroup,
+                 Protocol.Log.LogEntryLevel.Info);
+
+      await consoleView.getScheduledRefreshPromiseForTest();
+      await UI.Widget.Widget.allUpdatesComplete;
+      await doubleRaf();
+
+      const beforeMessages = getRenderedGroupMessages();
+      assert.deepEqual(
+          beforeMessages.map(({isGroupTitle, iconName, text}) => ({isGroupTitle, iconName, text})),
+          [
+            {
+              isGroupTitle: true,
+              iconName: 'triangle-right',
+              text: 'group with object {x: 1}',
+            },
+          ],
+      );
+
+      const objectWidgetEl = beforeMessages[0].wrapper.querySelector('.console-view-object-properties-section');
+      assert.exists(objectWidgetEl);
+      const section = UI.Widget.Widget.get(objectWidgetEl);
+      assert.instanceOf(section, ObjectUI.ObjectPropertiesSection.ObjectPropertiesSectionWidget);
+      assert.exists(section.objectTree);
+      assert.isFalse(section.objectTree.expanded);
+
+      beforeMessages[0].wrapper.click();
+      await consoleView.getScheduledRefreshPromiseForTest();
+      await UI.Widget.Widget.allUpdatesComplete;
+      await doubleRaf();
+
+      const afterGroupClick = getRenderedGroupMessages();
+      assert.deepEqual(
+          afterGroupClick.map(({isGroupTitle, iconName, text}) => ({isGroupTitle, iconName, text})),
+          [
+            {
+              isGroupTitle: true,
+              iconName: 'triangle-down',
+              text: 'group with object {x: 1}',
+            },
+            {
+              isGroupTitle: false,
+              iconName: null,
+              text: 'Message inside group',
+            },
+          ],
+      );
+      assert.isFalse(section.objectTree.expanded);
+
+      const tree = afterGroupClick[0].wrapper.querySelector('devtools-tree');
+      assert.exists(tree?.shadowRoot);
+      const consoleObject = tree.shadowRoot.querySelector<HTMLElement>('.console-object');
+      assert.exists(consoleObject);
+
+      const expandedChanged =
+          section.objectTree.once(ObjectUI.ObjectPropertiesSection.ObjectTreeNodeBase.Events.EXPANDED_CHANGED);
+      consoleObject.click();
+      await expandedChanged;
+      await UI.Widget.Widget.allUpdatesComplete;
+      await doubleRaf();
+
+      assert.isTrue(section.objectTree.expanded);
+      const afterObjectClick = getRenderedGroupMessages();
+      assert.deepEqual(
+          afterObjectClick.map(({isGroupTitle, iconName, text}) => ({isGroupTitle, iconName, text})),
+          [
+            {
+              isGroupTitle: true,
+              iconName: 'triangle-down',
+              text: 'group with object {x: 1}x: 1',
+            },
+            {
+              isGroupTitle: false,
+              iconName: null,
+              text: 'Message inside group',
+            },
+          ],
+      );
+    });
+  });
+
   describe('collapse all and expand all', () => {
     let target: ReturnType<typeof createTarget>;
     let consoleModel: SDK.ConsoleModel.ConsoleModel|null;
@@ -1411,17 +1525,7 @@ describeWithEnvironment('ConsoleView', () => {
   });
 
   it('renders console messages with invalid stacktraces', async () => {
-    const targetManager = SDK.TargetManager.TargetManager.instance();
-    const resourceMapping =
-        new Bindings.ResourceMapping.ResourceMapping(targetManager, Workspace.Workspace.WorkspaceImpl.instance());
-    const ignoreListManager = Workspace.IgnoreListManager.IgnoreListManager.instance({forceNew: true});
-    Bindings.DebuggerWorkspaceBinding.DebuggerWorkspaceBinding.instance({
-      forceNew: true,
-      resourceMapping,
-      targetManager,
-      ignoreListManager,
-      workspace: Workspace.Workspace.WorkspaceImpl.instance(),
-    });
+    void env.universe.debuggerWorkspaceBinding;
 
     const target = createTarget();
     const consoleModel = target.model(SDK.ConsoleModel.ConsoleModel);
@@ -1539,6 +1643,114 @@ describeWithEnvironment('ConsoleView', () => {
     itemElement = consoleView.itemElement(0) as Console.ConsoleViewMessage.ConsoleViewMessage;
     timestampElement = itemElement.contentElement().querySelector('.console-timestamp');
     assert.isNull(timestampElement);
+  });
+
+  it('updates search match ranges and active highlight when toggling timestamps', async () => {
+    const target = createTarget();
+    SDK.TargetManager.TargetManager.instance().setScopeTarget(target);
+    consoleView.markAsRoot();
+    renderElementIntoDOM(consoleView);
+
+    const consoleModel = target.model(SDK.ConsoleModel.ConsoleModel);
+    assert.exists(consoleModel);
+
+    const timestampsSetting =
+        Common.Settings.Settings.instance().resolve(Settings.ConsoleSettings.consoleTimestampsEnabledSettingDescriptor);
+    timestampsSetting.set(true);
+    try {
+      const timestamp = 1400000000789;
+      const message = new SDK.ConsoleModel.ConsoleMessage(
+          target.model(SDK.RuntimeModel.RuntimeModel),
+          Protocol.Log.LogEntrySource.Javascript,
+          Protocol.Log.LogEntryLevel.Info,
+          'Message 789',
+          {
+            type: Protocol.Runtime.ConsoleAPICalledEventType.Log,
+            timestamp,
+          },
+      );
+
+      consoleModel.addMessage(message);
+      await consoleView.getScheduledRefreshPromiseForTest();
+      await UI.Widget.Widget.allUpdatesComplete;
+
+      const itemElement = consoleView.itemElement(0) as Console.ConsoleViewMessage.ConsoleViewMessage;
+      assert.exists(itemElement);
+
+      consoleView.performSearch(new UI.SearchableView.SearchConfig('789', false, false, false), true);
+      assert.strictEqual(itemElement.searchCount(), 2);
+      assert.isTrue(itemElement.searchHighlightNode(0).classList.contains('current-search-result'));
+
+      consoleView.jumpToNextSearchResult();
+      assert.isFalse(itemElement.searchHighlightNode(0).classList.contains('current-search-result'));
+      assert.isTrue(itemElement.searchHighlightNode(1).classList.contains('current-search-result'));
+
+      // Disabling timestamps shrinks regexMatchRanges from 2 to 1 while currentMatchRangeIndex is 1.
+      timestampsSetting.set(false);
+      assert.strictEqual(itemElement.searchCount(), 1);
+      assert.isTrue(itemElement.searchHighlightNode(0).classList.contains('current-search-result'));
+
+      timestampsSetting.set(true);
+      assert.strictEqual(itemElement.searchCount(), 2);
+      assert.isTrue(itemElement.searchHighlightNode(0).classList.contains('current-search-result'));
+      consoleView.jumpToNextSearchResult();
+      assert.isFalse(itemElement.searchHighlightNode(0).classList.contains('current-search-result'));
+      assert.isTrue(itemElement.searchHighlightNode(1).classList.contains('current-search-result'));
+    } finally {
+      timestampsSetting.set(false);
+    }
+  });
+
+  it('preserves active search highlight when toggling a stack trace', async () => {
+    const target = createTarget();
+    SDK.TargetManager.TargetManager.instance().setScopeTarget(target);
+    consoleView.markAsRoot();
+    renderElementIntoDOM(consoleView);
+
+    const consoleModel = target.model(SDK.ConsoleModel.ConsoleModel);
+    assert.exists(consoleModel);
+
+    const stackTrace = {
+      callFrames: [
+        {
+          functionName: 'foo',
+          scriptId: '1' as Protocol.Runtime.ScriptId,
+          url: 'http://example.com/a.js',
+          lineNumber: 0,
+          columnNumber: 0,
+        },
+      ],
+    };
+    const message = new SDK.ConsoleModel.ConsoleMessage(
+        target.model(SDK.RuntimeModel.RuntimeModel),
+        Protocol.Log.LogEntrySource.Javascript,
+        Protocol.Log.LogEntryLevel.Error,
+        'First 789 and second 789',
+        {
+          type: Protocol.Runtime.ConsoleAPICalledEventType.Error,
+          stackTrace,
+        },
+    );
+
+    consoleModel.addMessage(message);
+    await consoleView.getScheduledRefreshPromiseForTest();
+    await UI.Widget.Widget.allUpdatesComplete;
+
+    const itemElement = consoleView.itemElement(0) as Console.ConsoleViewMessage.ConsoleViewMessage;
+    assert.exists(itemElement);
+
+    consoleView.performSearch(new UI.SearchableView.SearchConfig('789', false, false, false), true);
+    assert.strictEqual(itemElement.searchCount(), 2);
+    consoleView.jumpToNextSearchResult();
+    assert.isFalse(itemElement.searchHighlightNode(0).classList.contains('current-search-result'));
+    assert.isTrue(itemElement.searchHighlightNode(1).classList.contains('current-search-result'));
+
+    const stackTraceToggle =
+        itemElement.contentElement().querySelector<HTMLElement>('.console-message-stack-trace-wrapper > div');
+    assert.exists(stackTraceToggle);
+    stackTraceToggle.click();
+    assert.isFalse(itemElement.searchHighlightNode(0).classList.contains('current-search-result'));
+    assert.isTrue(itemElement.searchHighlightNode(1).classList.contains('current-search-result'));
   });
 
   it('verifies viewport stick-to-bottom behavior when Console is opened', async () => {

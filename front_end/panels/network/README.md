@@ -2,44 +2,20 @@
 
 ## Overview
 
-This directory holds the **Network** panel. It shows the request log, the request details
-tabs, the request conditions drawer, and the network conditions drawer. It is in the
-`panels` layer, the top of `core -> models -> ui -> panels`.
-
-The panel is mostly UI. CDP access lives in `core/sdk` (`SDK.NetworkManager`,
-`SDK.NetworkRequest`). The request log lives in `models/logs` (`Logs.NetworkLog`). HAR export
-lives in `models/har`. Timing math lives in `models/network_time_calculator`. Put new
-non-UI logic in one of those modules, not here. See
-[core/sdk/README.md](../../core/sdk/README.md) and
-[foundation/README.md](../../foundation/README.md).
+This module owns the **Network** panel UI: the request log view, request details tabs, request
+conditions drawer, and network conditions drawer. CDP access belongs in
+[core/sdk](../../core/sdk/README.md), and request log storage belongs in `models/logs`. HAR
+export belongs in `models/har`, and timing math belongs in `models/network_time_calculator`. Put
+new non-UI logic in those [foundation](../../foundation/README.md) modules, not here.
 
 ## Public Interface & Entrypoints
 
-| GN target | Entrypoint | Visibility | Purpose |
-| :--- | :--- | :--- | :--- |
-| `:bundle` | `network.ts` | Entrypoints, AI assistance, a few sibling panels and components, tests, `devtools_panels_visibility` | Public surface of the panel. |
-| `:meta` | `network-meta.ts` | This module, entrypoints | Lazy views, actions, setting UIs, revealers, context menu provider. |
-| `:network` | — (implementation) | — (`devtools_ui_module`) | All `.ts` sources listed in `BUILD.gn`. |
-| `:css_files` | `*.css` | — | `generate_css` target for the panel stylesheets. |
-| `./forward:bundle` | `forward/forward.ts` | `models`, `panels`, `ui` | Light types other modules use to link into the panel. |
-| `./components:bundle` | `components/components.ts` | This module, `panels/application`, `devtools_panels_visibility` | Leaf components for headers, trust tokens and direct sockets. |
-
-`BUILD.gn` has the exact `visibility` lists. Ask an owner before you add a new consumer.
-
-`network.ts` and `forward/forward.ts` define the public surface. Files they do not re-export are
-internal.
-
-- **Key classes:**
-  - `NetworkPanel` (`NetworkPanel.ts`): the panel singleton (`NetworkPanel.instance()`). Also
-    holds revealers such as `RequestRevealer`, `RequestLocationRevealer` and
-    `RequestIdRevealer`, and `SearchNetworkView`.
-  - `NetworkLogView` (`NetworkLogView.ts`): the request grid, its filters and the summary. Uses
-    `DEFAULT_VIEW` and `MoreFiltersDropDownUI`.
-  - `NetworkRequestNode` and `NetworkGroupNode` (`NetworkDataGridNode.ts`): grid rows.
-  - `NetworkItemView` (`NetworkItemView.ts`): the tabbed details view for one request.
-  - `RequestConditionsDrawer` (`RequestConditionsDrawer.ts`): drawer view
-    `network.blocked-urls`.
-  - `NetworkConfigView` (`NetworkConfigView.ts`): drawer view `network.config`.
+`network.ts` is the public barrel, restricted to entrypoints, AI assistance, a few sibling
+panels and components, tests, and `devtools_panels_visibility`; ask an owner before adding a
+new consumer. Modules in `models`, `panels`, and `ui` can import light types from
+`forward/forward.ts` to link into the panel. Leaf components for headers, trust tokens, and
+direct sockets live in a separate `components/components.ts` bundle visible to this module,
+`panels/application`, and `devtools_panels_visibility`.
 
 ## Local Invariants & Anti-Patterns
 
@@ -60,79 +36,65 @@ const requestLocation = NetworkForward.UIRequestLocation.UIRequestLocation.tab(
 await Common.Revealer.reveal(requestLocation);
 ```
 
-### 2. Keep `network-meta.ts` lazy
+### 2. Keep the grid and waterfall row geometry in sync
 
-The meta file runs at startup. It may import `./network.js` only as a type. It loads the
-module in `loadNetworkModule()` and builds context types with `maybeRetrieveContextTypes()`.
+`NetworkWaterfallColumn` draws its rows on a canvas, so it never sees the grid CSS.
+`NetworkLogViewColumns.updateRowsSize()` passes it the row height and reads the header height
+from the `offsetTop` of `.network-waterfall-v-scroll`. When you change a row or header height in
+`networkLogView.css`, also update `setRowHeight()` and `networkWaterfallColumn.css`, or the bars
+and the `getNodeFromPoint()` hit testing drift off the grid rows.
 
-```ts
-// ❌ BAD: a value import pulls the whole panel into the startup bundle.
-import * as Network from './network.js';
+```css
+/* ❌ BAD: networkLogView.css. The compact header grows to 28px (--sys-size-12), but
+   `.network-waterfall-v-scroll.small` in networkWaterfallColumn.css keeps
+   `margin-top: var(--sys-size-11)` (24px). offsetTop still reads 24, so every
+   waterfall bar and click target sits 4px off its grid row. */
+.network-waterfall-header.small,
+.network-log-grid.data-grid.small thead {
+  height: var(--sys-size-12);
+}
 ```
 
 ```ts
-// ✅ GOOD
-import type * as Network from './network.js';
-
-UI.ViewManager.registerViewExtension({
-  // ...
-  async loadView() {
-    const Network = await loadNetworkModule();
-    return Network.NetworkPanel.NetworkPanel.instance();
-  },
+// ✅ GOOD: NetworkLogViewColumns.updateRowsSize(). 41 and 21 match the `td` heights in
+// networkLogView.css. The `margin-top` values in networkWaterfallColumn.css match the
+// `thead` heights, so offsetTop gives the real header height.
+this.waterfallColumn.setRowHeight(largeRows ? 41 : 21);
+this.waterfallScroller.classList.toggle('small', !largeRows);
+window.requestAnimationFrame(() => {
+  this.waterfallColumn.setHeaderHeight(this.waterfallScroller.offsetTop);
+  this.waterfallColumn.scheduleDraw();
 });
 ```
 
-### 3. Resolve shared settings from their descriptor
+### 3. Keep user agent data out of `NetworkConfigView`
 
-Settings such as `network.group-by-frame` have a `SettingDescriptor` in `ui/settings`
-(`Settings.NetworkSettings`) or `core/sdk` (`SDK.SDKSettings`). Read them with `resolve()`.
-Register their UI in `network-meta.ts` with `SettingsUI.SettingUIRegistration.register()`.
-A second `createSetting()` call with the same name can drift from the real default.
-
-```ts
-// ❌ BAD: duplicates the name and default of groupByFrameSettingDescriptor.
-const groupByFrame =
-    Common.Settings.Settings.instance().createSetting('network.group-by-frame', false);
-```
+User agent presets and metadata lookup live in `EmulationModel.UserAgentGroups`. The "custom user
+agent on" state lives in `SDK.NetworkManager.MultitargetNetworkManager`. `NetworkConfigView` only
+shows this data and forwards user input, so test presets in `UserAgentGroups.test.ts` and the
+state in `NetworkManager.test.ts`, not in `NetworkConfigView.test.ts`.
 
 ```ts
-// ✅ GOOD
-const groupByFrame =
-    Common.Settings.Settings.instance().resolve(Settings.NetworkSettings.groupByFrameSettingDescriptor);
-```
+// ❌ BAD: the panel keeps its own flag and its own copy of the preset lookup.
+export class NetworkConfigView extends UI.Widget.VBox {
+  #useCustomUA = false;
 
-### 4. Views take data and callbacks; presenters inject the view
-
-Widgets here such as `NetworkLogView` follow the UI eng vision. A presenter takes
-`view = DEFAULT_VIEW` in its constructor and calls `this.#view(...)`. The view input holds
-data and callbacks. See [docs/ui_engineering.md](../../../docs/ui_engineering.md).
-
-```ts
-// ❌ BAD: the presenter hard-codes the view, so tests cannot inject a stub.
-MORE_FILTERS_DEFAULT_VIEW(input, undefined, this.#filterElement);
-```
-
-```ts
-// ✅ GOOD: from MoreFiltersDropDownUI in NetworkLogView.ts.
-export interface MoreFiltersViewInput {
-  hideDataURLs: boolean;
-  onHideDataURLsChange: () => void;
-  // ...
-}
-
-export class MoreFiltersDropDownUI extends Common.ObjectWrapper.ObjectWrapper<UI.FilterBar.FilterUIEventTypes> {
-  readonly #view: MoreFiltersView;
-
-  constructor(view: MoreFiltersView = MORE_FILTERS_DEFAULT_VIEW) {
-    super();
-    this.#view = view;
+  #metadataFor(customUA: string): Protocol.Emulation.UserAgentMetadata|null {
+    return this.#useCustomUA ? getUserAgentMetadata(customUA) : null;
   }
 }
 ```
 
-**Styles.** Light DOM stylesheets such as `networkLogView.css` are wrapped in
-`@scope to (devtools-widget > *)`. Prefer `--sys-size-*` tokens over raw pixel values.
+```ts
+// ✅ GOOD: NetworkConfigView.#onAutoCheckboxChange().
+const networkManager = SDK.NetworkManager.MultitargetNetworkManager.instance();
+networkManager.setCustomUserAgentEnabled(useCustomUA);
+if (useCustomUA) {
+  const customUA = this.#customUserAgentSetting.get();
+  const userAgentMetadata = EmulationModel.UserAgentGroups.getUserAgentMetadata(customUA);
+  networkManager.setCustomUserAgentOverride(customUA, userAgentMetadata);
+}
+```
 
 ## Verification
 

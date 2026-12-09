@@ -2,10 +2,13 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
+import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 
 import build from '../build.json' with {type : 'json'};
+
+import {TEST_ID_REGEX} from './test_expectations_matcher.js';
 
 export const DEVTOOLS_SOURCE_ROOT: string = path.resolve(import.meta.dirname, '..', build.SOURCE_ROOT);
 export const CHECKOUT_ROOT: string = path.resolve(import.meta.dirname, '..', build.CHECKOUT_ROOT);
@@ -14,7 +17,6 @@ export const BUILD_WITH_CHROMIUM: boolean = build.BUILD_WITH_CHROMIUM;
 export const SOURCE_ROOT: string =
     !BUILD_WITH_CHROMIUM && CHECKOUT_ROOT !== DEVTOOLS_SOURCE_ROOT ? CHECKOUT_ROOT : DEVTOOLS_SOURCE_ROOT;
 export const GEN_DIR: string = path.resolve(BUILD_ROOT, 'gen', path.relative(CHECKOUT_ROOT, SOURCE_ROOT));
-export const TEST_ID_REGEX: RegExp = /^(.*\.[tj]s):(.*)$/;
 
 function rebase(fromRoot: string, toRoot: string, filename: string, newExt?: string) {
   if (!path.isAbsolute(filename) || !path.isAbsolute(fromRoot) || !path.isAbsolute(toRoot)) {
@@ -35,7 +37,58 @@ function rebase(fromRoot: string, toRoot: string, filename: string, newExt?: str
   }
 
   const {ext} = path.parse(rebased);
-  return ext.length > 0 ? rebased.substr(0, rebased.length - ext.length) + newExt : rebased;
+  return ext.length > 0 ? rebased.substring(0, rebased.length - ext.length) + newExt : rebased;
+}
+
+export const SCRIPT_TEST_DIRECTORIES: readonly string[] = [
+  'scripts/eslint_rules/tests',
+  'scripts/stylelint_rules/tests',
+  'scripts/build/tests',
+  'scripts/gn_deps_verifier/tests',
+  'scripts/lint/tests',
+  'scripts/ai_assistance',
+  'test/ai_evals/report',
+  'test/conductor',
+  'scripts/verify_cl/tests',
+];
+
+/**
+ * Returns whether `filePath` is inside a `fixtures/` directory segment on POSIX or Windows paths.
+ */
+export function isFixturePath(filePath: string): boolean {
+  return /(?:^|[\\/])fixtures[\\/]/.test(filePath);
+}
+
+/**
+ * Reads a GN-generated test manifest (`tests.txt` or `foundation_tests.txt`) and resolves each
+ * entry to a normalized absolute build path relative to the manifest's directory.
+ *
+ * Throws an actionable error if the manifest file does not exist (for example, when `--skip-ninja`
+ * is passed before a build has generated it).
+ */
+export function loadManifestBuildPaths(manifestPath: string): string[] {
+  let content: string;
+  try {
+    content = fs.readFileSync(manifestPath, 'utf-8');
+  } catch (error) {
+    if (error instanceof Error && 'code' in error && error.code === 'ENOENT') {
+      throw new Error(`Test manifest '${manifestPath}' not found. Run a build without --skip-ninja first.`);
+    }
+    throw error;
+  }
+  const manifestDir = path.dirname(manifestPath);
+  return content.split(/\r?\n/)
+      .map(line => line.trim())
+      .filter(Boolean)
+      .map(entry => path.normalize(path.join(manifestDir, entry)));
+}
+
+/**
+ * Returns whether `buildPath` (a compiled test file or containing directory) matches at least one
+ * entry in `manifestEntries`.
+ */
+export function matchesManifest(buildPath: string, manifestEntries: readonly string[]): boolean {
+  return manifestEntries.some(entry => isContainedInDirectory(entry, buildPath));
 }
 
 export function isContainedInDirectory(contained: string, directory: string): boolean {

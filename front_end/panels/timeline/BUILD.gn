@@ -12,6 +12,7 @@ generate_css("css_files") {
   sources = [
     "thirdPartyTreeView.css",
     "timelineDetailsView.css",
+    "timelineEventOverview.css",
     "timelineFlameChartView.css",
     "timelineFlamechartPopover.css",
     "timelineHistoryManager.css",
@@ -247,6 +248,7 @@ devtools_ui_module("unittests") {
     "../../ui/components/buttons:bundle",
     "../../ui/components/render_coordinator:bundle",
     "../../ui/legacy:bundle",
+    "../../ui/legacy/components/data_grid:bundle",
     "../../ui/legacy/components/perf_ui:bundle",
     "../../ui/legacy/components/utils:bundle",
     "../../ui/legacy/theme_support:bundle",

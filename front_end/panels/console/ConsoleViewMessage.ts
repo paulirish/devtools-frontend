@@ -36,6 +36,7 @@
 
 import '../../ui/components/issue_counter/issue_counter.js';
 import '../../ui/components/request_link_icon/request_link_icon.js';
+import '../../ui/kit/kit.js';
 
 import * as Common from '../../core/common/common.js';
 import * as Host from '../../core/host/host.js';
@@ -53,13 +54,20 @@ import * as CodeHighlighter from '../../ui/components/code_highlighter/code_high
 import * as Highlighting from '../../ui/components/highlighting/highlighting.js';
 import type * as IssueCounter from '../../ui/components/issue_counter/issue_counter.js';
 import type * as RequestLinkIcon from '../../ui/components/request_link_icon/request_link_icon.js';
-import {createIcon, Icon} from '../../ui/kit/kit.js';
 import * as DataGrid from '../../ui/legacy/components/data_grid/data_grid.js';
 import * as ObjectUI from '../../ui/legacy/components/object_ui/object_ui.js';
 import objectValueStyles from '../../ui/legacy/components/object_ui/objectValue.css.js';
 import * as Components from '../../ui/legacy/components/utils/utils.js';
 import * as UI from '../../ui/legacy/legacy.js';
-import {Directives, html, type LitTemplate, nothing, render, type TemplateResult} from '../../ui/lit/lit.js';
+import {
+  AsyncDirective,
+  Directives,
+  html,
+  type LitTemplate,
+  nothing,
+  render,
+  type TemplateResult,
+} from '../../ui/lit/lit.js';
 import * as Settings from '../../ui/settings/settings.js';
 import * as VisualLogging from '../../ui/visual_logging/visual_logging.js';
 import * as Elements from '../elements/elements.js';
@@ -70,7 +78,7 @@ import consoleViewStyles from './consoleView.css.js';
 import type {ConsoleViewportElement} from './ConsoleViewport.js';
 import {SymbolizedErrorWidget} from './SymbolizedErrorWidget.js';
 
-const {ifDefined, styleMap, until} = Directives;
+const {ifDefined, ref, repeat, styleMap, until} = Directives;
 const {widget, widgetRef} = UI.Widget;
 
 /**
@@ -734,6 +742,7 @@ export class ConsoleAccessorParam extends UI.Widget.Widget {
   #object: SDK.RemoteObject.RemoteObject|null = null;
   #propertyPath: string[] = [];
   #renderResult: (result: SDK.RemoteObject.CallFunctionResult) => LitTemplate | null = () => null;
+  #onContentChanged?: () => void;
   #result: LitTemplate|null = null;
   readonly #view: AccessorParamView;
 
@@ -767,6 +776,10 @@ export class ConsoleAccessorParam extends UI.Widget.Widget {
     this.#renderResult = renderResult;
   }
 
+  set onContentChanged(callback: (() => void)|undefined) {
+    this.#onContentChanged = callback;
+  }
+
   async #invokeGetter(): Promise<void> {
     const object = this.#object;
     const propertyPath = this.#propertyPath;
@@ -788,6 +801,7 @@ export class ConsoleAccessorParam extends UI.Widget.Widget {
   override performUpdate(): void {
     const onInvoke = this.#object ? () => void this.#invokeGetter() : null;
     this.#view({result: this.#result, onInvoke}, undefined, this.contentElement);
+    this.#onContentChanged?.();
   }
 }
 
@@ -810,10 +824,9 @@ interface StackTraceToggleViewInput {
   onPreviewCreated: (preview: Components.JSPresentationUtils.StackTracePreviewContent) => void;
 }
 
-type StackTraceToggleView = (input: StackTraceToggleViewInput, output: undefined, target: HTMLElement) => void;
-
 function syncStackTraceAriaLabel(root: HTMLElement, hasStackTrace: boolean, stackTableState: string): void {
-  const wrapper = root.querySelector<HTMLElement>(':scope > .console-message-stack-trace-wrapper');
+  const wrapper =
+      root.querySelector<HTMLElement>('.console-message-stack-trace-toggle > .console-message-stack-trace-wrapper');
   if (!wrapper) {
     return;
   }
@@ -821,13 +834,13 @@ function syncStackTraceAriaLabel(root: HTMLElement, hasStackTrace: boolean, stac
     wrapper.removeAttribute('aria-label');
     return;
   }
-  const messageText = wrapper.querySelector('.source-code')?.textContent ?? '';
+  const messageText = wrapper.querySelector('.source-code')?.deepTextContent() ?? '';
   UI.ARIAUtils.setLabel(wrapper, messageText ? `${messageText} ${stackTableState}` : stackTableState);
 }
 
-export const STACK_TRACE_TOGGLE_VIEW: StackTraceToggleView = (input, _output, target) => {
+function renderStackTraceToggle(input: StackTraceToggleViewInput): LitTemplate {
   // clang-format off
-  render(html`<div class="console-message-stack-trace-wrapper">
+  return html`<div class="console-message-stack-trace-wrapper">
     <div
       aria-expanded=${ifDefined(input.hasStackTrace ? input.expanded : undefined)}
       tabindex=${ifDefined(input.hasStackTrace ? -1 : undefined)}
@@ -847,10 +860,318 @@ export const STACK_TRACE_TOGGLE_VIEW: StackTraceToggleView = (input, _output, ta
           })
         : widget(Components.JSPresentationUtils.StackTracePreviewContent, {options: CONSTRAINED_STACK_TRACE_OPTIONS})}
       ${widgetRef(Components.JSPresentationUtils.StackTracePreviewContent, input.onPreviewCreated)}></devtools-widget></div>
-  </div>`, target);
+  </div>`;
   // clang-format on
-  syncStackTraceAriaLabel(target, input.hasStackTrace, input.stackTableState);
+}
+
+interface TimestampInput {
+  text: string;
+  tooltip: string;
+}
+
+function renderTimestamp(timestamp?: TimestampInput): LitTemplate {
+  if (!timestamp) {
+    return nothing;
+  }
+  return html`<span class="console-timestamp" title=${timestamp.tooltip}>${timestamp.text}</span>`;
+}
+
+interface TableContent {
+  kind: 'table';
+  body: LitTemplate;
+}
+
+interface MessageContent {
+  kind: 'message';
+  isCommandResult: boolean;
+  showCommandResultIcon: boolean;
+  contentTabIndex?: number;
+  toggle: StackTraceToggleViewInput;
+  /** Set on the toggle element for web tests; null if there is no stack trace. */
+  expandStackTraceForTest: (() => void)|null;
+}
+
+interface CommandContent {
+  kind: 'command';
+  commandText: string;
+  /** The highlighted command, once the highlighter is done. */
+  commandTokens: Array<{text: string, style: string}>|null;
+}
+
+export type MessageContentVariant = CommandContent|TableContent|MessageContent;
+
+interface MessageContentBoxInput {
+  repeatCount: number;
+  timestamp?: TimestampInput;
+  messageIcon?: {name: string, accessibleName: string};
+  content: MessageContentVariant;
+}
+
+function renderMessageContent(input: MessageContentBoxInput): LitTemplate {
+  // clang-format off
+  const messageIcon = input.messageIcon ? html`<devtools-icon
+    name=${input.messageIcon.name}
+    class="message-level-icon small"
+    aria-label=${input.messageIcon.accessibleName}></devtools-icon>` : nothing;
+  // clang-format on
+  const {content} = input;
+  const classes = [
+    'console-message',
+    ...(content.kind === 'message' && content.isCommandResult ? ['console-user-command-result'] : []),
+    ...(input.repeatCount > 1 ? ['repeated-message'] : []),
+  ].join(' ');
+  if (content.kind === 'command') {
+    const commandClasses = ['console-user-command', ...(input.repeatCount > 1 ? ['repeated-message'] : [])].join(' ');
+    const command = content.commandTokens ?
+        content.commandTokens.map(token => token.style ? html`<span class=${token.style}>${token.text}</span>` :
+                                                         token.text) :
+        content.commandText;
+    // clang-format off
+    return html`<div class=${commandClasses}>${renderTimestamp(input.timestamp)}<devtools-icon
+      name="chevron-right" class="command-result-icon medium"></devtools-icon><span class="source-code">${
+      command}</span></div>`;
+    // clang-format on
+  }
+  if (content.kind === 'table') {
+    return html`<div class=${classes}>${renderTimestamp(input.timestamp)}${messageIcon}${content.body}</div>`;
+  }
+  const setTestHook = (element?: Element): void => {
+    if (element) {
+      // @ts-expect-error used in web tests.
+      element._expandStackTraceForTest = content.expandStackTraceForTest ?? undefined;
+    }
+  };
+  // clang-format off
+  return html`<div class=${classes} tabindex=${ifDefined(content.contentTabIndex)}>${
+    content.showCommandResultIcon
+      ? html`<devtools-icon name="chevron-left-dot" class="command-result-icon medium"></devtools-icon>`
+      : nothing}${renderTimestamp(input.timestamp)}${messageIcon}<div
+      class="console-message-stack-trace-toggle" ${ref(setTestHook)}>${renderStackTraceToggle(content.toggle)}</div></div>`;
+  // clang-format on
+}
+
+interface HoverButtonInput {
+  label: string;
+  ariaLabel: string;
+  onClick: () => void;
+}
+
+interface RowWrapperViewInput extends MessageContentBoxInput {
+  inSimilarGroup: boolean;
+  lastInSimilarGroup: boolean;
+  /** One entry per nesting level, true if the group at that level is closed below this message. */
+  nestingLevels: boolean[];
+  repeatCountBubbleType: string;
+  repeatCountAriaLabel?: string;
+  expandGroupIconName?: string;
+  hoverButton?: HoverButtonInput;
+}
+
+function renderHoverButton(hoverButton?: HoverButtonInput): LitTemplate {
+  if (!hoverButton) {
+    return nothing;
+  }
+  const onClick = (event: Event): void => {
+    event.stopPropagation();
+    hoverButton.onClick();
+  };
+  // clang-format off
+  return html`<button
+    class="hover-button"
+    aria-label=${hoverButton.ariaLabel}
+    tabindex="0"
+    jslog=${VisualLogging.action(EXPLAIN_HOVER_ACTION_ID).track({click: true})}
+    @click=${onClick}
+    ${observeHoverButton()}><devtools-icon
+      name="lightbulb-spark" class="medium" style="color: var(--devtools-icon-color);"></devtools-icon><div
+      class="button-label"><div data-text=${hoverButton.label}></div></div></button>`;
+  // clang-format on
+}
+
+const ROW_WRAPPER_VIEW = (input: RowWrapperViewInput, _output: undefined, target: HTMLElement): void => {
+  const marker = (closed: boolean): LitTemplate =>
+      html`<div class=${closed ? 'nesting-level-marker group-closed' : 'nesting-level-marker'}></div>`;
+  const expandGroupIcon = input.expandGroupIconName ?
+      html`<devtools-icon name=${input.expandGroupIconName} class="expand-group-icon"></devtools-icon>` :
+      nothing;
+  // clang-format off
+  const repeatCount = input.repeatCount > 1 ? html`<dt-small-bubble
+    class="console-message-repeat-count"
+    aria-label=${ifDefined(input.repeatCountAriaLabel)}
+    .type=${input.repeatCountBubbleType}>${expandGroupIcon}${input.repeatCount}</dt-small-bubble>` : expandGroupIcon;
+  render(html`<div class="console-row-wrapper">${input.inSimilarGroup ? marker(input.lastInSimilarGroup) : nothing}${
+    input.nestingLevels.map(marker)}${repeatCount}${renderMessageContent(input)}${
+    renderHoverButton(input.hoverButton)}</div>`, target);
+  // clang-format on
+  if (input.content.kind === 'message') {
+    syncStackTraceAriaLabel(target, input.content.toggle.hasStackTrace, input.content.toggle.stackTableState);
+  }
 };
+
+class ObserveHoverButtonDirective extends AsyncDirective.AsyncDirective {
+  #observedElement?: Element;
+
+  constructor(partInfo: AsyncDirective.PartInfo) {
+    super(partInfo);
+    if (partInfo.type !== AsyncDirective.PartType.ELEMENT) {
+      throw new Error('observeHoverButton directive must be used as an element directive.');
+    }
+  }
+
+  override update(part: AsyncDirective.Part): unknown {
+    const element = (part as AsyncDirective.ElementPart).element;
+    if (this.#observedElement !== element) {
+      if (this.#observedElement) {
+        hoverButtonObserver.unobserve(this.#observedElement);
+      }
+      this.#observedElement = element;
+      if (this.isConnected) {
+        hoverButtonObserver.observe(element);
+      }
+    }
+    return nothing;
+  }
+
+  render(): unknown {
+    return nothing;
+  }
+
+  protected override disconnected(): void {
+    if (this.#observedElement) {
+      hoverButtonObserver.unobserve(this.#observedElement);
+    }
+  }
+
+  protected override reconnected(): void {
+    if (this.#observedElement) {
+      hoverButtonObserver.observe(this.#observedElement);
+    }
+  }
+}
+
+const observeHoverButton = AsyncDirective.directive(ObserveHoverButtonDirective);
+
+interface TableCellViewInput {
+  columnId: string;
+  content: LitTemplate;
+  isRawText?: boolean;
+  hasValue?: boolean;
+}
+
+export interface TableRowViewInput {
+  cells: readonly TableCellViewInput[];
+}
+
+export const TABLE_ROW_VIEW = (input: TableRowViewInput, _output: undefined, target: HTMLElement): void => {
+  // clang-format off
+  render(html`
+    ${repeat(input.cells, cell => cell.columnId, cell => html`
+      <td class="${cell.columnId}-column"
+          jslog=${VisualLogging.tableCell().track({click: true}).context(
+              Platform.StringUtilities.toKebabCase(cell.columnId))}>
+        ${cell.isRawText ? cell.content : html`<span class="console-message-nowrap-below">${cell.content}</span>`}
+      </td>`)}
+    <td class="corner" aria-hidden="true"></td>`,
+    target);
+  // clang-format on
+};
+
+export type TableRowView = typeof TABLE_ROW_VIEW;
+
+class ConsoleTableDataGridNode extends DataGrid.SortableDataGrid.SortableDataGridNode<ConsoleTableDataGridNode> {
+  readonly #cellSuppliers: ReadonlyArray<(onUpdate: () => void) => TableCellViewInput>;
+  readonly #view: TableRowView;
+  #element: Element|null = null;
+  #cells: readonly TableCellViewInput[] = [];
+
+  constructor(
+      cellSuppliers: ReadonlyArray<(onUpdate: () => void) => TableCellViewInput>,
+      view: TableRowView = TABLE_ROW_VIEW,
+  ) {
+    super();
+    this.selectable = false;
+    this.#cellSuppliers = cellSuppliers;
+    this.#view = view;
+  }
+
+  override createCells(element: Element): void {
+    if (!this.dataGrid || !this.parent) {
+      return;
+    }
+    this.#element = element;
+    const onUpdate = (): void => this.#syncCellData();
+    this.#cells = this.#cellSuppliers.map(supplier => supplier(onUpdate));
+    this.#view({cells: this.#cells}, undefined, element as HTMLElement);
+    this.#syncCellData();
+  }
+
+  #syncCellData(): void {
+    if (!this.dataGrid || !this.#element) {
+      return;
+    }
+    const tdElements = this.#element.querySelectorAll(':scope > td:not(.corner)');
+    const columnsArray = this.dataGrid.visibleColumnsArray;
+    const accessibleTextArray: string[] = [];
+    for (let i = 0; i < columnsArray.length; ++i) {
+      const column = columnsArray[i];
+      const cell = tdElements[i];
+      const hasValue = this.#cells[i]?.hasValue !== false;
+      const text = hasValue ? (cell?.textContent ?? '') : '';
+      this.data[column.id] = hasValue ? text : undefined;
+      accessibleTextArray.push(`${column.title}: ${this.cellAccessibleTextMap.get(column.id) || text}`);
+    }
+    this.nodeAccessibleText = accessibleTextArray.join(', ');
+  }
+}
+
+interface TableHostViewInput {
+  dataGrid?: DataGrid.SortableDataGrid.SortableDataGrid<ConsoleTableDataGridNode>;
+}
+
+const TABLE_HOST_VIEW = (input: TableHostViewInput, _output: undefined, shadowTarget: HTMLElement|ShadowRoot): void => {
+  if (!input.dataGrid) {
+    render(nothing, shadowTarget);
+    return;
+  }
+  // clang-format off
+  render(html`
+    <style>${consoleViewStyles}</style>
+    <style>${objectValueStyles}</style>
+    <devtools-widget
+      ${widget(DataGrid.DataGrid.DataGridWidget, {dataGrid: input.dataGrid, defaultFocused: false})}
+      ${widgetRef(DataGrid.DataGrid.DataGridWidget, ensureWidgetCreated)}></devtools-widget>`,
+    shadowTarget);
+  // clang-format on
+};
+
+class ConsoleTableHostWidget extends UI.Widget.Widget<ShadowRoot> {
+  #dataGrid?: DataGrid.SortableDataGrid.SortableDataGrid<ConsoleTableDataGridNode>;
+  readonly #view: typeof TABLE_HOST_VIEW;
+
+  constructor(element?: HTMLElement, view: typeof TABLE_HOST_VIEW = TABLE_HOST_VIEW) {
+    super(element, {useShadowDom: 'pure'});
+    this.#view = view;
+  }
+
+  set dataGrid(dataGrid: DataGrid.SortableDataGrid.SortableDataGrid<ConsoleTableDataGridNode>|undefined) {
+    if (this.#dataGrid === dataGrid) {
+      return;
+    }
+    this.#dataGrid = dataGrid;
+    // Render synchronously so ConsoleViewport height measurement (stickToBottom)
+    // and synchronous deepTextContent() readers see the table immediately.
+    this.performUpdate();
+  }
+
+  override wasShown(): void {
+    super.wasShown();
+    this.requestUpdate();
+  }
+
+  override performUpdate(): void {
+    this.#view({dataGrid: this.#dataGrid}, undefined, this.contentElement);
+  }
+}
 
 export class ConsoleViewMessage implements ConsoleViewportElement {
   protected message: SDK.ConsoleModel.ConsoleMessage;
@@ -872,30 +1193,27 @@ export class ConsoleViewMessage implements ConsoleViewportElement {
   protected consoleRowWrapper: HTMLElement|null = null;
   protected readonly previewFormatter: ObjectUI.RemoteObjectPreviewFormatter.RemoteObjectPreviewFormatter;
   private searchRegexInternal: RegExp|null;
-  protected messageIcon: Icon|null;
   private traceExpanded: boolean;
   private expandTrace: ((arg0: boolean) => void)|null;
   private hasStackTrace: boolean;
   protected anchorElement: HTMLElement|null;
   protected contentElementInternal: HTMLElement|null;
-  private nestingLevelMarkers: HTMLElement[]|null;
   private searchHighlightNodes: Element[];
   private searchHighlightNodeChanges: Highlighting.HighlightChange[];
   private isVisibleInternal: boolean;
   private cachedHeight: number;
   private messagePrefix: string;
-  private timestampElement: HTMLElement|null;
   private inSimilarGroup: boolean;
-  private similarGroupMarker: HTMLElement|null;
   private lastInSimilarGroup: boolean;
   private groupKeyInternal: string;
-  protected repeatCountElement: UI.UIUtils.DevToolsSmallBubble|null;
   private requestResolver: Logs.RequestResolver.RequestResolver;
   private issueResolver: IssuesManager.IssueResolver.IssueResolver;
   #adjacentUserCommandResult = false;
   #teaser: ConsoleInsightTeaser|undefined = undefined;
+  #hoverMetricRecorded = false;
   #anchorLinkElement: HTMLElement|null|undefined = undefined;
-  #stackTraceToggle: HTMLElement|null = null;
+  #rowHost: HTMLElement|null = null;
+  #contentPrepared = false;
   #messageBody: LitTemplate = nothing;
   #resolvedStackTrace: ResolvedStackTrace|null = null;
   #stackTracePreview: Components.JSPresentationUtils.StackTracePreviewContent|null = null;
@@ -918,24 +1236,19 @@ export class ConsoleViewMessage implements ConsoleViewportElement {
 
     this.previewFormatter = new ObjectUI.RemoteObjectPreviewFormatter.RemoteObjectPreviewFormatter();
     this.searchRegexInternal = null;
-    this.messageIcon = null;
     this.traceExpanded = false;
     this.expandTrace = null;
     this.hasStackTrace = false;
     this.anchorElement = null;
     this.contentElementInternal = null;
-    this.nestingLevelMarkers = null;
     this.searchHighlightNodes = [];
     this.searchHighlightNodeChanges = [];
     this.isVisibleInternal = false;
     this.cachedHeight = 0;
     this.messagePrefix = '';
-    this.timestampElement = null;
     this.inSimilarGroup = false;
-    this.similarGroupMarker = null;
     this.lastInSimilarGroup = false;
     this.groupKeyInternal = '';
-    this.repeatCountElement = null;
     this.consoleGroupInternal = null;
   }
 
@@ -966,7 +1279,7 @@ export class ConsoleViewMessage implements ConsoleViewportElement {
     }
     this.#stackTracePreview?.wasShown();
     if (this.elementInternal && this.#teaser) {
-      this.#teaser.show(this.elementInternal, this.consoleRowWrapper);
+      this.#teaser.show(this.elementInternal, this.#rowHost);
     }
   }
 
@@ -1207,7 +1520,7 @@ export class ConsoleViewMessage implements ConsoleViewportElement {
     return anchorLink;
   }
 
-  #setUpStackTrace(runtimeModel: SDK.RuntimeModel.RuntimeModel, toggleElement: HTMLElement): void {
+  #setUpStackTrace(runtimeModel: SDK.RuntimeModel.RuntimeModel): void {
     // We debounce the trace expansion metric in case this was accidental.
     const DEBOUNCE_MS = 300;
     let debounce: number|undefined;
@@ -1220,15 +1533,12 @@ export class ConsoleViewMessage implements ConsoleViewportElement {
         clearTimeout(debounce);
       }
       this.traceExpanded = expand;
-      this.#renderStackTraceToggle();
+      this.#renderRow();
       UI.ARIAUtils.LiveAnnouncer.alert(expand ? i18nString(UIStrings.stackMessageExpanded) :
                                                 i18nString(UIStrings.stackMessageCollapsed));
     };
 
     this.hasStackTrace = true;
-
-    // @ts-expect-error
-    toggleElement._expandStackTraceForTest = this.expandTrace.bind(this, true);
 
     const stackTrace = this.message.stackTrace;
     if (stackTrace) {
@@ -1236,7 +1546,7 @@ export class ConsoleViewMessage implements ConsoleViewportElement {
                                     .createStackTraceFromProtocolRuntime(stackTrace, runtimeModel.target())
                                     .then(resolved => {
                                       this.#resolvedStackTrace = resolved;
-                                      this.#renderStackTraceToggle();
+                                      this.#renderRow();
                                       return this.#stackTracePreview?.updateComplete;
                                     });
       this.#formatErrorStackPromiseForTest =
@@ -1245,7 +1555,7 @@ export class ConsoleViewMessage implements ConsoleViewportElement {
   }
 
   readonly #onToggleStackTrace = (): boolean => {
-    const wrapper = this.#stackTraceToggle?.querySelector('.console-message-stack-trace-wrapper');
+    const wrapper = this.contentElementInternal?.querySelector('.console-message-stack-trace-wrapper');
     if (UI.UIUtils.isEditing() || wrapper?.hasSelection()) {
       return false;
     }
@@ -1267,24 +1577,133 @@ export class ConsoleViewMessage implements ConsoleViewportElement {
     }
   };
 
-  #renderStackTraceToggle(): void {
-    const toggleElement = this.#stackTraceToggle;
-    if (!toggleElement) {
+  protected isCommandResultMessage(): boolean {
+    return false;
+  }
+
+  protected getContentTabIndex(): number|undefined {
+    return undefined;
+  }
+
+  protected getExpandGroupIconName(): string|undefined {
+    return undefined;
+  }
+
+  /** Builds the parts of the content that don't change when it re-renders. Called once. */
+  protected prepareContent(): void {
+    const runtimeModel = this.message.runtimeModel();
+    const shouldIncludeTrace = Boolean(this.message.stackTrace) &&
+        (this.message.source === Protocol.Log.LogEntrySource.Network ||
+         this.message.source === Protocol.Log.LogEntrySource.Violation ||
+         this.message.level === Protocol.Log.LogEntryLevel.Error ||
+         this.message.level === Protocol.Log.LogEntryLevel.Warning ||
+         this.message.type === Protocol.Runtime.ConsoleAPICalledEventType.Trace);
+    if (runtimeModel && shouldIncludeTrace) {
+      this.#setUpStackTrace(runtimeModel);
+    }
+    this.#messageBody = this.buildMessage();
+  }
+
+  protected buildMessageContentVariant(stackTraceAriaLabel: string): MessageContentVariant {
+    const isCommandResult = this.isCommandResultMessage();
+    return {
+      kind: 'message',
+      isCommandResult,
+      showCommandResultIcon: isCommandResult && this.message.level === Protocol.Log.LogEntryLevel.Info,
+      contentTabIndex: this.getContentTabIndex(),
+      toggle: {
+        messageBody: this.#messageBody,
+        hasStackTrace: this.hasStackTrace,
+        stackTrace: this.#resolvedStackTrace,
+        expanded: this.traceExpanded,
+        stackTableState: stackTraceAriaLabel,
+        onToggle: this.#onToggleStackTrace,
+        onPreviewCreated: this.#onStackTracePreviewCreated,
+      },
+      expandStackTraceForTest: this.expandTrace ? () => this.expandTrace?.(true) : null,
+    };
+  }
+
+  protected timestampInput(): TimestampInput|undefined {
+    const timestampsEnabled = Common.Settings.Settings.instance()
+                                  .resolve(Settings.ConsoleSettings.consoleTimestampsEnabledSettingDescriptor)
+                                  .get();
+    if (!timestampsEnabled) {
+      return undefined;
+    }
+    return {
+      text: `${UI.UIUtils.formatTimestamp(this.message.timestamp, false)} `,
+      tooltip: UI.UIUtils.formatTimestamp(this.message.timestamp, true),
+    };
+  }
+
+  #renderRow(): void {
+    const rowHost = this.#rowHost;
+    if (!rowHost) {
       return;
+    }
+    const firstRender = !this.#contentPrepared;
+    if (firstRender) {
+      this.#contentPrepared = true;
+      this.prepareContent();
+    }
+    const currentHighlightIndex = this.searchHighlightNodes.findIndex(
+        node => node.classList.contains(Highlighting.highlightedCurrentSearchResultClassName));
+    // Search highlights change the DOM, so undo them before rendering and apply them again after.
+    if (this.searchHighlightNodeChanges.length) {
+      Highlighting.revertDomChanges(this.searchHighlightNodeChanges);
+      this.searchHighlightNodes = [];
+      this.searchHighlightNodeChanges = [];
     }
     const stackTableState =
         this.traceExpanded ? i18nString(UIStrings.stackMessageExpanded) : i18nString(UIStrings.stackMessageCollapsed);
-    STACK_TRACE_TOGGLE_VIEW({
-      messageBody: this.#messageBody,
-      hasStackTrace: this.hasStackTrace,
-      stackTrace: this.#resolvedStackTrace,
-      expanded: this.traceExpanded,
-      stackTableState,
-      onToggle: this.#onToggleStackTrace,
-      onPreviewCreated: this.#onStackTracePreviewCreated,
-    },
-                            undefined, toggleElement);
-    this.anchorElement = toggleElement.querySelector<HTMLElement>('.console-message-anchor');
+    const totalNesting = this.nestingLevel();
+    const nestingLevels: boolean[] = [];
+    for (let i = 0; i < totalNesting; ++i) {
+      nestingLevels.push(totalNesting - i <= this.closeGroupDecorationCount);
+    }
+    const {repeatCount, repeatCountBubbleType, repeatCountAriaLabel} = this.#computeRepeatCountState();
+    const hoverButton = this.#computeHoverButton();
+    if (hoverButton && !this.#hoverMetricRecorded) {
+      this.#hoverMetricRecorded = true;
+      Host.userMetrics.actionTaken(Host.UserMetrics.Action.InsightConsoleMessageShown);
+    }
+    const input: RowWrapperViewInput = {
+      inSimilarGroup: this.inSimilarGroup,
+      lastInSimilarGroup: this.lastInSimilarGroup,
+      nestingLevels,
+      repeatCount,
+      repeatCountBubbleType,
+      repeatCountAriaLabel,
+      expandGroupIconName: this.getExpandGroupIconName(),
+      timestamp: this.timestampInput(),
+      messageIcon: this.#messageIcon(),
+      content: this.buildMessageContentVariant(stackTableState),
+      hoverButton,
+    };
+    ROW_WRAPPER_VIEW(input, undefined, rowHost);
+    this.consoleRowWrapper = rowHost.querySelector<HTMLElement>(':scope > .console-row-wrapper');
+    this.contentElementInternal = this.consoleRowWrapper?.querySelector<HTMLElement>(
+                                      ':scope > .console-message, :scope > .console-user-command') ??
+        null;
+    this.anchorElement = this.contentElementInternal?.querySelector<HTMLElement>('.console-message-anchor') ?? null;
+    this.afterMessageRender();
+    if (this.searchRegexInternal) {
+      this.setSearchRegex(this.searchRegexInternal);
+      if (currentHighlightIndex >= 0 && currentHighlightIndex < this.searchHighlightNodes.length) {
+        this.searchHighlightNodes[currentHighlightIndex].classList.add(
+            Highlighting.highlightedCurrentSearchResultClassName);
+      }
+    }
+    if (firstRender && this.hasStackTrace && this.message.type === Protocol.Runtime.ConsoleAPICalledEventType.Trace &&
+        Common.Settings.Settings.instance()
+            .resolve(Settings.ConsoleSettings.consoleTraceExpandSettingDescriptor)
+            .get()) {
+      this.expandTrace?.(true);
+    }
+  }
+
+  protected afterMessageRender(): void {
   }
 
   private format(rawParameters: Array<string|SDK.RemoteObject.RemoteObject|Protocol.Runtime.RemoteObject|undefined>):
@@ -1449,7 +1868,7 @@ export class ConsoleViewMessage implements ConsoleViewportElement {
       filterChanged,
       includeNullOrUndefinedValues,
     }): TemplateResult => {
-      return html`<style>${consoleViewStyles}</style>${
+      return html`<style>@scope to (devtools-widget > *) { ${consoleViewStyles} }</style>${
           renderTitleSpan('', false, filterChanged, includeNullOrUndefinedValues)}<span
           class="object-state-note info-note" title=${noteTitle}></span>`;
     };
@@ -1543,9 +1962,10 @@ export class ConsoleViewMessage implements ConsoleViewportElement {
   protected renderPropertyPreviewOrAccessor(object: SDK.RemoteObject.RemoteObject|null,
                                             property: Protocol.Runtime.PropertyPreview, propertyPath: Array<{
                                               name: (string | symbol),
-                                            }>): LitTemplate {
+                                            }>,
+                                            onUpdate?: () => void): LitTemplate {
     if (property.type === 'accessor') {
-      return this.formatAsAccessorProperty(object, propertyPath.map(prop => prop.name.toString()));
+      return this.formatAsAccessorProperty(object, propertyPath.map(prop => prop.name.toString()), onUpdate);
     }
     return this.renderPropertyPreview(
         property.type, 'subtype' in property ? property.subtype : undefined, null, property.value);
@@ -1607,11 +2027,21 @@ export class ConsoleViewMessage implements ConsoleViewportElement {
     return this.previewFormatter.renderPropertyPreview(type, subtype, className, description);
   }
 
-  private formatAsAccessorProperty(object: SDK.RemoteObject.RemoteObject|null, propertyPath: string[]): LitTemplate {
+  private formatAsAccessorProperty(object: SDK.RemoteObject.RemoteObject|null, propertyPath: string[],
+                                   onUpdate?: () => void): LitTemplate {
     // clang-format off
     return html`<devtools-widget
-      ${widget(ConsoleAccessorParam, {object, propertyPath, renderResult: this.#renderAccessorResult})}
-      ${widgetRef(ConsoleAccessorParam, ensureWidgetCreated)}></devtools-widget>`;
+      ${widget(ConsoleAccessorParam, {
+        object,
+        propertyPath,
+        renderResult: this.#renderAccessorResult,
+        onContentChanged: onUpdate,
+      })}
+      ${widgetRef(ConsoleAccessorParam, widget => {
+        if (onUpdate) {
+          widget.performUpdate();
+        }
+      })}></devtools-widget>`;
     // clang-format on
   }
 
@@ -1700,24 +2130,11 @@ export class ConsoleViewMessage implements ConsoleViewportElement {
   }
 
   updateTimestamp(): void {
-    if (!this.contentElementInternal) {
-      return;
-    }
+    this.#renderRow();
+  }
 
-    if (Common.Settings.Settings.instance()
-            .resolve(Settings.ConsoleSettings.consoleTimestampsEnabledSettingDescriptor)
-            .get()) {
-      if (!this.timestampElement) {
-        this.timestampElement = document.createElement('span');
-        this.timestampElement.classList.add('console-timestamp');
-      }
-      this.timestampElement.textContent = UI.UIUtils.formatTimestamp(this.message.timestamp, false) + ' ';
-      UI.Tooltip.Tooltip.install(this.timestampElement, UI.UIUtils.formatTimestamp(this.message.timestamp, true));
-      this.contentElementInternal.insertBefore(this.timestampElement, this.contentElementInternal.firstChild);
-    } else if (this.timestampElement) {
-      this.timestampElement.remove();
-      this.timestampElement = null;
-    }
+  protected requestRowRender(): void {
+    this.#renderRow();
   }
 
   nestingLevel(): number {
@@ -1757,17 +2174,13 @@ export class ConsoleViewMessage implements ConsoleViewportElement {
   }
 
   setInSimilarGroup(inSimilarGroup: boolean, isLast?: boolean): void {
-    this.inSimilarGroup = inSimilarGroup;
-    this.lastInSimilarGroup = inSimilarGroup && Boolean(isLast);
-    if (this.similarGroupMarker && !inSimilarGroup) {
-      this.similarGroupMarker.remove();
-      this.similarGroupMarker = null;
-    } else if (this.elementInternal && !this.similarGroupMarker && inSimilarGroup) {
-      this.similarGroupMarker = document.createElement('div');
-      this.similarGroupMarker.classList.add('nesting-level-marker');
-      this.consoleRowWrapper?.insertBefore(this.similarGroupMarker, this.consoleRowWrapper.firstChild);
-      this.similarGroupMarker.classList.toggle('group-closed', this.lastInSimilarGroup);
+    const lastInSimilarGroup = inSimilarGroup && Boolean(isLast);
+    if (this.inSimilarGroup === inSimilarGroup && this.lastInSimilarGroup === lastInSimilarGroup) {
+      return;
     }
+    this.inSimilarGroup = inSimilarGroup;
+    this.lastInSimilarGroup = lastInSimilarGroup;
+    this.#renderRow();
   }
 
   isLastInSimilarGroup(): boolean {
@@ -1779,22 +2192,12 @@ export class ConsoleViewMessage implements ConsoleViewportElement {
       return;
     }
     this.closeGroupDecorationCount = 0;
-    this.updateCloseGroupDecorations();
+    this.#renderRow();
   }
 
   incrementCloseGroupDecorationCount(): void {
     ++this.closeGroupDecorationCount;
-    this.updateCloseGroupDecorations();
-  }
-
-  private updateCloseGroupDecorations(): void {
-    if (!this.nestingLevelMarkers) {
-      return;
-    }
-    for (let i = 0, n = this.nestingLevelMarkers.length; i < n; ++i) {
-      const marker = this.nestingLevelMarkers[i];
-      marker.classList.toggle('group-closed', n - i <= this.closeGroupDecorationCount);
-    }
+    this.#renderRow();
   }
 
   private get selectableChildren(): SelectableChild[] {
@@ -1906,38 +2309,8 @@ export class ConsoleViewMessage implements ConsoleViewportElement {
     if (this.contentElementInternal) {
       return this.contentElementInternal;
     }
-
-    const contentElement = document.createElement('div');
-    contentElement.classList.add('console-message');
-    if (this.messageIcon) {
-      contentElement.appendChild(this.messageIcon);
-    }
-    this.contentElementInternal = contentElement;
-
-    const runtimeModel = this.message.runtimeModel();
-    const shouldIncludeTrace = Boolean(this.message.stackTrace) &&
-        (this.message.source === Protocol.Log.LogEntrySource.Network ||
-         this.message.source === Protocol.Log.LogEntrySource.Violation ||
-         this.message.level === Protocol.Log.LogEntryLevel.Error ||
-         this.message.level === Protocol.Log.LogEntryLevel.Warning ||
-         this.message.type === Protocol.Runtime.ConsoleAPICalledEventType.Trace);
-    const toggleElement = contentElement.createChild('div', 'console-message-stack-trace-toggle');
-    this.#stackTraceToggle = toggleElement;
-    if (runtimeModel && shouldIncludeTrace) {
-      this.#setUpStackTrace(runtimeModel, toggleElement);
-    }
-    // Built once: toggling the stack trace re-renders the toggle, not the message.
-    this.#messageBody = this.buildMessage();
-    this.#renderStackTraceToggle();
-    if (this.hasStackTrace && this.message.type === Protocol.Runtime.ConsoleAPICalledEventType.Trace &&
-        Common.Settings.Settings.instance()
-            .resolve(Settings.ConsoleSettings.consoleTraceExpandSettingDescriptor)
-            .get()) {
-      this.expandTrace?.(true);
-    }
-
-    this.updateTimestamp();
-    return this.contentElementInternal;
+    const messageElement = this.toMessageElement();
+    return this.contentElementInternal ?? messageElement;
   }
 
   #startTeaserGeneration(): void {
@@ -1949,7 +2322,7 @@ export class ConsoleViewMessage implements ConsoleViewportElement {
         const uuid = crypto.randomUUID();
         this.elementInternal.setAttribute('aria-details', `teaser-${uuid}`);
         this.#teaser = new ConsoleInsightTeaser(uuid, this);
-        this.#teaser.show(this.elementInternal, this.consoleRowWrapper);
+        this.#teaser.show(this.elementInternal, this.#rowHost);
       }
       this.#teaser.maybeGenerateTeaser();
     } else {  // Removes teaser if preferences have changed
@@ -1989,72 +2362,29 @@ export class ConsoleViewMessage implements ConsoleViewportElement {
       return;
     }
 
-    this.elementInternal.className = 'console-message-wrapper';
     this.elementInternal.setAttribute('jslog', `${VisualLogging.item('console-message').track({
                                         click: true,
                                         resize: true,
                                         keydown: 'ArrowUp|ArrowDown|ArrowLeft|ArrowRight|Enter|Space|Home|End',
                                       })}`);
     this.elementInternal.removeChildren();
-    this.consoleRowWrapper = this.elementInternal.createChild('div');
-    this.consoleRowWrapper.classList.add('console-row-wrapper');
-
-    if (this.message.isGroupStartMessage()) {
-      this.elementInternal.classList.add('console-group-title');
+    const {wrapperClasses, ariaLabel, role} = this.#computeWrapperAttributes(false);
+    this.elementInternal.className = wrapperClasses.join(' ');
+    if (ariaLabel !== undefined) {
+      UI.ARIAUtils.setLabel(this.elementInternal, ariaLabel);
     }
-    if (this.message.source === Common.Console.FrontendMessageSource.ConsoleAPI) {
-      this.elementInternal.classList.add('console-from-api');
+    if (role) {
+      this.elementInternal.role = role;
     }
-    if (this.inSimilarGroup) {
-      this.similarGroupMarker = this.consoleRowWrapper.createChild('div', 'nesting-level-marker');
-      this.similarGroupMarker.classList.toggle('group-closed', this.lastInSimilarGroup);
-    }
-
-    this.nestingLevelMarkers = [];
-    for (let i = 0; i < this.nestingLevel(); ++i) {
-      this.nestingLevelMarkers.push(this.consoleRowWrapper.createChild('div', 'nesting-level-marker'));
-    }
-    this.updateCloseGroupDecorations();
     elementToMessage.set(this.elementInternal, this);
 
-    switch (this.message.level) {
-      case Protocol.Log.LogEntryLevel.Verbose:
-        this.elementInternal.classList.add('console-verbose-level');
-        UI.ARIAUtils.setLabel(this.elementInternal, this.text);
-        break;
-      case Protocol.Log.LogEntryLevel.Info:
-        this.elementInternal.classList.add('console-info-level');
-        if (this.message.type === SDK.ConsoleModel.FrontendMessageType.System) {
-          this.elementInternal.classList.add('console-system-type');
-        }
-        UI.ARIAUtils.setLabel(this.elementInternal, this.text);
-        break;
-      case Protocol.Log.LogEntryLevel.Warning:
-        this.elementInternal.classList.add('console-warning-level');
-        this.elementInternal.role = 'log';
-        UI.ARIAUtils.setLabel(this.elementInternal, this.text);
-        break;
-      case Protocol.Log.LogEntryLevel.Error:
-        this.elementInternal.classList.add('console-error-level');
-        this.elementInternal.role = 'log';
-        UI.ARIAUtils.setLabel(this.elementInternal, this.text);
-        break;
+    // The row keeps its DOM, and so the state of the widgets in it, when the message element is updated.
+    if (!this.#rowHost) {
+      this.#rowHost = document.createElement('div');
+      this.#rowHost.style.display = 'contents';
     }
-    this.updateMessageIcon();
-    if (this.shouldRenderAsWarning()) {
-      this.elementInternal.classList.add('console-warning-level');
-    }
-
-    this.consoleRowWrapper.appendChild(this.contentElement());
-
-    if (UI.ActionRegistry.ActionRegistry.instance().hasAction(EXPLAIN_HOVER_ACTION_ID) && this.shouldShowInsights()) {
-      Host.userMetrics.actionTaken(Host.UserMetrics.Action.InsightConsoleMessageShown);
-      this.consoleRowWrapper.append(this.#createHoverButton());
-    }
-
-    if (this.repeatCountInternal > 1) {
-      this.showRepeatCountElement();
-    }
+    this.elementInternal.appendChild(this.#rowHost);
+    this.#renderRow();
   }
 
   shouldShowInsights(): boolean {
@@ -2117,36 +2447,6 @@ export class ConsoleViewMessage implements ConsoleViewportElement {
     return EXPLAIN_CONTEXT_OTHER_ACTION_ID;
   }
 
-  #createHoverButton(): HTMLButtonElement {
-    const icon = new Icon();
-    icon.name = 'lightbulb-spark';
-    icon.style.color = 'var(--devtools-icon-color)';
-    icon.classList.add('medium');
-    const button = document.createElement('button');
-    button.append(icon);
-    button.onclick = (event: Event) => {
-      event.stopPropagation();
-      UI.Context.Context.instance().setFlavor(ConsoleViewMessage, this);
-      const action = UI.ActionRegistry.ActionRegistry.instance().getAction(EXPLAIN_HOVER_ACTION_ID);
-      void action.execute();
-    };
-    const label = document.createElement('div');
-    label.classList.add('button-label');
-    const text = document.createElement('div');
-    // We use a data attribute and a CSS pseudo-element for the button label
-    // to prevent the text from being picked up by the console's custom
-    // copy-to-clipboard traversal, which only collects actual text nodes.
-    text.setAttribute('data-text', this.getExplainLabel());
-    label.append(text);
-    button.append(label);
-    button.classList.add('hover-button');
-    button.ariaLabel = this.#getExplainAriaLabel();
-    button.tabIndex = 0;
-    button.setAttribute('jslog', `${VisualLogging.action(EXPLAIN_HOVER_ACTION_ID).track({click: true})}`);
-    hoverButtonObserver.observe(button);
-    return button;
-  }
-
   private shouldRenderAsWarning(): boolean {
     return (this.message.level === Protocol.Log.LogEntryLevel.Verbose ||
             this.message.level === Protocol.Log.LogEntryLevel.Info) &&
@@ -2156,42 +2456,120 @@ export class ConsoleViewMessage implements ConsoleViewportElement {
          this.message.source === Protocol.Log.LogEntrySource.Recommendation);
   }
 
-  private updateMessageIcon(): void {
-    if (this.messageIcon) {
-      // Instead of updating the existing icon, we simply re-render. This happens only for
-      // revoked exceptions so it doesn't need to be terribly efficient.
-      this.messageIcon.remove();
-      this.messageIcon = null;
+  #computeWrapperAttributes(hasInsight: boolean): {
+    wrapperClasses: string[],
+    ariaLabel?: string,
+    role?: string,
+  } {
+    const wrapperClasses = ['console-message-wrapper'];
+    if (this.message.isGroupStartMessage()) {
+      wrapperClasses.push('console-group-title');
+    }
+    if (this.message.source === Common.Console.FrontendMessageSource.ConsoleAPI) {
+      wrapperClasses.push('console-from-api');
     }
 
-    const color = '';
-    let iconName = '';
-    let accessibleName = '';
+    let ariaLabel: string|undefined;
+    let role: string|undefined;
+    switch (this.message.level) {
+      case Protocol.Log.LogEntryLevel.Verbose:
+        wrapperClasses.push('console-verbose-level');
+        ariaLabel = this.text;
+        break;
+      case Protocol.Log.LogEntryLevel.Info:
+        wrapperClasses.push('console-info-level');
+        if (this.message.type === SDK.ConsoleModel.FrontendMessageType.System) {
+          wrapperClasses.push('console-system-type');
+        }
+        ariaLabel = this.text;
+        break;
+      case Protocol.Log.LogEntryLevel.Warning:
+        wrapperClasses.push('console-warning-level');
+        role = 'log';
+        ariaLabel = this.text;
+        break;
+      case Protocol.Log.LogEntryLevel.Error:
+        wrapperClasses.push('console-error-level');
+        role = 'log';
+        ariaLabel = this.text;
+        break;
+    }
+    if (this.shouldRenderAsWarning() && !wrapperClasses.includes('console-warning-level')) {
+      wrapperClasses.push('console-warning-level');
+    }
+    if (this.#adjacentUserCommandResult) {
+      wrapperClasses.push('console-adjacent-user-command-result');
+    }
+    if (hasInsight) {
+      wrapperClasses.push('has-insight');
+    }
+    return {wrapperClasses, ariaLabel, role};
+  }
+
+  #computeRepeatCountState(): {
+    repeatCount: number,
+    repeatCountBubbleType: string,
+    repeatCountAriaLabel?: string,
+  } {
+    const repeatCount = this.repeatCountInternal;
+    let repeatCountBubbleType = 'info';
+    switch (this.message.level) {
+      case Protocol.Log.LogEntryLevel.Warning:
+        repeatCountBubbleType = 'warning';
+        break;
+      case Protocol.Log.LogEntryLevel.Error:
+        repeatCountBubbleType = 'error';
+        break;
+      case Protocol.Log.LogEntryLevel.Verbose:
+        repeatCountBubbleType = 'verbose';
+        break;
+    }
+    if (this.shouldRenderAsWarning()) {
+      repeatCountBubbleType = 'warning';
+    }
+
+    let repeatCountAriaLabel: string|undefined;
+    if (repeatCount > 1) {
+      if (this.message.level === Protocol.Log.LogEntryLevel.Warning) {
+        repeatCountAriaLabel = i18nString(UIStrings.warningS, {n: repeatCount});
+      } else if (this.message.level === Protocol.Log.LogEntryLevel.Error) {
+        repeatCountAriaLabel = i18nString(UIStrings.errorS, {n: repeatCount});
+      } else {
+        repeatCountAriaLabel = i18nString(UIStrings.repeatS, {n: repeatCount});
+      }
+    }
+    return {repeatCount, repeatCountBubbleType, repeatCountAriaLabel};
+  }
+
+  #computeHoverButton(): {label: string, ariaLabel: string, onClick: () => void}|undefined {
+    if (!UI.ActionRegistry.ActionRegistry.instance().hasAction(EXPLAIN_HOVER_ACTION_ID) || !this.shouldShowInsights()) {
+      return undefined;
+    }
+    return {
+      label: this.getExplainLabel(),
+      ariaLabel: this.#getExplainAriaLabel(),
+      onClick: () => {
+        UI.Context.Context.instance().setFlavor(ConsoleViewMessage, this);
+        const action = UI.ActionRegistry.ActionRegistry.instance().getAction(EXPLAIN_HOVER_ACTION_ID);
+        void action.execute();
+      },
+    };
+  }
+
+  #messageIcon(): {name: string, accessibleName: string}|undefined {
     if (this.message.level === Protocol.Log.LogEntryLevel.Warning) {
-      iconName = 'warning-filled';
-      accessibleName = i18nString(UIStrings.warning);
-    } else if (this.message.level === Protocol.Log.LogEntryLevel.Error) {
-      iconName = 'cross-circle-filled';
-      accessibleName = i18nString(UIStrings.error);
-    } else if (this.message.originatesFromLogpoint) {
-      iconName = 'console-logpoint';
-      accessibleName = i18nString(UIStrings.logpoint);
-    } else if (this.message.originatesFromConditionalBreakpoint) {
-      iconName = 'console-conditional-breakpoint';
-      accessibleName = i18nString(UIStrings.cndBreakpoint);
+      return {name: 'warning-filled', accessibleName: i18nString(UIStrings.warning)};
     }
-    if (!iconName) {
-      return;
+    if (this.message.level === Protocol.Log.LogEntryLevel.Error) {
+      return {name: 'cross-circle-filled', accessibleName: i18nString(UIStrings.error)};
     }
-
-    this.messageIcon = new Icon();
-    this.messageIcon.name = iconName;
-    this.messageIcon.style.color = color;
-    this.messageIcon.classList.add('message-level-icon', 'small');
-    if (this.contentElementInternal) {
-      this.contentElementInternal.insertBefore(this.messageIcon, this.contentElementInternal.firstChild);
+    if (this.message.originatesFromLogpoint) {
+      return {name: 'console-logpoint', accessibleName: i18nString(UIStrings.logpoint)};
     }
-    UI.ARIAUtils.setLabel(this.messageIcon, accessibleName);
+    if (this.message.originatesFromConditionalBreakpoint) {
+      return {name: 'console-conditional-breakpoint', accessibleName: i18nString(UIStrings.cndBreakpoint)};
+    }
+    return undefined;
   }
 
   setAdjacentUserCommandResult(adjacentUserCommandResult: boolean): void {
@@ -2204,16 +2582,11 @@ export class ConsoleViewMessage implements ConsoleViewportElement {
   }
 
   resetIncrementRepeatCount(): void {
-    this.repeatCountInternal = 1;
-    if (!this.repeatCountElement) {
+    if (this.repeatCountInternal === 1) {
       return;
     }
-
-    this.repeatCountElement.remove();
-    if (this.contentElementInternal) {
-      this.contentElementInternal.classList.remove('repeated-message');
-    }
-    this.repeatCountElement = null;
+    this.repeatCountInternal = 1;
+    this.#renderRow();
   }
 
   incrementRepeatCount(): void {
@@ -2222,49 +2595,15 @@ export class ConsoleViewMessage implements ConsoleViewportElement {
   }
 
   setRepeatCount(repeatCount: number): void {
+    if (this.repeatCountInternal === repeatCount) {
+      return;
+    }
     this.repeatCountInternal = repeatCount;
     this.showRepeatCountElement();
   }
 
   showRepeatCountElement(): void {
-    if (!this.elementInternal) {
-      return;
-    }
-
-    if (!this.repeatCountElement) {
-      this.repeatCountElement = document.createElement('dt-small-bubble');
-      this.repeatCountElement.classList.add('console-message-repeat-count');
-      switch (this.message.level) {
-        case Protocol.Log.LogEntryLevel.Warning:
-          this.repeatCountElement.type = 'warning';
-          break;
-        case Protocol.Log.LogEntryLevel.Error:
-          this.repeatCountElement.type = 'error';
-          break;
-        case Protocol.Log.LogEntryLevel.Verbose:
-          this.repeatCountElement.type = 'verbose';
-          break;
-        default:
-          this.repeatCountElement.type = 'info';
-      }
-      if (this.shouldRenderAsWarning()) {
-        this.repeatCountElement.type = 'warning';
-      }
-
-      this.consoleRowWrapper?.insertBefore(this.repeatCountElement, this.contentElementInternal);
-      this.contentElement().classList.add('repeated-message');
-    }
-    this.repeatCountElement.textContent = `${this.repeatCountInternal}`;
-
-    let accessibleName;
-    if (this.message.level === Protocol.Log.LogEntryLevel.Warning) {
-      accessibleName = i18nString(UIStrings.warningS, {n: this.repeatCountInternal});
-    } else if (this.message.level === Protocol.Log.LogEntryLevel.Error) {
-      accessibleName = i18nString(UIStrings.errorS, {n: this.repeatCountInternal});
-    } else {
-      accessibleName = i18nString(UIStrings.repeatS, {n: this.repeatCountInternal});
-    }
-    UI.ARIAUtils.setLabel(this.repeatCountElement, accessibleName);
+    this.#renderRow();
   }
 
   get text(): string {
@@ -2447,7 +2786,6 @@ function getOrCreateTokenizers(): {
 
 export class ConsoleGroupViewMessage extends ConsoleViewMessage {
   private collapsedInternal: boolean;
-  private expandGroupIcon: Icon|null;
   private readonly onToggle: () => void;
   private groupEndMessageInternal: ConsoleViewMessage|null;
 
@@ -2459,7 +2797,6 @@ export class ConsoleGroupViewMessage extends ConsoleViewMessage {
     console.assert(consoleMessage.isGroupStartMessage());
     super(consoleMessage, linkifier, requestResolver, issueResolver, onResize);
     this.collapsedInternal = consoleMessage.type === Protocol.Runtime.ConsoleAPICalledEventType.StartGroupCollapsed;
-    this.expandGroupIcon = null;
     this.onToggle = onToggle;
     this.groupEndMessageInternal = null;
   }
@@ -2470,14 +2807,20 @@ export class ConsoleGroupViewMessage extends ConsoleViewMessage {
   }
 
   setCollapsedSilent(collapsed: boolean): void {
-    this.collapsedInternal = collapsed;
-    if (this.expandGroupIcon) {
-      this.expandGroupIcon.name = this.collapsedInternal ? 'triangle-right' : 'triangle-down';
+    if (this.collapsedInternal === collapsed) {
+      return;
     }
+    this.collapsedInternal = collapsed;
+    this.requestRowRender();
   }
 
   collapsed(): boolean {
     return this.collapsedInternal;
+  }
+
+  // Intercept focus to avoid highlight on click.
+  protected override getContentTabIndex(): number|undefined {
+    return -1;
   }
 
   override maybeHandleOnKeyDown(event: KeyboardEvent): boolean {
@@ -2492,29 +2835,17 @@ export class ConsoleGroupViewMessage extends ConsoleViewMessage {
     return super.maybeHandleOnKeyDown(event);
   }
 
-  override toMessageElement(): HTMLElement {
-    let element: HTMLElement|null = this.elementInternal || null;
-    if (!element) {
-      element = super.toMessageElement();
-      const iconType = this.collapsedInternal ? 'triangle-right' : 'triangle-down';
-      this.expandGroupIcon = createIcon(iconType, 'expand-group-icon');
-      // Intercept focus to avoid highlight on click.
-      this.contentElement().tabIndex = -1;
-      if (this.repeatCountElement) {
-        this.repeatCountElement.insertBefore(this.expandGroupIcon, this.repeatCountElement.firstChild);
-      } else {
-        this.consoleRowWrapper?.insertBefore(this.expandGroupIcon, this.contentElementInternal);
-      }
-      element.addEventListener('click', () => this.setCollapsed(!this.collapsedInternal));
-    }
-    return element;
+  protected override getExpandGroupIconName(): string {
+    return this.collapsedInternal ? 'triangle-right' : 'triangle-down';
   }
 
-  override showRepeatCountElement(): void {
-    super.showRepeatCountElement();
-    if (this.repeatCountElement && this.expandGroupIcon) {
-      this.repeatCountElement.insertBefore(this.expandGroupIcon, this.repeatCountElement.firstChild);
+  override toMessageElement(): HTMLElement {
+    if (this.elementInternal) {
+      return this.elementInternal;
     }
+    const element = super.toMessageElement();
+    element.addEventListener('click', () => this.setCollapsed(!this.collapsedInternal));
+    return element;
   }
 
   messagesHidden(): boolean {
@@ -2541,69 +2872,47 @@ export class ConsoleGroupViewMessage extends ConsoleViewMessage {
 }
 
 export class ConsoleCommand extends ConsoleViewMessage {
-  private formattedCommand: HTMLElement|null;
+  #commandTokens: Array<{text: string, style: string}>|null = null;
 
-  constructor(
-      consoleMessage: SDK.ConsoleModel.ConsoleMessage, linkifier: Components.Linkifier.Linkifier,
-      requestResolver: Logs.RequestResolver.RequestResolver, issueResolver: IssuesManager.IssueResolver.IssueResolver,
-      onResize: (arg0: Common.EventTarget.EventTargetEvent<HTMLElement|UI.TreeOutline.TreeElement>) => void) {
-    super(consoleMessage, linkifier, requestResolver, issueResolver, onResize);
-    this.formattedCommand = null;
+  protected override prepareContent(): void {
+    const commandText = Platform.StringUtilities.replaceControlCharacters(this.text);
+    if (commandText.length >= MaxLengthToIgnoreHighlighter) {
+      return;
+    }
+    void CodeHighlighter.CodeHighlighter.create(commandText, 'text/javascript').then(highlighter => {
+      const tokens: Array<{text: string, style: string}> = [];
+      highlighter.highlight((text, style) => {
+        tokens.push({text, style});
+      });
+      this.#commandTokens = tokens;
+      this.requestRowRender();
+    });
   }
 
-  override contentElement(): HTMLElement {
-    const contentElement = this.getContentElement();
-    if (contentElement) {
-      return contentElement;
-    }
-    const newContentElement = document.createElement('div');
-    this.setContentElement(newContentElement);
-    newContentElement.classList.add('console-user-command');
-    const userCommandIcon = new Icon();
-    userCommandIcon.name = 'chevron-right';
-    userCommandIcon.classList.add('command-result-icon', 'medium');
-    newContentElement.appendChild(userCommandIcon);
-
-    elementToMessage.set(newContentElement, this);
-    this.formattedCommand = document.createElement('span');
-    this.formattedCommand.classList.add('source-code');
-    this.formattedCommand.textContent = Platform.StringUtilities.replaceControlCharacters(this.text);
-    newContentElement.appendChild(this.formattedCommand);
-
-    if (this.formattedCommand.textContent.length < MaxLengthToIgnoreHighlighter) {
-      void CodeHighlighter.CodeHighlighter.highlightNode(this.formattedCommand, 'text/javascript')
-          .then(this.updateSearch.bind(this));
-    } else {
-      this.updateSearch();
-    }
-
-    this.updateTimestamp();
-    return newContentElement;
+  protected override buildMessageContentVariant(): MessageContentVariant {
+    return {
+      kind: 'command',
+      commandText: Platform.StringUtilities.replaceControlCharacters(this.text),
+      commandTokens: this.#commandTokens,
+    };
   }
 
-  private updateSearch(): void {
-    this.setSearchRegex(this.searchRegex());
+  protected override afterMessageRender(): void {
+    if (this.contentElementInternal) {
+      elementToMessage.set(this.contentElementInternal, this);
+    }
   }
 }
 
 export class ConsoleCommandResult extends ConsoleViewMessage {
-  override contentElement(): HTMLElement {
-    const element = super.contentElement();
-    if (!element.classList.contains('console-user-command-result')) {
-      element.classList.add('console-user-command-result');
-      if (this.consoleMessage().level === Protocol.Log.LogEntryLevel.Info) {
-        const icon = new Icon();
-        icon.name = 'chevron-left-dot';
-        icon.classList.add('command-result-icon', 'medium');
-        element.insertBefore(icon, element.firstChild);
-      }
-    }
-    return element;
+  protected override isCommandResultMessage(): boolean {
+    return true;
   }
 }
 
 export class ConsoleTableMessageView extends ConsoleViewMessage {
   private dataGrid: DataGrid.SortableDataGrid.SortableDataGrid<unknown>|null;
+  #tableBody: LitTemplate = nothing;
 
   constructor(
       consoleMessage: SDK.ConsoleModel.ConsoleMessage, linkifier: Components.Linkifier.Linkifier,
@@ -2630,20 +2939,12 @@ export class ConsoleTableMessageView extends ConsoleViewMessage {
     }
   }
 
-  override contentElement(): HTMLElement {
-    const contentElement = this.getContentElement();
-    if (contentElement) {
-      return contentElement;
-    }
+  protected override prepareContent(): void {
+    this.#tableBody = this.buildTableMessage();
+  }
 
-    const newContentElement = document.createElement('div');
-    newContentElement.classList.add('console-message');
-    this.setContentElement(newContentElement);
-
-    render(html`${this.messageIcon ?? nothing}${this.buildTableMessage()}`, newContentElement);
-    this.anchorElement = newContentElement.querySelector<HTMLElement>('.console-message-anchor');
-    this.updateTimestamp();
-    return newContentElement;
+  protected override buildMessageContentVariant(): MessageContentVariant {
+    return {kind: 'table', body: this.#tableBody};
   }
 
   private buildTableMessage(): LitTemplate {
@@ -2656,80 +2957,115 @@ export class ConsoleTableMessageView extends ConsoleViewMessage {
       return this.buildMessage();
     }
     const anchorTemplate = this.buildMessageAnchor();
+    if (!this.dataGrid) {
+      const rawValueColumnSymbol = Symbol('rawValueColumn');
+      const columnNames: Array<string|symbol> = [];
+      const preview = actualTable.preview;
+      const rows: Array<{
+        rowName: string,
+        rowValue: Map<string|symbol, (onUpdate: () => void) => LitTemplate>,
+      }> = [];
+      for (let i = 0; i < preview.properties.length; ++i) {
+        const rowProperty = preview.properties[i];
+        let rowSubProperties: Protocol.Runtime.PropertyPreview[];
+        if (rowProperty.valuePreview?.properties.length) {
+          rowSubProperties = rowProperty.valuePreview.properties;
+        } else if (rowProperty.value || rowProperty.value === '') {
+          rowSubProperties =
+              [{name: rawValueColumnSymbol as unknown as string, type: rowProperty.type, value: rowProperty.value}];
+        } else {
+          continue;
+        }
 
-    const rawValueColumnSymbol = Symbol('rawValueColumn');
-    const columnNames: Array<string|symbol> = [];
-    const preview = actualTable.preview;
-    const rows = [];
-    for (let i = 0; i < preview.properties.length; ++i) {
-      const rowProperty = preview.properties[i];
-      let rowSubProperties: Protocol.Runtime.PropertyPreview[];
-      if (rowProperty.valuePreview?.properties.length) {
-        rowSubProperties = rowProperty.valuePreview.properties;
-      } else if (rowProperty.value || rowProperty.value === '') {
-        rowSubProperties =
-            [{name: rawValueColumnSymbol as unknown as string, type: rowProperty.type, value: rowProperty.value}];
-      } else {
-        continue;
-      }
-
-      const rowValue = new Map<string|symbol, HTMLElement>();
-      const maxColumnsToRender = 20;
-      for (let j = 0; j < rowSubProperties.length; ++j) {
-        const cellProperty = rowSubProperties[j];
-        let columnRendered: true|boolean = columnNames.indexOf(cellProperty.name) !== -1;
-        if (!columnRendered) {
-          if (columnNames.length === maxColumnsToRender) {
-            continue;
+        const rowValue = new Map<string|symbol, (onUpdate: () => void) => LitTemplate>();
+        const maxColumnsToRender = 20;
+        for (let j = 0; j < rowSubProperties.length; ++j) {
+          const cellProperty = rowSubProperties[j];
+          let columnRendered: true|boolean = columnNames.indexOf(cellProperty.name) !== -1;
+          if (!columnRendered) {
+            if (columnNames.length === maxColumnsToRender) {
+              continue;
+            }
+            columnRendered = true;
+            columnNames.push(cellProperty.name);
           }
-          columnRendered = true;
-          columnNames.push(cellProperty.name);
+
+          if (columnRendered) {
+            rowValue.set(cellProperty.name,
+                         onUpdate => this.renderPropertyPreviewOrAccessor(actualTable, cellProperty,
+                                                                          [rowProperty, cellProperty], onUpdate));
+          }
         }
+        rows.push({rowName: rowProperty.name, rowValue});
+      }
 
-        if (columnRendered) {
-          const cellElement = document.createElement('span');
-          render(this.renderPropertyPreviewOrAccessor(actualTable, cellProperty, [rowProperty, cellProperty]),
-                 cellElement, {container: {classes: ['console-message-nowrap-below']}});
-          rowValue.set(cellProperty.name, cellElement);
+      const dataColumnNames = [...columnNames];
+      columnNames.unshift(i18nString(UIStrings.index));
+      const columnDisplayNames =
+          columnNames.map(name => name === rawValueColumnSymbol ? i18nString(UIStrings.value) : name.toString());
+
+      if (rows.length && columnDisplayNames.length) {
+        const columns: DataGrid.DataGrid.ColumnDescriptor[] = columnDisplayNames.map(
+            (title, i) => ({id: String(i), title: title as Common.UIString.LocalizedString, sortable: true}));
+        // eslint-disable-next-line @devtools/no-imperative-data-grid
+        const dataGrid = new DataGrid.SortableDataGrid.SortableDataGrid<ConsoleTableDataGridNode>({
+          displayName: i18nString(UIStrings.console),
+          columns,
+        });
+        const rootNode = dataGrid.rootNode();
+        for (const {rowName, rowValue} of rows) {
+          const cellSuppliers: Array<(onUpdate: () => void) => TableCellViewInput> = [
+            () => ({columnId: '0', content: html`${rowName}`, isRawText: true}),
+            ...dataColumnNames.map((colName, j) => {
+              const renderCell = rowValue.get(colName);
+              return (onUpdate: () => void): TableCellViewInput => ({
+                       columnId: String(j + 1),
+                       content: renderCell ? renderCell(onUpdate) : nothing,
+                       isRawText: !renderCell,
+                       hasValue: Boolean(renderCell),
+                     });
+            }),
+          ];
+          rootNode.appendChild(new ConsoleTableDataGridNode(cellSuppliers));
         }
-      }
-      rows.push({rowName: rowProperty.name, rowValue});
-    }
-
-    const flatValues = [];
-    for (const {rowName, rowValue} of rows) {
-      flatValues.push(rowName);
-      for (let j = 0; j < columnNames.length; ++j) {
-        flatValues.push(rowValue.get(columnNames[j]));
-      }
-    }
-    columnNames.unshift(i18nString(UIStrings.index));
-    const columnDisplayNames =
-        columnNames.map(name => name === rawValueColumnSymbol ? i18nString(UIStrings.value) : name.toString());
-
-    let formattedResult: HTMLElement|undefined;
-    if (flatValues.length) {
-      this.dataGrid = DataGrid.SortableDataGrid.SortableDataGrid.create(
-          columnDisplayNames, flatValues, i18nString(UIStrings.console));
-      if (this.dataGrid) {
-        this.dataGrid.setStriped(true);
-        this.dataGrid.setFocusable(false);
-        this.dataGrid.setTableContextMenuCallback(this.populateTableContextMenu.bind(this));
-
-        formattedResult = document.createElement('span');
-        formattedResult.classList.add('console-message-text');
-        const tableElement = formattedResult.createChild('div', 'console-message-formatted-table');
-        const dataGridContainer = document.createElement('span');
-        render(html`${dataGridContainer}${this.formatParameter(actualTable, true, false)}`, tableElement);
-        const shadowRoot = dataGridContainer.attachShadow({mode: 'open'});
-        const dataGridWidget = this.dataGrid.asWidget();
-        dataGridWidget.markAsRoot();
-        dataGridWidget.show(shadowRoot as unknown as Element);
-        dataGridWidget.registerRequiredCSS(consoleViewStyles, objectValueStyles);
-        this.dataGrid.renderInline();
+        dataGrid.addEventListener(DataGrid.DataGrid.Events.SORTING_CHANGED, () => {
+          const nodes = dataGrid.rootNode().children;
+          const sortColumnId = dataGrid.sortColumnId();
+          if (!sortColumnId) {
+            return;
+          }
+          let columnIsNumeric = true;
+          for (let i = 0; i < nodes.length; i++) {
+            if (nodes[i].isCreationNode) {
+              continue;
+            }
+            const value = nodes[i].data[sortColumnId];
+            if (value === undefined || isNaN(Number(value))) {
+              columnIsNumeric = false;
+              break;
+            }
+          }
+          const comparator = columnIsNumeric ? DataGrid.SortableDataGrid.SortableDataGrid.NumericComparator :
+                                               DataGrid.SortableDataGrid.SortableDataGrid.StringComparator;
+          dataGrid.sortNodes(comparator.bind(null, sortColumnId), !dataGrid.isSortOrderAscending());
+        });
+        dataGrid.setStriped(true);
+        dataGrid.setFocusable(false);
+        dataGrid.setTableContextMenuCallback(this.populateTableContextMenu.bind(this));
+        dataGrid.renderInline();
+        this.dataGrid = dataGrid;
       }
     }
-    return html`<span class="source-code">${anchorTemplate ?? nothing}${formattedResult ?? nothing}</span>`;
+
+    const formattedArrayParam = this.dataGrid ? this.formatParameter(actualTable, true, false) : nothing;
+    // clang-format off
+    return html`<span class="source-code">${anchorTemplate ?? nothing}${this.dataGrid
+      ? html`<span class="console-message-text"><div class="console-message-formatted-table"><devtools-widget
+          ${widget(ConsoleTableHostWidget, {dataGrid: this.dataGrid})}
+          ${widgetRef(ConsoleTableHostWidget, ensureWidgetCreated)}></devtools-widget>${
+          formattedArrayParam}</div></span>`
+      : nothing}</span>`;
+    // clang-format on
   }
 
   override approximateFastHeight(): number {

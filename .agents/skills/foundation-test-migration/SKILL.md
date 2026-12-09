@@ -1,6 +1,6 @@
 ---
 name: foundation-test-migration
-description: Migrating unit tests to foundation unit tests using TestUniverse and devtools_foundation_module. Use when moving tests away from DOM-heavy helpers like describeWithEnvironment or describeWithMockConnection.
+description: Migrating unit tests to foundation unit tests using TestUniverse and devtools_foundation_module. Use when moving tests away from DOM-heavy helpers like describeWithEnvironment.
 ---
 
 # Foundation Test Migration
@@ -11,19 +11,15 @@ This skill provides guidance on migrating DevTools unit tests to the "foundation
 
 ### devtools_foundation_module (BUILD.gn)
 Use this template for modules that should be platform-agnostic.
-- **Enforcement**: It type-checks the code against both Browser and Node APIs.
-- **Constraint**: Avoid direct DOM access (like `FileReader` or layout metrics) or heavy DevTools dependencies. Use `Universe` to access services.
+- **Constraint**: Avoid heavy DevTools dependencies. Use `Universe` to access services.
 
 ### TestUniverse
 `TestUniverse` is the preferred way to setup a DevTools-like environment for tests without global singletons.
-- **Lazy**: Dependencies (targetManager, settings, workspace, etc.) are only created when accessed via getters.
-- **Scoped**: Does not install instances as globals (avoids `Common.Settings.Settings.instance()`).
-- **Explicit**: Uses `DevToolsContext` to manage dependencies.
 
 ## Migration Guide
 
 ### 1. Replace Heavy Helpers
-Do **not** use `describeWithEnvironment` or `describeWithMockConnection`; both are banned in new and migrated unit tests.
+Do **not** use `describeWithEnvironment` (enforced by `@devtools/no-describe-with-environment`).
 
 Instead, use standard `describe` and initialize environment hooks at the top-level `describe` block. **Crucial:** Without `setupRuntimeHooks`, tests creating SDK models will crash due to uninitialized experiments (e.g. `capture-node-creation-stacks`).
 
@@ -60,7 +56,7 @@ const targetManager = universe.targetManager;
 ```
 
 #### Mocking CDP Traffic
-If the test used `describeWithMockConnection` and global `setMockConnectionResponseHandler` to stub CDP traffic, you can migrate this by passing a `MockCDPConnection` to `universe.createTarget()`. This allows stubbing out CDP traffic scoped to a specific target tree rather than globally.
+Pass a `MockCDPConnection` to `universe.createTarget()` to stub CDP traffic scoped to a specific target tree rather than globally.
 
 ```ts
 import {MockCDPConnection} from '../../testing/MockCDPConnection.js';
@@ -82,7 +78,7 @@ const target = universe.createTarget({connection: cdpConnection});
 
 For large integration tests, you may encounter code that strictly calls `SomeModule.instance()` or uses complex legacy helpers (like `createWorkspaceProject`).
 
-**Do not use `setUpEnvironment()`** as it will create disconnected singletons. Instead, wire the singletons to your `TestUniverse` and stub the globals to bridge legacy helpers:
+Wire the singletons to your `TestUniverse` and stub the globals to bridge legacy helpers:
 
 ```ts
 beforeEach(async () => {
@@ -136,10 +132,7 @@ If a test times out (5000ms exceeded), it is usually an unhandled promise caused
 When a module and its tests are ready, update `BUILD.gn`:
 
 1. Change `devtools_module` to `devtools_foundation_module` for the module and
-   define its tests with `devtools_foundation_module("foundation_unittests")`
-   referencing `:bundle` and `../../testing` in `ts_deps` (TypeScript targets
-   belong in `ts_deps` so GN generates `tsconfig` project references, whereas
-   `deps` is reserved for non-TypeScript generator targets).
+   define its tests with `devtools_foundation_module("foundation_unittests")`.
 2. Wire the new `":foundation_unittests"` target into
    `group("foundation_unittests")` in `front_end/BUILD.gn` (and remove any
    replaced `":unittests"` entry from `group("unittests")`) so GN emits the

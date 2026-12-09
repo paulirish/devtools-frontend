@@ -9,7 +9,8 @@ import sinon from 'sinon';
 import * as Common from '../../core/common/common.js';
 import * as SDK from '../../core/sdk/sdk.js';
 import {renderElementIntoDOM, setTestUniverseForWidgets} from '../../testing/DOMHelpers.js';
-import {describeWithEnvironment} from '../../testing/EnvironmentHelpers.js';
+import {setupGlobalTestUniverseHooks} from '../../testing/GlobalUniverseHelpers.js';
+import {setupLocaleHooks} from '../../testing/LocaleHelpers.js';
 import {TestUniverse} from '../../testing/TestUniverse.js';
 import * as Lit from '../../ui/lit/lit.js';
 import * as RenderCoordinator from '../components/render_coordinator/render_coordinator.js';
@@ -25,7 +26,9 @@ function checkFocus(id: string) {
   assert.strictEqual(focusedId, id);
 }
 
-describeWithEnvironment('Widget', () => {
+describe('Widget', () => {
+  setupLocaleHooks();
+  setupGlobalTestUniverseHooks();
   it('monkey-patches `Element#appendChild()` to sanity-check that widgets are properly attached', () => {
     const div = document.createElement('div');
     renderElementIntoDOM(div);
@@ -406,6 +409,7 @@ describeWithEnvironment('Widget', () => {
       let secondUpdateResolve = () => {};
       let firstSignal: AbortSignal|undefined;
       let secondSignal: AbortSignal|undefined;
+      const secondUpdateStarted = Promise.withResolvers<void>();
 
       const widget = new (class extends Widget {
         override async performUpdate(signal?: AbortSignal): Promise<void> {
@@ -417,6 +421,7 @@ describeWithEnvironment('Widget', () => {
             });
           } else if (callCount === 2) {
             secondSignal = signal;
+            secondUpdateStarted.resolve();
             await new Promise<void>(resolve => {
               secondUpdateResolve = resolve;
             });
@@ -439,11 +444,7 @@ describeWithEnvironment('Widget', () => {
       firstUpdateResolve?.();
 
       // Wait for the second update to start
-      await new Promise(resolve => {
-        // We use setTimeout here because the update scheduler uses a queueMicrotask
-        // and requestAnimationFrame. setTimeout ensures we yield to both.
-        setTimeout(() => requestAnimationFrame(resolve), 0);
-      });
+      await secondUpdateStarted.promise;
       assert.strictEqual(callCount, 2);
       assert.isFalse(secondSignal?.aborted);
 
@@ -1007,7 +1008,6 @@ describeWithEnvironment('Widget', () => {
       renderElementIntoDOM(container);
 
       Lit.render(html`${UI.Widget.widget(TestWidget)}`, container);
-      await new Promise(resolve => setTimeout(resolve, 0));
 
       assert.strictEqual(attachedCount, 1);
       const widget = UI.Widget.Widget.get(container.firstElementChild!);
@@ -1019,7 +1019,6 @@ describeWithEnvironment('Widget', () => {
       renderElementIntoDOM(container);
 
       Lit.render(html`<devtools-widget ${UI.Widget.widget(TestWidget)}></devtools-widget>`, container);
-      await new Promise(resolve => setTimeout(resolve, 0));
 
       assert.strictEqual(attachedCount, 1);
       const devtoolsWidget = container.querySelector('devtools-widget');
@@ -1034,7 +1033,6 @@ describeWithEnvironment('Widget', () => {
 
       Lit.render(
           html`<devtools-widget ${UI.Widget.widget(TestWidget, {params: {foo: 'bar'}})}></devtools-widget>`, container);
-      await new Promise(resolve => setTimeout(resolve, 0));
 
       const devtoolsWidget = container.querySelector('devtools-widget');
       assert.exists(devtoolsWidget);
@@ -1043,7 +1041,6 @@ describeWithEnvironment('Widget', () => {
 
       Lit.render(
           html`<devtools-widget ${UI.Widget.widget(TestWidget, {params: {foo: 'baz'}})}></devtools-widget>`, container);
-      await new Promise(resolve => setTimeout(resolve, 0));
 
       const devtoolsWidget2 = container.querySelector('devtools-widget');
       const widget2 = UI.Widget.Widget.get(devtoolsWidget2!) as TestWidget;
@@ -1055,13 +1052,14 @@ describeWithEnvironment('Widget', () => {
       renderElementIntoDOM(container);
 
       Lit.render(html`<devtools-widget ${UI.Widget.widget(TestWidget)}></devtools-widget>`, container);
-      await new Promise(resolve => setTimeout(resolve, 0));
       assert.strictEqual(attachedCount, 1);
       assert.strictEqual(detachedCount, 0);
       assert.strictEqual(onDetachCount, 0);
 
+      const clock = sinon.useFakeTimers({toFake: ['setTimeout', 'clearTimeout']});
       Lit.render(html`<div></div>`, container);
-      await new Promise(resolve => setTimeout(resolve, 0));
+      clock.tick(0);
+      clock.restore();
       assert.strictEqual(detachedCount, 1);
       assert.strictEqual(onDetachCount, 1, 'expected onDetach() to be called when Lit removes the widget element');
     });
@@ -1075,13 +1073,11 @@ describeWithEnvironment('Widget', () => {
       };
 
       renderWidget('1', '1');
-      await new Promise(resolve => setTimeout(resolve, 0));
 
       assert.strictEqual(fooSetterCount, 1, 'fooSetterCount 1st');
       assert.strictEqual(barSetterCount, 1, 'barSetterCount 1st');
 
       renderWidget('2', '1');
-      await new Promise(resolve => setTimeout(resolve, 0));
 
       assert.strictEqual(fooSetterCount, 2, 'fooSetterCount 2nd');
     });
@@ -1237,6 +1233,50 @@ describeWithEnvironment('Widget', () => {
       assert.instanceOf(widget, TestWidget);
     });
 
+    it('instantiates the parent widget before child widgets inside a non-devtools-widget element', () => {
+      const events: string[] = [];
+      class ParentVBox extends UI.Widget.VBox {
+        constructor(element?: HTMLElement) {
+          super(element);
+          events.push('parent:construct');
+        }
+
+        override wasShown(): void {
+          super.wasShown();
+          events.push('parent:wasShown');
+        }
+      }
+      class ChildWidget extends UI.Widget.Widget {
+        constructor(element?: HTMLElement) {
+          super(element);
+          events.push('child:construct');
+        }
+
+        override wasShown(): void {
+          super.wasShown();
+          events.push('child:wasShown');
+        }
+      }
+
+      const outer = renderElementIntoDOM(new UI.Widget.Widget());
+      Lit.render(html`<div ${UI.Widget.widget(ParentVBox)}><devtools-widget ${
+                     UI.Widget.widget(ChildWidget)}></devtools-widget></div>`,
+                 outer.contentElement);
+
+      const div = outer.contentElement.querySelector('div');
+      assert.exists(div);
+      const parentVBox = UI.Widget.Widget.get(div);
+      assert.instanceOf(parentVBox, ParentVBox);
+      const childElement = div.lastElementChild;
+      assert.exists(childElement);
+      const childWidget = UI.Widget.Widget.get(childElement);
+      assert.instanceOf(childWidget, ChildWidget);
+
+      assert.strictEqual(childWidget.parentWidget(), parentVBox);
+      assert.strictEqual(parentVBox.parentWidget(), outer);
+      assert.deepEqual(events, ['parent:construct', 'parent:wasShown', 'child:construct', 'child:wasShown']);
+    });
+
     it('passes and updates widget parameters', async () => {
       const container = document.createElement('div');
       renderElementIntoDOM(container);
@@ -1260,12 +1300,10 @@ describeWithEnvironment('Widget', () => {
       renderElementIntoDOM(container);
 
       Lit.render(template(), container);
-      await new Promise(resolve => setTimeout(resolve, 0));
       assert.strictEqual(attachedCount, 1);
       assert.strictEqual(detachedCount, 0);
 
       Lit.render(template(), container);
-      await new Promise(resolve => setTimeout(resolve, 0));
 
       assert.strictEqual(detachedCount, 0);
       assert.strictEqual(attachedCount, 1);
@@ -1289,8 +1327,10 @@ describeWithEnvironment('Widget', () => {
       assert.strictEqual(detachedCount, 0);
       assert.strictEqual(onDetachCount, 0);
 
+      const clock = sinon.useFakeTimers({toFake: ['setTimeout', 'clearTimeout']});
       Lit.render(html`<div></div>`, container);
-      await new Promise(resolve => setTimeout(resolve, 0));
+      clock.tick(0);
+      clock.restore();
       assert.strictEqual(detachedCount, 1);
       assert.strictEqual(onDetachCount, 1, 'expected onDetach() to be called when Lit removes the widget element');
     });
@@ -1380,11 +1420,13 @@ describeWithEnvironment('Widget', () => {
       assert.strictEqual(attachedCount, 1);
       assert.strictEqual(detachedCount, 0);
 
+      const clock = sinon.useFakeTimers({toFake: ['setTimeout', 'clearTimeout']});
       // The owner element is removed, which removes the shadow root containing the lit template
       ownerElement.remove();
 
       // The tracker should trigger disconnectedCallback and a setTimeout
-      await new Promise(resolve => setTimeout(resolve, 0));
+      clock.tick(0);
+      clock.restore();
 
       assert.strictEqual(detachedCount, 1);
 
@@ -1485,9 +1527,6 @@ describeWithEnvironment('Widget', () => {
       const shadowRoot = parentWidget.contentElement;
 
       Lit.render(html`<devtools-widget ${UI.Widget.widget(ChildWidget)}></devtools-widget>`, shadowRoot);
-
-      // Give some time for connectedCallback and potential microtasks
-      await new Promise(resolve => setTimeout(resolve, 0));
 
       const childElement = shadowRoot.querySelector('devtools-widget');
       assert.exists(childElement, 'Child widget element should exist in the Shadow Root');
@@ -1611,6 +1650,31 @@ describeWithEnvironment('Widget', () => {
       assert.throws(() => {
         UI.Widget.instantiateWidget(childElement, config);
       }, /No Universe found for widget DependentWidget requesting dependencies via INJECT\./);
+    });
+  });
+
+  describe('isHidden', () => {
+    it('returns the opposite of isShowing across show, hide, and detach', () => {
+      const widget = new Widget();
+
+      assert.isTrue(widget.isHidden());
+      assert.isFalse(widget.isShowing());
+
+      renderElementIntoDOM(widget);
+      assert.isFalse(widget.isHidden());
+      assert.isTrue(widget.isShowing());
+
+      widget.hideWidget();
+      assert.isTrue(widget.isHidden());
+      assert.isFalse(widget.isShowing());
+
+      widget.showWidget();
+      assert.isFalse(widget.isHidden());
+      assert.isTrue(widget.isShowing());
+
+      widget.detach();
+      assert.isTrue(widget.isHidden());
+      assert.isFalse(widget.isShowing());
     });
   });
 });

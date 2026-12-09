@@ -3,11 +3,11 @@
 // found in the LICENSE file.
 
 import {assert} from 'chai';
-import {beforeEach, it} from 'mocha';
+import {describe, it} from 'mocha';
 
 import * as Trace from '../../models/trace/trace.js';
-import {describeWithEnvironment} from '../../testing/EnvironmentHelpers.js';
-import {setupIgnoreListManagerEnvironment} from '../../testing/TraceHelpers.js';
+import {setupGlobalTestUniverseHooks} from '../../testing/GlobalUniverseHelpers.js';
+import {setupLocaleHooks} from '../../testing/LocaleHelpers.js';
 import {TraceLoader} from '../../testing/TraceLoader.js';
 
 import * as Timeline from './timeline.js';
@@ -33,10 +33,9 @@ const FIXTURES = [
   'async-js-calls.json.gz',
 ];
 
-describeWithEnvironment('TimelineInvariants', function() {
-  beforeEach(() => {
-    setupIgnoreListManagerEnvironment();
-  });
+describe('TimelineInvariants', function() {
+  setupLocaleHooks();
+  setupGlobalTestUniverseHooks();
 
   for (const fixture of FIXTURES) {
     it(`holds across ${fixture}`, async function() {

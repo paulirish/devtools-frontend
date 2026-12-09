@@ -3,15 +3,18 @@
 // found in the LICENSE file.
 
 import {assert} from 'chai';
-import {it} from 'mocha';
+import {describe, it} from 'mocha';
 import sinon from 'sinon';
 
-import {describeWithEnvironment} from '../../testing/EnvironmentHelpers.js';
+import {setupGlobalTestUniverseHooks} from '../../testing/GlobalUniverseHelpers.js';
+import {setupLocaleHooks} from '../../testing/LocaleHelpers.js';
 import * as UI from '../../ui/legacy/legacy.js';
 
 import * as Profiler from './profiler.js';
 
-describeWithEnvironment('ProfileSidebarTreeElement', () => {
+describe('ProfileSidebarTreeElement', () => {
+  setupLocaleHooks();
+  setupGlobalTestUniverseHooks();
   function createDataDisplayDelegate() {
     return {
       showProfile: sinon.stub().returns(null),
@@ -80,10 +83,11 @@ describeWithEnvironment('ProfileSidebarTreeElement', () => {
   });
 
   it('renames the profile when editing is committed', () => {
-    const {profile, treeElement} = setUp();
+    const {profile, treeElement, onStateChange} = setUp();
 
     treeElement.ondblclick();
     assert.isTrue(treeElement.isEditing);
+    sinon.assert.calledOnce(onStateChange);
 
     treeElement.commitEditing('Renamed');
     assert.isFalse(treeElement.isEditing);

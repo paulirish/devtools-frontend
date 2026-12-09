@@ -418,7 +418,7 @@ function setUpLifecycleTracking<WidgetT extends AnyWidget>(element: HTMLElement)
   } else {
     tracker = document.createElement('devtools-widget') as WidgetElement<WidgetT>;
     tracker.style.display = 'none';
-    element.appendChild(tracker);
+    element.prepend(tracker);
   }
 
   tracker.onDisconnect = () => {
@@ -866,8 +866,18 @@ export class Widget<ContentTypeT extends HTMLElement|DocumentFragment = HTMLElem
   childWasDetached(_widget: AnyWidget): void {
   }
 
+  /**
+   * Returns whether this widget is currently showing (attached and visible).
+   */
   isShowing(): boolean {
     return this.#isShowing;
+  }
+
+  /**
+   * Returns whether this widget is currently hidden (not showing).
+   */
+  isHidden(): boolean {
+    return !this.#isShowing;
   }
 
   shouldHideOnDetach(): boolean {
@@ -943,7 +953,7 @@ export class Widget<ContentTypeT extends HTMLElement|DocumentFragment = HTMLElem
     if (this.inNotification()) {
       return;
     }
-    if (!this.isShowing()) {
+    if (this.isHidden()) {
       return;
     }
     this.notify(this.onResize);
@@ -1130,7 +1140,8 @@ export class Widget<ContentTypeT extends HTMLElement|DocumentFragment = HTMLElem
     //
     // overrideHideOnDetach will override hideOnDetach and the client takes
     // responsibility for the consequences.
-    const removeFromDOM = Boolean(overrideHideOnDetach) || !this.shouldHideOnDetach();
+    const keepInDOM = Boolean(this.element.parentElement) && trackerDetachingWidgets.has(this);
+    const removeFromDOM = Boolean(overrideHideOnDetach) || (!keepInDOM && !this.shouldHideOnDetach());
     if (this.#visible) {
       this.#hideWidget(removeFromDOM);
     } else if (removeFromDOM) {
@@ -1190,7 +1201,7 @@ export class Widget<ContentTypeT extends HTMLElement|DocumentFragment = HTMLElem
   }
 
   doResize(): void {
-    if (!this.isShowing()) {
+    if (this.isHidden()) {
       return;
     }
     // No matter what notification we are in, dispatching onResize is not needed.
@@ -1200,7 +1211,7 @@ export class Widget<ContentTypeT extends HTMLElement|DocumentFragment = HTMLElem
   }
 
   doLayout(): void {
-    if (!this.isShowing()) {
+    if (this.isHidden()) {
       return;
     }
     this.notify(this.onLayout);
@@ -1289,7 +1300,7 @@ export class Widget<ContentTypeT extends HTMLElement|DocumentFragment = HTMLElem
   }
 
   focus(): void {
-    if (!this.isShowing()) {
+    if (this.isHidden()) {
       return;
     }
     const autofocusElement = this.getDefaultFocusedElement();

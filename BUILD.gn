@@ -25,10 +25,12 @@ group("devtools_all_files") {
   ]
 
   data_deps = devtools_frontend_resources_deps + [
+                "front_end:devtools_json",
                 "front_end:web_test_resources",
                 "scripts/build:tests",
                 "scripts/gn_deps_verifier",
                 "scripts/hosted_mode",
+                "scripts/verify_cl",
                 "test",
               ]
   deps = [ ":frontend_indexer_tsconfig" ]
@@ -316,8 +318,11 @@ copy_to_gen("favicon") {
   sources = [ "favicon.ico" ]
 }
 
-group("mcp") {
-  deps = [ "./mcp" ]
+if (!build_with_chromium) {
+  group("for_agents") {
+    testonly = true
+    deps = [ "./for_agents" ]
+  }
 }
 
 group("harness_tests") {

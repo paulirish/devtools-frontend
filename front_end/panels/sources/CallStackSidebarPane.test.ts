@@ -7,17 +7,21 @@ import {afterEach, beforeEach, describe, it} from 'mocha';
 import sinon from 'sinon';
 
 import * as Common from '../../core/common/common.js';
+import * as Host from '../../core/host/host.js';
 import * as Platform from '../../core/platform/platform.js';
 import * as SDK from '../../core/sdk/sdk.js';
 import * as Protocol from '../../generated/protocol.js';
 import * as Bindings from '../../models/bindings/bindings.js';
 import * as StackTrace from '../../models/stack_trace/stack_trace.js';
 import * as Workspace from '../../models/workspace/workspace.js';
+import {findMenuItemWithLabel} from '../../testing/ContextMenuHelpers.js';
 import {assertScreenshot, dispatchClickEvent, raf, renderElementIntoDOM} from '../../testing/DOMHelpers.js';
 import {
   createTarget,
-  describeWithEnvironment,
 } from '../../testing/EnvironmentHelpers.js';
+import {setupGlobalTestUniverseHooks} from '../../testing/GlobalUniverseHelpers.js';
+import {setupLocaleHooks} from '../../testing/LocaleHelpers.js';
+import {setupRuntimeHooks} from '../../testing/RuntimeHelpers.js';
 import {debuggerCallFrame, protocolCallFrame, StubStackTrace} from '../../testing/StackTraceHelpers.js';
 import {createViewFunctionStub} from '../../testing/ViewFunctionHelpers.js';
 import * as RenderCoordinator from '../../ui/components/render_coordinator/render_coordinator.js';
@@ -43,7 +47,9 @@ function getPausedDetails() {
   return {details, debuggerModel, script};
 }
 
-describeWithEnvironment('CallStackSidebarPane', () => {
+describe('CallStackSidebarPane', () => {
+  setupLocaleHooks();
+  const env = setupGlobalTestUniverseHooks();
   const createdPanes: Sources.CallStackSidebarPane.CallStackSidebarPane[] = [];
 
   function createCallStackSidebarPane(view?: Sources.CallStackSidebarPane.View):
@@ -54,17 +60,7 @@ describeWithEnvironment('CallStackSidebarPane', () => {
   }
 
   beforeEach(() => {
-    const workspace = Workspace.Workspace.WorkspaceImpl.instance();
-    const targetManager = SDK.TargetManager.TargetManager.instance();
-    const resourceMapping = new Bindings.ResourceMapping.ResourceMapping(targetManager, workspace);
-    const ignoreListManager = Workspace.IgnoreListManager.IgnoreListManager.instance({forceNew: true});
-    Bindings.DebuggerWorkspaceBinding.DebuggerWorkspaceBinding.instance({
-      forceNew: true,
-      resourceMapping,
-      targetManager,
-      ignoreListManager,
-      workspace,
-    });
+    void env.universe.debuggerWorkspaceBinding;
   });
 
   afterEach(async () => {
@@ -1166,6 +1162,8 @@ describeWithEnvironment('CallStackSidebarPane', () => {
   });
 
   describe('ViewInput integration', () => {
+    setupRuntimeHooks();
+
     it('passes expected view input when not paused and when paused', async () => {
       const view = createViewFunctionStub(Sources.CallStackSidebarPane.CallStackSidebarPane);
       const pane = createCallStackSidebarPane(view);
@@ -1218,6 +1216,71 @@ describeWithEnvironment('CallStackSidebarPane', () => {
           contextMenu.defaultSection().items.map((menuItem: UI.ContextMenu.Item) => menuItem.buildDescriptor().label);
       assert.include(defaultItems, 'Restart frame');
       assert.include(defaultItems, 'Copy stack trace');
+
+      pane.detach();
+    });
+
+    it('copies sync and async stack frames when Copy stack trace is invoked', async () => {
+      const target = createTarget();
+      const debuggerModel = target.model(SDK.DebuggerModel.DebuggerModel);
+      assert.exists(debuggerModel);
+
+      const scriptUrl = Platform.DevToolsPath.urlString`http://example.com/copy-stack-trace.js`;
+      const scriptId = 'scriptId' as Protocol.Runtime.ScriptId;
+      const vmScriptId = '42' as Protocol.Runtime.ScriptId;
+      debuggerModel.parsedScriptSource(scriptId, scriptUrl, 0, 0, 0, 0, 0, '', undefined, undefined, false, false, 0,
+                                       null, null, null, null, null, null, null);
+      debuggerModel.parsedScriptSource(vmScriptId, Platform.DevToolsPath.EmptyUrlString, 0, 0, 0, 0, 0, '', undefined,
+                                       undefined, false, false, 0, null, null, null, null, null, null, null);
+
+      const details = new SDK.DebuggerModel.DebuggerPausedDetails(
+          debuggerModel,
+          [
+            debuggerCallFrame(`${scriptUrl}:${scriptId}:functionBaz:25:0`),
+            debuggerCallFrame(`${scriptUrl}:${scriptId}:functionBar:20:0`),
+            debuggerCallFrame(`${scriptUrl}:${scriptId}:testFunction:15:0`),
+          ],
+          Protocol.Debugger.PausedEventReason.Other,
+          {},
+          [],
+          {
+            description: 'setTimeout',
+            callFrames: [
+              protocolCallFrame(`:${vmScriptId}:scheduleTestFunction:2:0`),
+              protocolCallFrame(`:${vmScriptId}::0:0`),
+            ],
+          },
+      );
+
+      const copyTextStub = sinon.stub(Host.InspectorFrontendHost.InspectorFrontendHostInstance, 'copyText');
+      const view = createViewFunctionStub(Sources.CallStackSidebarPane.CallStackSidebarPane);
+      const pane = createCallStackSidebarPane(view);
+      renderElementIntoDOM(pane);
+
+      await view.nextInput;
+
+      await pane.flavorChanged(details);
+      await pane.updateComplete;
+
+      assert.lengthOf(view.input.items, 6);
+      const contextMenu = new UI.ContextMenu.ContextMenu(new MouseEvent('contextmenu'));
+      view.input.onItemContextMenu(view.input.items[0], contextMenu);
+
+      const copyStackTraceItem = findMenuItemWithLabel(contextMenu.defaultSection(), 'Copy stack trace');
+      assert.exists(copyStackTraceItem);
+      contextMenu.invokeHandler(copyStackTraceItem.id());
+
+      sinon.assert.calledOnceWithExactly(
+          copyTextStub,
+          [
+            'functionBaz (copy-stack-trace.js:26)',
+            'functionBar (copy-stack-trace.js:21)',
+            'testFunction (copy-stack-trace.js:16)',
+            'setTimeout',
+            'scheduleTestFunction (VM42:3)',
+            '(anonymous) (VM42:1)',
+          ].join('\n'),
+      );
 
       pane.detach();
     });

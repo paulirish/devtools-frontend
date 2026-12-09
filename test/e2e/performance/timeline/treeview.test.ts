@@ -19,11 +19,13 @@ import {
 import type {DevToolsPage} from '../../shared/DevToolsPage.js';
 import type {InspectedPage} from '../../shared/InspectedPage.js';
 
-async function expandNodeRecursively(rootActivity: puppeteer.ElementHandle, devToolsPage: DevToolsPage) {
+async function expandNodeRecursively(activityName: string, timelineTree: puppeteer.ElementHandle,
+                                     devToolsPage: DevToolsPage) {
   // Trigger an alt-click on the disclosure triangle. Requires getting the event.pageX correctly placed.
-  const DISTANCE_BETWEEN_DISCLOSURE_TRIANGLE_AND_ACTIVITY_NAME_PX = 35;
+  const DISTANCE_BETWEEN_DISCLOSURE_TRIANGLE_AND_ACTIVITY_NAME_PX = 30;
 
-  await devToolsPage.clickElement(rootActivity, {
+  await devToolsPage.click(`pierceShadowText/${activityName}`, {
+    root: timelineTree,
     clickOptions: {offset: {x: -DISTANCE_BETWEEN_DISCLOSURE_TRIANGLE_AND_ACTIVITY_NAME_PX, y: 0}},
     modifiers: {alt: true},
   });
@@ -109,7 +111,7 @@ describe('The Performance tool, Bottom-up panel', function() {
     // use group-by drop down and validate activities
     const timelineTree = await devToolsPage.waitFor('.timeline-tree-view');
     await devToolsPage.waitForElementWithTextContent('h2_with_suffix', timelineTree);
-    const dropdown = await devToolsPage.waitFor('select[aria-label="No grouping"]');
+    const dropdown = await devToolsPage.waitFor('select[aria-label="Group by"]');
     await dropdown.evaluate(el => {
       (el as HTMLSelectElement).selectedIndex = 2;
       el.dispatchEvent(new Event('change'));
@@ -134,7 +136,7 @@ describe('The Performance tool, Bottom-up panel', function() {
     const initialActivities = await enumerateTreeItems(devToolsPage);
     assert.deepEqual(initialActivities, [expectedActivities.at(0)]);
 
-    await expandNodeRecursively(rootActivity, devToolsPage);
+    await expandNodeRecursively(expectedActivities[0], timelineTree, devToolsPage);
     // Wait for all nodes
     await devToolsPage.waitForMany('td.activity-column', 5);
 
@@ -155,7 +157,7 @@ describe('The Performance tool, Bottom-up panel', function() {
     const timelineTree = (await devToolsPage.$<HTMLSelectElement>('.timeline-tree-view'))!;
     const rootActivity = await devToolsPage.waitForElementWithTextContent(expectedActivities[0], timelineTree);
     assert.isOk(rootActivity, `Could not find ${expectedActivities[0]} in DevTools.`);
-    await expandNodeRecursively(rootActivity, devToolsPage);
+    await expandNodeRecursively(expectedActivities[0], timelineTree, devToolsPage);
     // Wait for all nodes
     await devToolsPage.waitForMany('td.activity-column', 7);
     const foundActivities = await enumerateTreeItems(devToolsPage);

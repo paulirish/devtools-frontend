@@ -17,6 +17,7 @@ generate_css("css_files") {
     "pieChart.css",
     "timelineGrid.css",
     "timelineOverviewInfo.css",
+    "timelineOverviewPane.css",
   ]
 }
 
@@ -133,6 +134,7 @@ devtools_ui_module("unittests") {
     "../../../../models/workspace:bundle",
     "../../../../panels/timeline/extensions:bundle",
     "../../../../testing",
+    "../../../../ui/settings:bundle",
     "../../../components/render_coordinator:bundle",
     "../../../visual_logging:bundle",
     "../../theme_support:bundle",

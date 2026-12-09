@@ -10,9 +10,16 @@ import * as Common from '../../../../core/common/common.js';
 import * as Host from '../../../../core/host/host.js';
 import * as SDK from '../../../../core/sdk/sdk.js';
 import * as Protocol from '../../../../generated/protocol.js';
-import {assertScreenshot, dispatchClickEvent, raf, renderElementIntoDOM} from '../../../../testing/DOMHelpers.js';
-import {createTarget, describeWithEnvironment} from '../../../../testing/EnvironmentHelpers.js';
+import {
+  assertScreenshot,
+  dispatchClickEvent,
+  raf,
+  renderElementIntoDOM,
+  setColorScheme,
+} from '../../../../testing/DOMHelpers.js';
+import {createTarget} from '../../../../testing/EnvironmentHelpers.js';
 import {expectCall} from '../../../../testing/ExpectStubCall.js';
+import {setupGlobalTestUniverseHooks} from '../../../../testing/GlobalUniverseHelpers.js';
 import {setupLocaleHooks} from '../../../../testing/LocaleHelpers.js';
 import {setupSettingsHooks} from '../../../../testing/SettingsHelpers.js';
 import {html, render} from '../../../lit/lit.js';
@@ -131,7 +138,9 @@ export function createDeepRemoteObjectMock(
   return remoteObject;
 }
 
-describeWithEnvironment('ObjectPropertiesSection', () => {
+describe('ObjectPropertiesSection', () => {
+  setupLocaleHooks();
+  setupGlobalTestUniverseHooks();
   const expandedPropertyNames =
       async(value: unknown, options?: {sortPropertiesAlphabetically?: boolean}): Promise<string[]> => {
     const object = SDK.RemoteObject.RemoteObject.fromLocalObject(value);
@@ -1357,7 +1366,9 @@ describeWithEnvironment('ObjectPropertiesSection', () => {
   });
 });
 
-describeWithEnvironment('ObjectTreeNode', () => {
+describe('ObjectTreeNode', () => {
+  setupLocaleHooks();
+  setupGlobalTestUniverseHooks();
   it('prevents recursive expansion for [[Prototype]]', () => {
     const property = new SDK.RemoteObject.RemoteObjectProperty(
         '[[Prototype]]', SDK.RemoteObject.RemoteObject.fromLocalObject({}), true, true);
@@ -1454,7 +1465,9 @@ describe('ObjectTree with TreeSearch', () => {
   });
 });
 
-describeWithEnvironment('ObjectTreeExpansionTracker', () => {
+describe('ObjectTreeExpansionTracker', () => {
+  setupLocaleHooks();
+  setupGlobalTestUniverseHooks();
   let target: SDK.Target.Target;
   let runtimeModel: SDK.RuntimeModel.RuntimeModel;
 
@@ -1835,5 +1848,74 @@ describeWithEnvironment('ObjectTreeExpansionTracker', () => {
 
     section.root = secondWrapper;
     assert.strictEqual(section.objectTree, initialTree);
+  });
+});
+
+describe('defaultObjectPresentation', () => {
+  setupLocaleHooks();
+  setupSettingsHooks();
+
+  afterEach(() => {
+    setColorScheme('light');
+  });
+
+  function renderPrimitivePresentation(): HTMLElement {
+    const container = document.createElement('div');
+    container.style.display = 'flex';
+    container.style.flexDirection = 'column';
+    container.style.gap = '4px';
+    container.style.padding = '8px';
+    render(html`
+          ${
+               ObjectUI.ObjectPropertiesSection.defaultObjectPresentation(
+                   SDK.RemoteObject.RemoteObject.fromLocalObject(42))}
+          ${
+               ObjectUI.ObjectPropertiesSection.defaultObjectPresentation(
+                   SDK.RemoteObject.RemoteObject.fromLocalObject(true))}
+          ${
+               ObjectUI.ObjectPropertiesSection.defaultObjectPresentation(
+                   SDK.RemoteObject.RemoteObject.fromLocalObject('hello'))}
+          ${
+               ObjectUI.ObjectPropertiesSection.defaultObjectPresentation(
+                   SDK.RemoteObject.RemoteObject.fromLocalObject(() => 1))}
+        `,
+           container);
+    renderElementIntoDOM(container, {includeCommonStyles: true});
+    return container;
+  }
+
+  it('renders primitive values in light theme', async () => {
+    const container = renderPrimitivePresentation();
+    setColorScheme('light');
+    await raf();
+
+    const numberEl = container.querySelector('.object-value-number');
+    const booleanEl = container.querySelector('.object-value-boolean');
+    const functionEl = container.querySelector('.object-value-function');
+    assert.exists(numberEl);
+    assert.exists(booleanEl);
+    assert.exists(functionEl);
+    assert.strictEqual(getComputedStyle(functionEl).fontStyle, 'italic');
+    assert.strictEqual(getComputedStyle(numberEl).color, getComputedStyle(booleanEl).color);
+
+    await assertScreenshot('object_ui/default_object_presentation_light.png');
+  });
+
+  it('renders primitive values in dark theme', async () => {
+    const container = renderPrimitivePresentation();
+    setColorScheme('dark');
+    await raf();
+
+    const numberEl = container.querySelector('.object-value-number');
+    const booleanEl = container.querySelector('.object-value-boolean');
+    const functionEl = container.querySelector('.object-value-function');
+    assert.exists(numberEl);
+    assert.exists(booleanEl);
+    assert.exists(functionEl);
+    assert.strictEqual(getComputedStyle(functionEl).fontStyle, 'italic');
+    assert.strictEqual(getComputedStyle(numberEl).color, 'rgb(153, 128, 255)');
+    assert.strictEqual(getComputedStyle(booleanEl).color, 'rgb(153, 128, 255)');
+
+    await assertScreenshot('object_ui/default_object_presentation_dark.png');
   });
 });

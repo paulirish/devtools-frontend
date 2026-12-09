@@ -3,23 +3,29 @@
 // found in the LICENSE file.
 
 import {assert} from 'chai';
-import {afterEach, beforeEach, describe, it} from 'mocha';
+import {describe, it} from 'mocha';
 import sinon from 'sinon';
 
 import * as Common from '../../core/common/common.js';
 import * as Host from '../../core/host/host.js';
 import * as Platform from '../../core/platform/platform.js';
 import * as Root from '../../core/root/root.js';
-import * as SDK from '../../core/sdk/sdk.js';
 import * as TextUtils from '../../core/text_utils/text_utils.js';
 import * as Bindings from '../../models/bindings/bindings.js';
 import * as Persistence from '../../models/persistence/persistence.js';
 import * as Workspace from '../../models/workspace/workspace.js';
 import {assertScreenshot, raf, renderElementIntoDOM} from '../../testing/DOMHelpers.js';
-import {createFakeSetting, describeWithEnvironment} from '../../testing/EnvironmentHelpers.js';
+import {createFakeSetting} from '../../testing/EnvironmentHelpers.js';
+import {setupGlobalTestUniverseHooks} from '../../testing/GlobalUniverseHelpers.js';
+import {setupLocaleHooks} from '../../testing/LocaleHelpers.js';
 import {MockDebuggerBackend} from '../../testing/MockScopeChain.js';
+import {beforeEachWithTeardown} from '../../testing/TestTeardown.js';
 import type {TestUniverse} from '../../testing/TestUniverse.js';
-import {createContentProviderUISourceCode, createFileSystemUISourceCode} from '../../testing/UISourceCodeHelpers.js';
+import {
+  createContentProviderUISourceCode,
+  createContentProviderUISourceCodes,
+  createFileSystemUISourceCode,
+} from '../../testing/UISourceCodeHelpers.js';
 import {createViewFunctionStub, type ViewFunctionStub} from '../../testing/ViewFunctionHelpers.js';
 import * as SourceFrame from '../../ui/legacy/components/source_frame/source_frame.js';
 import * as UI from '../../ui/legacy/legacy.js';
@@ -40,40 +46,46 @@ describe('TabbedEditorContainer', () => {
     scrollLineNumber?: number;
   }
 
-  describeWithEnvironment('TabbedEditorContainer View', () => {
+  describe('TabbedEditorContainer View', () => {
+    setupLocaleHooks();
     let testUniverse: TestUniverse;
     let persistence: Persistence.Persistence.PersistenceImpl;
     let tabbedEditorContainer: Sources.TabbedEditorContainer.TabbedEditorContainer;
     let viewStub: ViewFunctionStub<typeof Sources.TabbedEditorContainer.TabbedEditorContainer>;
     const views = new Map<Workspace.UISourceCode.UISourceCode, UI.Widget.Widget>();
 
-    beforeEach(() => {
-      views.clear();
-      const backend = new MockDebuggerBackend();
-      testUniverse = backend.universe;
-      Root.DevToolsContext.setGlobalInstance(testUniverse.context as Root.DevToolsContext.WritableDevToolsContext);
-      persistence = testUniverse.persistence;
-      const actionRegistryInstance = UI.ActionRegistry.ActionRegistry.instance({forceNew: true});
-      UI.ShortcutRegistry.ShortcutRegistry.instance({forceNew: true, actionRegistry: actionRegistryInstance});
-      void testUniverse.networkPersistenceManager;
+    beforeEachWithTeardown(
+        () => {
+          views.clear();
+          const backend = new MockDebuggerBackend();
+          testUniverse = backend.universe;
+          Root.DevToolsContext.setGlobalInstance(testUniverse.context as Root.DevToolsContext.WritableDevToolsContext);
+          persistence = testUniverse.persistence;
+          UI.ZoomManager.ZoomManager.instance(
+              {forceNew: true, win: window, frontendHost: Host.InspectorFrontendHost.InspectorFrontendHostInstance});
+          const actionRegistryInstance = UI.ActionRegistry.ActionRegistry.instance({forceNew: true});
+          UI.ShortcutRegistry.ShortcutRegistry.instance({forceNew: true, actionRegistry: actionRegistryInstance});
+          void testUniverse.networkPersistenceManager;
 
-      viewStub = createViewFunctionStub(Sources.TabbedEditorContainer.TabbedEditorContainer);
-      const setting = createFakeSetting<LocalSerializedHistoryItem[]>('previously-viewed-files', []);
-      tabbedEditorContainer =
-          new Sources.TabbedEditorContainer.TabbedEditorContainer(undefined, viewStub, uiSourceCode => {
-            let view = views.get(uiSourceCode);
-            if (!view) {
-              view = new UI.Widget.Widget();
-              views.set(uiSourceCode, view);
-            }
-            return view;
-          });
-      tabbedEditorContainer.previouslyViewedFilesSetting = setting;
-    });
-
-    afterEach(() => {
-      Root.DevToolsContext.setGlobalInstance(null);
-    });
+          viewStub = createViewFunctionStub(Sources.TabbedEditorContainer.TabbedEditorContainer);
+          const setting = createFakeSetting<LocalSerializedHistoryItem[]>('previously-viewed-files', []);
+          tabbedEditorContainer =
+              new Sources.TabbedEditorContainer.TabbedEditorContainer(undefined, viewStub, uiSourceCode => {
+                let view = views.get(uiSourceCode);
+                if (!view) {
+                  view = new UI.Widget.Widget();
+                  views.set(uiSourceCode, view);
+                }
+                return view;
+              });
+          tabbedEditorContainer.previouslyViewedFilesSetting = setting;
+        },
+        () => {
+          Root.DevToolsContext.setGlobalInstance(null);
+          UI.ZoomManager.ZoomManager.removeInstance();
+          UI.ShortcutRegistry.ShortcutRegistry.removeInstance();
+          UI.ActionRegistry.ActionRegistry.removeInstance();
+        });
 
     it('renders shortcuts in placeholder', async () => {
       const container = document.createElement('div');
@@ -301,6 +313,60 @@ describe('TabbedEditorContainer', () => {
       assert.isFalse(tabContentElement.hasAttribute('title'));
       assert.strictEqual(tabContentElement.getAttribute('label'), 'foo.js');
       assert.strictEqual(tabContentElement.getAttribute('tab-tooltip'), 'https://example.com/foo.js');
+    });
+
+    it('truncates long UISourceCode display names in editor tab titles', async () => {
+      const host = new UI.Widget.Widget();
+      renderElementIntoDOM(host, {includeCommonStyles: true});
+
+      const baseUrl = 'http://127.0.0.1:8000/devtools/sources/debugger-ui/folder/';
+      const expectedTabs = [
+        {
+          url: urlString`${baseUrl}filename?parameter=value&nnn=1`,
+          title: 'filename?parameter=value&nnn=1',
+        },
+        {
+          url: urlString`${baseUrl}very-long-filename-123456?nn=1`,
+          title: 'very-long-filename-123456?nn=1',
+        },
+        {
+          url: urlString`${baseUrl}too-long-filename-1234567890?nn=1`,
+          title: 'too-long-filena…234567890?nn=1',
+        },
+        {
+          url: urlString`${baseUrl}long-filename?parameter=value&nnn=1`,
+          title: 'long-filename?p…er=value&nnn=1',
+        },
+        {
+          url: urlString`${baseUrl}too-long-filename-1234567890?parameter=value&nnn=1`,
+          title: 'too-long-filena…er=value&nnn=1',
+        },
+      ];
+
+      const {uiSourceCodes} = createContentProviderUISourceCodes({
+        items: expectedTabs.map(({url}) => ({url, mimeType: 'text/javascript'})),
+        projectType: Workspace.Workspace.projectTypes.Network,
+        universe: testUniverse,
+      });
+
+      for (const uiSourceCode of uiSourceCodes) {
+        tabbedEditorContainer.showFile(uiSourceCode);
+      }
+
+      assert.deepEqual(
+          viewStub.input.openTabs.map(({title, tooltip}) => ({title, tooltip})),
+          expectedTabs.map(({url, title}) => ({title, tooltip: url})),
+      );
+
+      Sources.TabbedEditorContainer.DEFAULT_VIEW(viewStub.input, undefined, host.contentElement);
+      await raf();
+
+      const tabbedPane = host.contentElement.querySelector<UI.TabbedPane.TabbedPaneElement>('devtools-tabbed-pane');
+      assert.exists(tabbedPane);
+      assert.deepEqual(
+          tabbedPane.tabs.map(({title, tabTooltip}) => ({title, tabTooltip})),
+          expectedTabs.map(({url, title}) => ({title, tabTooltip: url})),
+      );
     });
 
     it('keeps selected tab when persistence binding is created', async () => {
@@ -566,22 +632,14 @@ describe('TabbedEditorContainer', () => {
   });
 });
 
-describeWithEnvironment('TabbedEditorContainer', () => {
+describe('TabbedEditorContainer', () => {
+  setupLocaleHooks();
+  setupGlobalTestUniverseHooks();
   describe('tabbed editor', () => {
     it('doesn\'t shuffle tabs when bindings are dropped and re-added', () => {
       const actionRegistryInstance = UI.ActionRegistry.ActionRegistry.instance({forceNew: true});
-      const workspace = Workspace.Workspace.WorkspaceImpl.instance();
-      const targetManager = SDK.TargetManager.TargetManager.instance();
-      const resourceMapping = new Bindings.ResourceMapping.ResourceMapping(targetManager, workspace);
-      const ignoreListManager = Workspace.IgnoreListManager.IgnoreListManager.instance({forceNew: true});
-      Bindings.DebuggerWorkspaceBinding.DebuggerWorkspaceBinding.instance({
-        forceNew: true,
-        resourceMapping,
-        targetManager,
-        ignoreListManager,
-        workspace,
-      });
-      Persistence.NetworkPersistenceManager.NetworkPersistenceManager.instance({forceNew: true, workspace});
+      Bindings.DebuggerWorkspaceBinding.DebuggerWorkspaceBinding.instance();
+      Persistence.NetworkPersistenceManager.NetworkPersistenceManager.instance();
       UI.ShortcutRegistry.ShortcutRegistry.instance({forceNew: true, actionRegistry: actionRegistryInstance});
 
       const setting =

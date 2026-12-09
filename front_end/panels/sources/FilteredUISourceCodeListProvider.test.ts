@@ -11,8 +11,9 @@ import * as Platform from '../../core/platform/platform.js';
 import * as Persistence from '../../models/persistence/persistence.js';
 import * as Workspace from '../../models/workspace/workspace.js';
 import {assertScreenshot, raf, renderElementIntoDOM} from '../../testing/DOMHelpers.js';
-import {describeWithEnvironment, registerTestTeardown} from '../../testing/EnvironmentHelpers.js';
-import {setUpEnvironment} from '../../testing/OverridesHelpers.js';
+import {registerTestTeardown} from '../../testing/EnvironmentHelpers.js';
+import {setupGlobalTestUniverseHooks} from '../../testing/GlobalUniverseHelpers.js';
+import {setupLocaleHooks} from '../../testing/LocaleHelpers.js';
 import {
   createContentProviderUISourceCodes,
   createFileSystemUISourceCode,
@@ -26,7 +27,7 @@ const {urlString} = Platform.DevToolsPath;
 
 const setUpEnvironmentWithUISourceCode =
     (url: string, resourceType: Common.ResourceType.ResourceType, project?: Workspace.Workspace.Project) => {
-      const {workspace} = setUpEnvironment();
+      const workspace = Workspace.Workspace.WorkspaceImpl.instance();
       Workspace.IgnoreListManager.IgnoreListManager.instance({forceNew: false});
 
       if (!project) {
@@ -46,7 +47,9 @@ const setUpEnvironmentWithUISourceCode =
       return {workspace, project, uiSourceCode};
     };
 
-describeWithEnvironment('FilteredUISourceCodeListProvider', () => {
+describe('FilteredUISourceCodeListProvider', () => {
+  setupLocaleHooks();
+  setupGlobalTestUniverseHooks();
   it('should exclude Fetch requests in the result', () => {
     const url = 'http://www.example.com/list-fetch.json';
     const resourceType = Common.ResourceType.resourceTypes.Fetch;
@@ -277,7 +280,6 @@ describeWithEnvironment('FilteredUISourceCodeListProvider', () => {
     }
 
     beforeEach(() => {
-      setUpEnvironment();
       createContentProviderUISourceCodes(
           {items: [{url: url1, mimeType: 'text/javascript'}, {url: url2, mimeType: 'text/javascript'}]});
 

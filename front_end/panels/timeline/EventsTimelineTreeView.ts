@@ -6,14 +6,14 @@ import * as Common from '../../core/common/common.js';
 import * as i18n from '../../core/i18n/i18n.js';
 import * as Trace from '../../models/trace/trace.js';
 import * as DataGrid from '../../ui/legacy/components/data_grid/data_grid.js';
-import * as UI from '../../ui/legacy/legacy.js';
-import {Directives, html, type LitTemplate, nothing, render} from '../../ui/lit/lit.js';
+import type * as UI from '../../ui/legacy/legacy.js';
+import {Directives, html, type LitTemplate, nothing} from '../../ui/lit/lit.js';
 import * as VisualLogging from '../../ui/visual_logging/visual_logging.js';
 
 import {Category, IsLong} from './TimelineFilters.js';
 import type {TimelineModeViewDelegate} from './TimelinePanel.js';
 import {selectionIsEvent, type TimelineSelection} from './TimelineSelection.js';
-import {type GridNode, TimelineTreeView} from './TimelineTreeView.js';
+import {DEFAULT_VIEW, type GridNode, TimelineTreeView, type View} from './TimelineTreeView.js';
 import {TimelineUIUtils} from './TimelineUIUtils.js';
 
 function renderNodeDetails(details: Promise<DocumentFragment>): LitTemplate {
@@ -27,9 +27,9 @@ interface FilterToolbarInput {
   onCategoryChange: (name: Trace.Styles.EventCategory, checked: boolean) => void;
 }
 
-function renderFilterToolbar(input: FilterToolbarInput, _output: undefined, target: DocumentFragment): void {
+function renderFilterToolbar(input: FilterToolbarInput): LitTemplate {
   // clang-format off
-  render(html`
+  return html`
     <select title=${i18nString(UIStrings.durationFilter)}
         aria-label=${i18nString(UIStrings.durationFilter)}
         jslog=${VisualLogging.dropDown('duration').track({change: true})}
@@ -55,7 +55,7 @@ function renderFilterToolbar(input: FilterToolbarInput, _output: undefined, targ
         ${category.title}
       </devtools-checkbox>
     ` : nothing)}
-  `, target);
+  `;
   // clang-format on
 }
 
@@ -78,19 +78,38 @@ const UIStrings = {
 } as const;
 const str_ = i18n.i18n.registerUIStrings('panels/timeline/EventsTimelineTreeView.ts', UIStrings);
 const i18nString = i18n.i18n.getLocalizedString.bind(undefined, str_);
+
+type EventsTreeViewDelegate = Pick<TimelineModeViewDelegate, 'highlightEvent'>;
+
 export class EventsTimelineTreeView extends TimelineTreeView {
   private readonly filtersControl: Filters;
-  private readonly delegate: Pick<TimelineModeViewDelegate, 'highlightEvent'>;
+  #delegate?: EventsTreeViewDelegate;
   private currentTree!: Trace.Extras.TraceTree.Node;
   #eventToTreeNode = new WeakMap<Trace.Types.Events.Event, Trace.Extras.TraceTree.Node>();
-  constructor(delegate: Pick<TimelineModeViewDelegate, 'highlightEvent'>, element?: HTMLElement) {
-    super(element, {jslog: `${VisualLogging.pane('event-log').track({resize: true})}`});
+  constructor(element?: HTMLElement, delegate?: EventsTreeViewDelegate, view?: View);
+  constructor(delegate: EventsTreeViewDelegate, view?: View);
+  constructor(element?: HTMLElement, view?: View);
+  constructor(
+      elementOrDelegate?: HTMLElement|EventsTreeViewDelegate,
+      delegateOrView?: EventsTreeViewDelegate|View,
+      view: View = DEFAULT_VIEW,
+  ) {
+    const element = elementOrDelegate instanceof HTMLElement ? elementOrDelegate : undefined;
+    const delegate = elementOrDelegate && !(elementOrDelegate instanceof HTMLElement) ?
+        elementOrDelegate :
+        (typeof delegateOrView === 'object' ? delegateOrView : undefined);
+    const resolvedView = typeof delegateOrView === 'function' ? delegateOrView : view;
+    super(element, `${VisualLogging.pane('event-log').track({resize: true})}`, resolvedView);
     this.filtersControl = new Filters();
     this.filtersControl.addEventListener(Events.FILTER_CHANGED, this.onFilterChanged, this);
     this.init();
-    this.delegate = delegate;
+    this.#delegate = delegate;
     this.dataGrid.markColumnAsSortedBy('start-time', DataGrid.DataGrid.Order.Ascending);
-    this.splitWidget.showBoth();
+    this.detailsSidebarVisible = true;
+  }
+
+  set delegate(delegate: EventsTreeViewDelegate|undefined) {
+    this.#delegate = delegate;
   }
 
   override filters(): Trace.Extras.TraceFilter.TraceFilter[] {
@@ -155,9 +174,8 @@ export class EventsTimelineTreeView extends TimelineTreeView {
     });
   }
 
-  override populateToolbar(toolbar: UI.Toolbar.Toolbar): void {
-    super.populateToolbar(toolbar);
-    this.filtersControl.populateToolbar(toolbar);
+  protected override toolbarItems(): LitTemplate {
+    return this.filtersControl.toolbarItems();
   }
 
   override detailsForNode(node: Trace.Extras.TraceTree.Node): LitTemplate|null {
@@ -174,7 +192,7 @@ export class EventsTimelineTreeView extends TimelineTreeView {
   }
 
   override onHover(node: Trace.Extras.TraceTree.Node|null): void {
-    this.delegate.highlightEvent(node?.event ?? null);
+    this.#delegate?.highlightEvent(node?.event ?? null);
   }
 }
 
@@ -193,24 +211,14 @@ export class Filters extends Common.ObjectWrapper.ObjectWrapper<EventTypes> {
     return this.#filters;
   }
 
-  populateToolbar(toolbar: UI.Toolbar.Toolbar): void {
+  toolbarItems(): LitTemplate {
     const categories = Trace.Styles.getCategoryStyles();
-    const fragment = document.createDocumentFragment();
-    renderFilterToolbar(
-        {
-          durationPresetsMs: Filters.durationFilterPresetsMs,
-          onDurationChange: durationFilterChanged.bind(this),
-          categories,
-          onCategoryChange: categoriesFilterChanged.bind(this),
-        },
-        undefined,
-        fragment,
-    );
-    for (const child of Array.from(fragment.children)) {
-      if (child instanceof HTMLElement) {
-        toolbar.appendToolbarItem(new UI.Toolbar.ToolbarItem(child));
-      }
-    }
+    return renderFilterToolbar({
+      durationPresetsMs: Filters.durationFilterPresetsMs,
+      onDurationChange: durationFilterChanged.bind(this),
+      categories,
+      onCategoryChange: categoriesFilterChanged.bind(this),
+    });
 
     function durationFilterChanged(this: Filters, minimumRecordDuration: number): void {
       this.durationFilter.setMinimumRecordDuration(Trace.Types.Timing.Milli(minimumRecordDuration));

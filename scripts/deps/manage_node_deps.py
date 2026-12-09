@@ -6,22 +6,24 @@
 """
 Use this script to update node_modules instead of running npm install
 manually. To upgrade a dependency, change the version number in package.json
-and run `./dt install-deps`.
+(or for_agents/package.json) and run `./dt install-deps`.
 
-node_modules is not checked into git: `gclient sync` extracts it from the
-archive pinned by the `node_modules` entry in DEPS
-(gs://chromium-nodejs/devtools-frontend/<sha256>). This script produces that
-archive. Without options it runs `npm install`, post-processes the tree,
-checks licenses, applies scripts/deps/npm_exclude.txt (rsync filter rules
-that drop files the build and tests don't need), verifies that every
+node_modules and for_agents/node_modules are not checked into git:
+`gclient sync` extracts them from the archives pinned in DEPS
+(gs://chromium-nodejs/devtools-frontend/<sha256> and
+gs://chromium-nodejs/devtools-frontend/for_agents/<sha256>). This script
+produces those archives. Without options it runs `npm install`, post-processes
+each tree, checks licenses, applies scripts/deps/npm_exclude.txt (rsync filter
+rules that drop files the build and tests don't need), verifies that every
 node_modules/ path referenced from GN or Python build files still exists and
-writes a deterministic out/node_modules.tar.gz.
+writes deterministic out/*node_modules.tar.gz archives.
 
-  --upload        Also upload the archive to GCS (a no-op when it already
-                  exists) and point the `node_modules` entry in DEPS at it.
-  --check         Only rebuild the archive from node_modules and compare it
-                  with the `node_modules` entry in DEPS.
-  --skip-install  Don't run `npm install`; operate on the existing tree.
+  --target        Which tree to manage: `all` (default), `root` or `for_agents`.
+  --upload        Also upload the archive(s) to GCS (a no-op when an object
+                  already exists) and point the DEPS entries at them.
+  --check         Only rebuild the archive(s) from node_modules and compare
+                  them with DEPS.
+  --skip-install  Don't run `npm install`; operate on the existing tree(s).
 
 A typical dependency bump is:
 
@@ -138,6 +140,14 @@ ROOT_TARGET = NodeDepsTarget('root',
                              remove_dependencies=True,
                              reference_skip_dirs=REFERENCE_SKIP_DIRS
                              | {'for_agents'})
+FOR_AGENTS_TARGET = NodeDepsTarget(
+    'for_agents',
+    'for_agents',
+    'for_agents/node_modules',
+    'devtools-frontend/for_agents',
+    'for_agents_node_modules.tar.gz',
+    deps_condition='build_with_chromium == False and non_git_source')
+TARGETS = {t.name: t for t in (ROOT_TARGET, FOR_AGENTS_TARGET)}
 
 # Files inside node_modules/ that gclient writes when it manages the directory
 # as a gcs dependency, plus the archive itself. They must never end up inside
@@ -179,9 +189,14 @@ def load_json_file(location):
 
 
 # The parts of package.json that affect node_modules (not `scripts` etc.).
-PACKAGE_JSON_DEPENDENCY_KEYS = ('dependencies', 'devDependencies',
-                                'optionalDependencies', 'peerDependencies',
-                                'overrides')
+DIRECT_DEPENDENCY_KEYS = ('dependencies', 'devDependencies',
+                          'optionalDependencies')
+PACKAGE_JSON_DEPENDENCY_KEYS = DIRECT_DEPENDENCY_KEYS + ('peerDependencies',
+                                                         'overrides')
+# peerDependencies intentionally use semver ranges for published npm packages
+# (such as for_agents / chrome-devtools-mcp) and are excluded from exact-pin
+# enforcement.
+PINNED_DEPENDENCY_KEYS = DIRECT_DEPENDENCY_KEYS + ('overrides', )
 
 _SEMVER_EXACT = r'\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?'
 _NPM_PACKAGE_NAME = r'(?:@[a-z0-9][a-z0-9._-]*/)?[a-z0-9][a-z0-9._-]*'
@@ -189,10 +204,18 @@ EXACT_VERSION_PATTERN = re.compile(
     rf'^(?:npm:{_NPM_PACKAGE_NAME}@)?{_SEMVER_EXACT}$')
 
 
-def _collect_unpinned(section, mapping, unpinned):
+def _is_pinned_override_ref(section, value, direct_deps):
+    return (section.startswith('overrides') and isinstance(value, str)
+            and value.startswith('$') and value[1:] in direct_deps)
+
+
+def _collect_unpinned(section, mapping, unpinned, direct_deps=frozenset()):
     for name, value in mapping.items():
         if isinstance(value, dict):
-            _collect_unpinned(f'{section}.{name}', value, unpinned)
+            _collect_unpinned(f'{section}.{name}', value, unpinned,
+                              direct_deps)
+        elif _is_pinned_override_ref(section, value, direct_deps):
+            continue
         elif not isinstance(value,
                             str) or not EXACT_VERSION_PATTERN.match(value):
             unpinned.append((section, name, value))
@@ -200,11 +223,16 @@ def _collect_unpinned(section, mapping, unpinned):
 
 def find_unpinned_dependencies(pkg_data):
     """Returns [(section, name, value)] for non-exact version specs."""
-    unpinned = []
-    for section in PACKAGE_JSON_DEPENDENCY_KEYS:
+    direct_deps = set()
+    for section in DIRECT_DEPENDENCY_KEYS:
         entries = pkg_data.get(section)
         if isinstance(entries, dict):
-            _collect_unpinned(section, entries, unpinned)
+            direct_deps.update(entries.keys())
+    unpinned = []
+    for section in PINNED_DEPENDENCY_KEYS:
+        entries = pkg_data.get(section)
+        if isinstance(entries, dict):
+            _collect_unpinned(section, entries, unpinned, direct_deps)
     return unpinned
 
 
@@ -460,7 +488,7 @@ def filter_node_modules(exclude_file=None, node_modules=None, staging=None):
 # A node_modules/ path, optionally preceded by a GN root-relative prefix
 # (`//.../`) or relative path segments (`../../`, `extensions/e2e/`, ...) so
 # that references to *other* node_modules directories can be distinguished from
-# references to our node_modules/.
+# references to the target's own node_modules/.
 REFERENCE_PATTERN = re.compile(
     r'(?P<prefix>(?://(?:[\w.\-]+/)*|(?:[\w.\-]+/)+))?'
     r'node_modules/(?P<reference>[A-Za-z0-9@._\-/]+)')
@@ -905,47 +933,68 @@ def check_archive(archive_path,
 
 # Files whose content determines what ends up in the archive. PRESUBMIT.py
 # requires the DEPS entry to change together with them.
-ARCHIVE_INPUT_FILES = ('package-lock.json', 'scripts/deps/npm_exclude.txt')
+SHARED_ARCHIVE_INPUT_FILES = ('scripts/deps/npm_exclude.txt', )
 ARCHIVE_INPUT_DIRS = ('scripts/deps/node_module_patches/', )
+FOR_AGENTS_PATCH_PREFIX = 'scripts/deps/node_module_patches/for_agents'
 
 
 def package_json_dependencies(text):
-    data = json.loads(text)
+    data = json.loads(text) if (text and text.strip()) else {}
     return {key: data.get(key) for key in PACKAGE_JSON_DEPENDENCY_KEYS}
+
+
+def _is_target_patch(file_path, target):
+    if file_path in target.patches:
+        return True
+    if not file_path.startswith(ARCHIVE_INPUT_DIRS):
+        return False
+    is_for_agents = file_path.startswith(FOR_AGENTS_PATCH_PREFIX)
+    return is_for_agents if target == FOR_AGENTS_TARGET else not is_for_agents
 
 
 def archive_inputs_changed(changed_files,
                            old_package_json=None,
-                           new_package_json=None):
+                           new_package_json=None,
+                           target=ROOT_TARGET,
+                           include_shared=True):
     """Returns the changed repo-relative paths that require a new archive.
 
-    old/new_package_json are the file contents when package.json changed.
+    old/new_package_json are the file contents when the target's package.json
+    changed.
     """
+    input_files = {target.lockfile_relpath()}
+    if include_shared:
+        input_files.update(SHARED_ARCHIVE_INPUT_FILES)
     hits = [
         f for f in changed_files
-        if f in ARCHIVE_INPUT_FILES or f.startswith(ARCHIVE_INPUT_DIRS)
+        if f in input_files or _is_target_patch(f, target)
     ]
-    if old_package_json is not None and (
-            package_json_dependencies(old_package_json)
-            != package_json_dependencies(new_package_json)):
-        hits.append('package.json')
+    if (old_package_json is not None or new_package_json
+            is not None) and (package_json_dependencies(old_package_json)
+                              != package_json_dependencies(new_package_json)):
+        hits.append(target.package_json_relpath())
     return sorted(hits)
 
 
-def deps_entry_changed(old_deps_text, new_deps_text):
-    return parse_deps_entry(old_deps_text) != parse_deps_entry(new_deps_text)
+def deps_entry_changed(old_deps_text,
+                       new_deps_text,
+                       entry_name=DEPS_ENTRY_NAME):
+    return (parse_deps_entry(old_deps_text, entry_name)
+            != parse_deps_entry(new_deps_text, entry_name))
 
 
-def check_deps_entry(deps_text):
+def check_deps_entry(deps_text,
+                     entry_name=DEPS_ENTRY_NAME,
+                     gcs_prefix=GCS_PREFIX):
     """Returns problems with the node_modules entry, as strings."""
-    entry = parse_deps_entry(deps_text)
+    entry = parse_deps_entry(deps_text, entry_name)
     if entry is None:
-        return ['DEPS has no gcs entry named %r.' % DEPS_ENTRY_NAME]
-    expected = '%s/%s' % (GCS_PREFIX, entry['sha256sum'])
+        return ['DEPS has no gcs entry named %r.' % entry_name]
+    expected = '%s/%s' % (gcs_prefix, entry['sha256sum'])
     if entry['object_name'] != expected:
         return [
             'DEPS: %r object_name must be %s (objects are named by their '
-            'sha256).' % (DEPS_ENTRY_NAME, expected)
+            'sha256).' % (entry_name, expected)
         ]
     return []
 
@@ -957,6 +1006,11 @@ def parse_args(argv):
     parser = argparse.ArgumentParser(
         description=__doc__,
         formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument(
+        '--target',
+        choices=['all', *TARGETS.keys()],
+        default='all',
+        help='Which node_modules tree to manage (default: all).')
     parser.add_argument('--skip-install',
                         action='store_true',
                         help="Don't run npm install; use the existing tree.")
@@ -967,7 +1021,7 @@ def parse_args(argv):
     parser.add_argument('--archive-path',
                         default=None,
                         help='Where to write the archive '
-                        '(default: out/node_modules.tar.gz).')
+                        '(requires a single --target).')
     parser.add_argument('--upload',
                         action='store_true',
                         help='Upload the archive to GCS and update DEPS.')
@@ -977,33 +1031,72 @@ def parse_args(argv):
     parser.add_argument('--deps-file',
                         default=None,
                         help='DEPS file to read/update (default: ./DEPS).')
-    return parser.parse_args(argv)
+    args = parser.parse_args(argv)
+    if args.archive_path and args.target == 'all':
+        parser.error('--archive-path requires --target root or --target '
+                     'for_agents')
+    return args
+
+
+def _run_target(target, args):
+    archive_path = args.archive_path or target.default_archive_path()
+    try:
+        if args.check:
+            return not check_archive(
+                archive_path, args.deps_file, target=target)
+
+        if not args.skip_install and run_npm_command(target):
+            print('npm command failed')
+            return False
+        if filter_node_modules(args.exclude_file, target.node_modules_path()):
+            return False
+        if verify_references(target=target):
+            return False
+        archive_node_modules(archive_path, target.node_modules_path(),
+                             target.gcs_prefix)
+    except ValueError as error:
+        # Raised by create_archive() for a missing/empty tree or a symlink
+        # that gclient would refuse; never upload such an archive.
+        print(f'Cannot archive {target.deps_entry}: {error}')
+        return False
+
+    if args.upload and upload_archive(archive_path, args.deps_file, target):
+        return False
+    return True
+
+
+def _read_deps_text(deps_file=None):
+    deps_path = deps_file or deps_file_path()
+    if not path.isfile(deps_path):
+        return ''
+    with open(deps_path, encoding='utf-8') as f:
+        return f.read()
+
+
+def _is_active_target(target, deps_text):
+    if not target.exists():
+        return False
+    return (not target.rel_dir
+            or parse_deps_entry(deps_text, target.deps_entry) is not None)
 
 
 def main(argv=None):
     args = parse_args(argv if argv is not None else sys.argv[1:])
-    archive_path = args.archive_path or default_archive_path()
-
-    try:
-        if args.check:
-            return 1 if check_archive(archive_path, args.deps_file) else 0
-
-        if not args.skip_install and run_npm_command():
-            print('npm command failed')
+    if args.target == 'all':
+        deps_text = _read_deps_text(args.deps_file)
+        targets = [
+            t for t in TARGETS.values() if _is_active_target(t, deps_text)
+        ]
+    else:
+        target = TARGETS[args.target]
+        if not target.exists():
+            print(f'Target {args.target} does not exist '
+                  f'(missing {target.package_json_relpath()})')
             return 1
-        if filter_node_modules(args.exclude_file):
+        targets = [target]
+    for target in targets:
+        if not _run_target(target, args):
             return 1
-        if verify_references():
-            return 1
-        archive_node_modules(archive_path)
-    except ValueError as error:
-        # Raised by create_archive() for a missing/empty tree or a symlink
-        # that gclient would refuse; never upload such an archive.
-        print(f'Cannot archive node_modules: {error}')
-        return 1
-
-    if args.upload and upload_archive(archive_path, args.deps_file):
-        return 1
     return 0
 
 

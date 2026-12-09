@@ -13,6 +13,7 @@ import * as ThemeSupport from '../../theme_support/theme_support.js';
 import {Events as OverviewGridEvents, OverviewGrid, type WindowChangedWithPositionEvent} from './OverviewGrid.js';
 import {TimelineOverviewCalculator} from './TimelineOverviewCalculator.js';
 import timelineOverviewInfoStyles from './timelineOverviewInfo.css.js';
+import timelineOverviewPaneStyles from './timelineOverviewPane.css.js';
 
 const {ref, styleMap} = Directives;
 
@@ -145,6 +146,7 @@ export const DEFAULT_VIEW: View = (input, output, target) => {
       <polygon ?hidden=${!highlight?.withBracket} fill=${input.highlightBracketColor}
           points=${highlight?.withBracket ? bracketPoints(highlight) : nothing}></polygon>
     </svg>
+    <style>${timelineOverviewPaneStyles}</style>
   `, target, {
     container: {
       attributes: {id: `${input.prefix}-overview-pane`},
@@ -409,7 +411,7 @@ export class TimelineOverviewPane extends TimelineOverviewPaneBase {
   }
 
   update(start?: Trace.Types.Timing.Milli, end?: Trace.Types.Timing.Milli): void {
-    if (!this.isShowing()) {
+    if (this.isHidden()) {
       return;
     }
     this.overviewCalculator.setDisplayWidth(this.overviewGrid.clientWidth());
@@ -686,7 +688,7 @@ export class OverviewInfo {
 
   show(anchorBox: AnchorBox|null): void {
     this.#glassPane.setContentAnchorBox(anchorBox);
-    if (!this.#glassPane.isShowing()) {
+    if (this.#glassPane.isHidden()) {
       this.#glassPane.show(window.document);
     }
   }

@@ -75,18 +75,21 @@ devtools_ui_module("unittests") {
   sources = [
     "ChangesSidebar.test.ts",
     "CombinedDiffView.test.ts",
-    "changes.test.ts",
   ]
 
   ts_deps = [
     ":bundle",
     "../../core/common:bundle",
     "../../core/platform:bundle",
-    "../../core/sdk:bundle",
     "../../models/bindings:bundle",
     "../../models/persistence:bundle",
     "../../models/workspace:bundle",
     "../../models/workspace_diff:bundle",
     "../../testing",
+    "../../third_party/diff:bundle",
+    "../../ui/components/diff_view:bundle",
+    "../../ui/components/icon_button:bundle",
+    "../../ui/legacy:bundle",
+    "../../ui/lit:bundle",
   ]
 }

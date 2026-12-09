@@ -7,12 +7,15 @@ import {beforeEach, describe, it} from 'mocha';
 import sinon from 'sinon';
 
 import {doubleRaf, raf, renderElementIntoDOM} from '../../testing/DOMHelpers.js';
-import {describeWithEnvironment} from '../../testing/EnvironmentHelpers.js';
+import {setupGlobalTestUniverseHooks} from '../../testing/GlobalUniverseHelpers.js';
+import {setupLocaleHooks} from '../../testing/LocaleHelpers.js';
 import {html, type LitTemplate, nothing, render} from '../../ui/lit/lit.js';
 
 import * as UI from './legacy.js';
 
-describeWithEnvironment('TabbedPane', () => {
+describe('TabbedPane', () => {
+  setupLocaleHooks();
+  setupGlobalTestUniverseHooks();
   let tabbedPane: UI.TabbedPane.TabbedPane;
 
   /**
@@ -214,7 +217,9 @@ describeWithEnvironment('TabbedPane', () => {
   });
 });
 
-describeWithEnvironment('TabbedPaneElement', () => {
+describe('TabbedPaneElement', () => {
+  setupLocaleHooks();
+  setupGlobalTestUniverseHooks();
   it('creates tabs from slot elements', async () => {
     const container = document.createElement('div');
     renderElementIntoDOM(container);
@@ -333,8 +338,8 @@ describeWithEnvironment('TabbedPaneElement', () => {
     const tabElement = container.querySelector('#tab1') as HTMLElement;
     tabElement.setAttribute('title', 'Updated Tab 1');
 
-    // MutationObserver needs a tick
-    await new Promise(resolve => setTimeout(resolve, 0));
+    // The MutationObserver callback runs in a microtask that the mutation above already queued.
+    await Promise.resolve();
 
     assert.strictEqual(widget.tabs[0].title, 'Updated Tab 1');
   });
@@ -357,8 +362,8 @@ describeWithEnvironment('TabbedPaneElement', () => {
     tabElement.setAttribute('label', 'Updated Tab 1');
     tabElement.setAttribute('tab-tooltip', 'Updated Tooltip');
 
-    // MutationObserver needs a tick
-    await new Promise(resolve => setTimeout(resolve, 0));
+    // The MutationObserver callback runs in a microtask that the mutation above already queued.
+    await Promise.resolve();
 
     assert.strictEqual(widget.tabs[0].title, 'Updated Tab 1');
     assert.strictEqual(widget.tabs[0].tabTooltip, 'Updated Tooltip');
@@ -385,8 +390,8 @@ describeWithEnvironment('TabbedPaneElement', () => {
     const tabElement = container.querySelector('#tab1') as HTMLElement;
     tabElement.setAttribute('jslogcontext', 'updated-log');
 
-    // MutationObserver needs a tick
-    await new Promise(resolve => setTimeout(resolve, 0));
+    // The MutationObserver callback runs in a microtask that the mutation above already queued.
+    await Promise.resolve();
 
     assert.strictEqual(widget.tabs[0].jslogContext, 'updated-log');
   });
@@ -411,8 +416,8 @@ describeWithEnvironment('TabbedPaneElement', () => {
     const tab2 = container.querySelector('#tab2') as HTMLElement;
     tab2.setAttribute('selected', '');
 
-    // MutationObserver needs a tick
-    await new Promise(resolve => setTimeout(resolve, 0));
+    // The MutationObserver callback runs in a microtask that the mutation above already queued.
+    await Promise.resolve();
 
     assert.strictEqual(widget.selectedTabId, 'tab2');
   });
@@ -437,10 +442,47 @@ describeWithEnvironment('TabbedPaneElement', () => {
     const tab2 = container.querySelector('#tab2') as HTMLElement;
     tab2.setAttribute('disabled', '');
 
-    // MutationObserver needs a tick
-    await new Promise(resolve => setTimeout(resolve, 0));
+    // The MutationObserver callback runs in a microtask that the mutation above already queued.
+    await Promise.resolve();
 
     assert.isFalse(widget.tabIsEnabled('tab2'));
+  });
+
+  it('updates tab header close button when closeable attribute changes', async () => {
+    const container = document.createElement('div');
+    renderElementIntoDOM(container);
+    render(html`
+      <devtools-tabbed-pane>
+        <div id="tab1" label="Tab 1">Content 1</div>
+      </devtools-tabbed-pane>
+    `,
+           container);
+
+    const tabbedPaneElement = container.querySelector('devtools-tabbed-pane') as UI.TabbedPane.TabbedPaneElement;
+    const widget = UI.Widget.Widget.get(tabbedPaneElement) as UI.TabbedPane.TabbedPane;
+    await raf();
+
+    const tabChild = container.querySelector('#tab1') as HTMLElement;
+    const headerTab = widget.headerElement().querySelector('#tab-tab1');
+    assert.exists(headerTab);
+    assert.isFalse(headerTab.classList.contains('closeable'));
+    assert.isNull(headerTab.querySelector('.close-button'));
+
+    tabChild.setAttribute('closeable', '');
+    await raf();
+    await widget.updateComplete;
+
+    assert.isTrue(widget.tabsById.get('tab1')?.isCloseable());
+    assert.isTrue(headerTab.classList.contains('closeable'));
+    assert.exists(headerTab.querySelector('.close-button'));
+
+    tabChild.removeAttribute('closeable');
+    await raf();
+    await widget.updateComplete;
+
+    assert.isFalse(widget.tabsById.get('tab1')?.isCloseable());
+    assert.isFalse(headerTab.classList.contains('closeable'));
+    assert.isNull(headerTab.querySelector('.close-button'));
   });
 
   it('continues to update tabs when attributes change after being reparented in the DOM', async () => {
@@ -1084,7 +1126,7 @@ describeWithEnvironment('TabbedPaneElement', () => {
 
       // Selecting another tab via user gesture must persist after MutationObserver microtasks.
       tabbedPane.selectTab('tab1', true);
-      await new Promise(resolve => setTimeout(resolve, 0));
+      await Promise.resolve();
       assert.strictEqual(tabbedPane.selectedTabId, 'tab1');
       assert.strictEqual(element.selectedTab, 'tab1');
       assert.isFalse(tab1Widget.element.classList.contains('hidden'));
@@ -1094,7 +1136,9 @@ describeWithEnvironment('TabbedPaneElement', () => {
   });
 });
 
-describeWithEnvironment('TabbedPane shrinkable tabs', () => {
+describe('TabbedPane shrinkable tabs', () => {
+  setupLocaleHooks();
+  setupGlobalTestUniverseHooks();
   /**
    * Returns the widths that shrinkable tabs with the given measured widths
    * get in a tabbed pane header of the given width.

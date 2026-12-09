@@ -7,8 +7,11 @@ import '../../ui/legacy/legacy.js';
 
 import * as Common from '../../core/common/common.js';
 import * as i18n from '../../core/i18n/i18n.js';
-import type * as LighthouseModel from '../../models/lighthouse/lighthouse.js';
+import * as SDK from '../../core/sdk/sdk.js';
+import * as LighthouseModel from '../../models/lighthouse/lighthouse.js';
+import * as Buttons from '../../ui/components/buttons/buttons.js';
 import * as UI from '../../ui/legacy/legacy.js';
+import {html, render} from '../../ui/lit/lit.js';
 import * as VisualLogging from '../../ui/visual_logging/visual_logging.js';
 
 import {
@@ -21,8 +24,18 @@ import {
 import lighthousePanelStyles from './lighthousePanel.css.js';
 import {CancelledError, ProtocolService} from './LighthouseProtocolService.js';
 import {LighthouseReportRenderer} from './LighthouseReportRenderer.js';
-import {Item, ReportSelector} from './LighthouseReportSelector.js';
-import {StartView} from './LighthouseStartView.js';
+import {Item, renderReportSelector, ReportSelector, type ReportSelectorInput} from './LighthouseReportSelector.js';
+import {
+  getRuntimeSetting,
+  getToolbarCheckboxInput,
+  getToolbarDropdownInput,
+  renderSettingsToolbar,
+  StartView,
+  TOOLBAR_CHECKBOX_SETTINGS,
+  TOOLBAR_DROPDOWN_SETTINGS,
+  type ToolbarCheckboxInput,
+  type ToolbarDropdownInput,
+} from './LighthouseStartView.js';
 import {StatusView} from './LighthouseStatusView.js';
 import {TimespanView} from './LighthouseTimespanView.js';
 
@@ -67,6 +80,51 @@ export class ActiveLighthouseReport {
   }
 }
 
+function renderToolbarAndSettings(
+    input: {
+      showStartView: boolean,
+      reports: ReportSelectorInput,
+      showSettingsPane: boolean,
+      settingsCheckboxes: ToolbarCheckboxInput[],
+      settingsDropdowns: ToolbarDropdownInput[],
+      onNewReport: () => void,
+      onClearAll: () => void,
+      onShowSettingsPaneChanged: (show: boolean) => void,
+    },
+    _output: undefined,
+    target: HTMLElement,
+    ): void {
+  // clang-format off
+  render(html`
+    <div class="lighthouse-toolbar-container" role="toolbar" jslog=${VisualLogging.toolbar()}>
+      <devtools-toolbar role="presentation">
+        <devtools-button .title=${i18nString(UIStrings.performAnAudit)}
+            .accessibleLabel=${i18nString(UIStrings.performAnAudit)} .iconName=${'plus'}
+            .variant=${Buttons.Button.Variant.TOOLBAR} .disabled=${input.showStartView}
+            .jslogContext=${'add'} @click=${input.onNewReport}></devtools-button>
+        <div class="toolbar-divider"></div>
+        ${renderReportSelector(input.reports)}
+        <devtools-button .title=${i18nString(UIStrings.clearAll)}
+            .accessibleLabel=${i18nString(UIStrings.clearAll)} .iconName=${'clear'}
+            .variant=${Buttons.Button.Variant.TOOLBAR} .disabled=${input.reports.items.length === 0}
+            .jslogContext=${'clear-all'} @click=${input.onClearAll}></devtools-button>
+      </devtools-toolbar>
+      <devtools-toolbar role="presentation" ?hidden=${!input.showStartView}>
+        <div class="toolbar-divider"></div>
+        <devtools-button .title=${i18nString(UIStrings.lighthouseSettings)}
+            .accessibleLabel=${i18nString(UIStrings.lighthouseSettings)} .iconName=${'gear'}
+            .toggledIconName=${'gear-filled'} .toggleType=${Buttons.Button.ToggleType.PRIMARY}
+            .toggleOnClick=${false} .toggled=${input.showSettingsPane} .variant=${Buttons.Button.Variant.ICON_TOGGLE}
+            jslog=${VisualLogging.toggle('lighthouse-show-settings-toolbar').track({click: true})}
+            @click=${() => input.onShowSettingsPaneChanged(!input.showSettingsPane)}></devtools-button>
+      </devtools-toolbar>
+    </div>
+    <div class="hbox lighthouse-settings-pane" ?hidden=${!input.showStartView || !input.showSettingsPane}>
+      ${renderSettingsToolbar(input.settingsCheckboxes, input.settingsDropdowns)}
+    </div>`, target);
+  // clang-format on
+}
+
 export class LighthousePanel extends UI.Panel.Panel {
   private readonly controller: LighthouseController;
   private readonly startView: StartView;
@@ -76,12 +134,14 @@ export class LighthousePanel extends UI.Panel.Panel {
   private unauditableExplanation: Nullable<string>;
   private readonly cachedRenderedReports: Map<LighthouseModel.ReporterTypes.ReportJSON, LighthouseReportRenderer>;
   private readonly auditResultsElement: HTMLElement;
-  private clearButton!: UI.Toolbar.ToolbarButton;
-  private newButton!: UI.Toolbar.ToolbarButton;
-  private reportSelector!: ReportSelector;
-  private settingsPane!: UI.Widget.Widget;
-  private rightToolbar!: UI.Toolbar.Toolbar;
-  private showSettingsPaneSetting!: Common.Settings.Setting<boolean>;
+  private readonly reportSelector: ReportSelector;
+  readonly #headerContainer: HTMLElement;
+  readonly #showSettingsPaneSetting: Common.Settings.Setting<boolean>;
+  readonly #onHeaderSettingChanged = (): void => {
+    this.requestUpdate();
+  };
+  #showingStartView = true;
+  readonly #targetManager: SDK.TargetManager.TargetManager;
 
   private constructor(
       controller: LighthouseController,
@@ -90,7 +150,15 @@ export class LighthousePanel extends UI.Panel.Panel {
     this.registerRequiredCSS(lighthousePanelStyles);
 
     this.controller = controller;
-    this.startView = new StartView(this.controller, this);
+    this.#targetManager = SDK.TargetManager.TargetManager.instance();
+    this.startView = new StartView();
+    this.startView.onStart = () => {
+      if (this.controller.getFlags().mode === 'timespan') {
+        void this.handleTimespanStart();
+      } else {
+        void this.handleCompleteRun();
+      }
+    };
     this.timespanView = new TimespanView(this);
     this.statusView = new StatusView(this);
 
@@ -105,19 +173,48 @@ export class LighthousePanel extends UI.Panel.Panel {
     this.controller.addEventListener(Events.PageAuditabilityChanged, this.refreshStartAuditUI.bind(this));
     this.controller.addEventListener(Events.PageWarningsChanged, this.refreshWarningsUI.bind(this));
     this.controller.addEventListener(Events.AuditProgressChanged, this.refreshStatusUI.bind(this));
+    this.#targetManager.addModelListener(SDK.ResourceTreeModel.ResourceTreeModel,
+                                         SDK.ResourceTreeModel.Events.PrimaryPageChanged, this.#onPrimaryPageChanged,
+                                         this);
 
-    this.renderToolbar();
+    this.reportSelector = new ReportSelector(() => this.renderStartView());
+    this.#showSettingsPaneSetting = Common.Settings.Settings.instance().createSetting(
+        'lighthouse-show-settings-toolbar', false, Common.Settings.SettingStorageType.SYNCED);
+    this.#headerContainer = this.contentElement.createChild('div');
+    this.#headerContainer.style.display = 'contents';
     this.auditResultsElement = this.contentElement.createChild('div', 'lighthouse-results-container');
     this.auditResultsElement.addEventListener('keydown', this.onKeyDown.bind(this));
     this.renderStartView();
 
-    this.controller.recomputePageAuditability();
     UI.Context.Context.instance().setFlavor(ActiveLighthouseReport, null);
+  }
+
+  override wasShown(): void {
+    super.wasShown();
+    this.#showSettingsPaneSetting.addChangeListener(this.#onHeaderSettingChanged);
+    for (const settingName of TOOLBAR_DROPDOWN_SETTINGS) {
+      getRuntimeSetting(settingName).setting.addChangeListener(this.#onHeaderSettingChanged);
+    }
+    this.requestUpdate();
+    if (this.#showingStartView) {
+      this.controller.recomputePageAuditability();
+    }
+  }
+
+  override willHide(): void {
+    this.#showSettingsPaneSetting.removeChangeListener(this.#onHeaderSettingChanged);
+    for (const settingName of TOOLBAR_DROPDOWN_SETTINGS) {
+      getRuntimeSetting(settingName).setting.removeChangeListener(this.#onHeaderSettingChanged);
+    }
+    super.willHide();
   }
 
   static instance(opts?: {forceNew: boolean, protocolService: ProtocolService, controller: LighthouseController}):
       LighthousePanel {
     if (!lighthousePanelInstace || opts?.forceNew) {
+      if (lighthousePanelInstace) {
+        lighthousePanelInstace.#dispose();
+      }
       const protocolService = opts?.protocolService ?? new ProtocolService();
       const controller = opts?.controller ?? new LighthouseController(protocolService);
 
@@ -125,6 +222,45 @@ export class LighthousePanel extends UI.Panel.Panel {
     }
 
     return lighthousePanelInstace;
+  }
+
+  /**
+   * Used downstream in Lighthouse's CI (pptr-run-devtools.js, see
+   * https://github.com/GoogleChrome/lighthouse/blob/main/.github/workflows/devtools.yml)
+   * to pass a custom Lighthouse config to the worker. Must not be deleted.
+   */
+  setConfigForTesting(config: object): void {
+    this.controller.setConfigForTesting(config);
+  }
+
+  #dispose(): void {
+    this.#targetManager.removeModelListener(SDK.ResourceTreeModel.ResourceTreeModel,
+                                            SDK.ResourceTreeModel.Events.PrimaryPageChanged, this.#onPrimaryPageChanged,
+                                            this);
+  }
+
+  #onPrimaryPageChanged(
+      event: Common.EventTarget
+          .EventTargetEvent<SDK.ResourceTreeModel.EventTypes[SDK.ResourceTreeModel.Events.PrimaryPageChanged]>): void {
+    const frame = event.data.frame;
+    if (frame.resourceTreeModel().target() !== this.#targetManager.primaryPageTarget()) {
+      return;
+    }
+    if (this.controller.getCurrentRun()) {
+      return;
+    }
+    const activeReport = UI.Context.Context.instance().flavor(ActiveLighthouseReport);
+    if (!activeReport || activeReport.report.isImported) {
+      return;
+    }
+    const verifiedOrigin =
+        LighthouseModel.ReportOriginTracker.ReportOriginTracker.instance().getVerifiedOrigin(activeReport.report);
+    const urlOrigin = frame.url ? SDK.SecurityOrigin.SecurityOrigin.create(frame.url) : null;
+    const newOrigin = urlOrigin?.isFile() ? urlOrigin : frame.securityOrigin();
+    if (!verifiedOrigin || verifiedOrigin.isOpaque() || newOrigin.isOpaque() ||
+        !verifiedOrigin.isSameOriginWith(newOrigin)) {
+      UI.Context.Context.instance().setFlavor(ActiveLighthouseReport, null);
+    }
   }
 
   static getEvents(): typeof Events {
@@ -193,7 +329,7 @@ export class LighthousePanel extends UI.Panel.Panel {
     }
 
     this.warningText = evt.data.warning;
-    this.startView.setWarningText(evt.data.warning);
+    this.startView.warningText = evt.data.warning;
   }
 
   private refreshStartAuditUI(evt: Common.EventTarget.EventTargetEvent<PageAuditabilityChangedEvent>): void {
@@ -202,74 +338,40 @@ export class LighthousePanel extends UI.Panel.Panel {
       return;
     }
 
-    this.startView.refresh();
-
+    this.startView.mode = this.controller.getFlags().mode;
     this.unauditableExplanation = evt.data.helpText;
-    this.startView.setUnauditableExplanation(evt.data.helpText);
-    this.startView.setStartButtonEnabled(!evt.data.helpText);
+    this.startView.unauditableExplanation = evt.data.helpText;
+    this.startView.startButtonEnabled = !evt.data.helpText;
   }
 
   private refreshStatusUI(evt: Common.EventTarget.EventTargetEvent<AuditProgressChangedEvent>): void {
     this.statusView.updateStatus(evt.data.message);
   }
 
-  private refreshToolbarUI(): void {
-    this.clearButton.setEnabled(this.reportSelector.hasItems());
-  }
-
   private clearAll(): void {
     this.reportSelector.clearAll();
     this.renderStartView();
-    this.refreshToolbarUI();
   }
 
-  private renderToolbar(): void {
-    const lighthouseToolbarContainer = this.element.createChild('div', 'lighthouse-toolbar-container');
-    lighthouseToolbarContainer.setAttribute('jslog', `${VisualLogging.toolbar()}`);
-    lighthouseToolbarContainer.role = 'toolbar';
-
-    const toolbar = lighthouseToolbarContainer.createChild('devtools-toolbar');
-    toolbar.role = 'presentation';
-
-    this.newButton = new UI.Toolbar.ToolbarButton(i18nString(UIStrings.performAnAudit), 'plus');
-    toolbar.appendToolbarItem(this.newButton);
-    this.newButton.addEventListener(UI.Toolbar.ToolbarButton.Events.CLICK, this.renderStartView.bind(this));
-
-    toolbar.appendSeparator();
-
-    this.reportSelector = new ReportSelector(() => this.renderStartView());
-    toolbar.appendToolbarItem(this.reportSelector.comboBox());
-
-    this.clearButton = new UI.Toolbar.ToolbarButton(i18nString(UIStrings.clearAll), 'clear');
-    toolbar.appendToolbarItem(this.clearButton);
-    this.clearButton.addEventListener(UI.Toolbar.ToolbarButton.Events.CLICK, this.clearAll.bind(this));
-
-    this.settingsPane = new UI.Widget.HBox();
-    this.settingsPane.show(this.contentElement);
-    this.settingsPane.element.classList.add('lighthouse-settings-pane');
-    this.settingsPane.element.appendChild(this.startView.settingsToolbar());
-    this.showSettingsPaneSetting = Common.Settings.Settings.instance().createSetting(
-        'lighthouse-show-settings-toolbar', false, Common.Settings.SettingStorageType.SYNCED);
-
-    this.rightToolbar = lighthouseToolbarContainer.createChild('devtools-toolbar');
-    this.rightToolbar.role = 'presentation';
-    this.rightToolbar.appendSeparator();
-    this.rightToolbar.appendToolbarItem(new UI.Toolbar.ToolbarSettingToggle(
-        this.showSettingsPaneSetting, 'gear', i18nString(UIStrings.lighthouseSettings), 'gear-filled'));
-    this.showSettingsPaneSetting.addChangeListener(this.updateSettingsPaneVisibility.bind(this));
-    this.updateSettingsPaneVisibility();
-
-    this.refreshToolbarUI();
-  }
-
-  private updateSettingsPaneVisibility(): void {
-    this.settingsPane.element.classList.toggle('hidden', !this.showSettingsPaneSetting.get());
-  }
-
-  private toggleSettingsDisplay(show: boolean): void {
-    this.rightToolbar.classList.toggle('hidden', !show);
-    this.settingsPane.element.classList.toggle('hidden', !show);
-    this.updateSettingsPaneVisibility();
+  override performUpdate(): void {
+    const selectedItem = this.reportSelector.selectedItem();
+    renderToolbarAndSettings({
+      showStartView: this.#showingStartView,
+      reports: {
+        items: this.reportSelector.items().map(item => ({id: item.id, label: item.label})),
+        selectedId: selectedItem ? selectedItem.id : null,
+        onSelect: id => {
+          this.reportSelector.select(id);
+        },
+      },
+      showSettingsPane: this.#showSettingsPaneSetting.get(),
+      settingsCheckboxes: TOOLBAR_CHECKBOX_SETTINGS.map(getToolbarCheckboxInput),
+      settingsDropdowns: TOOLBAR_DROPDOWN_SETTINGS.map(getToolbarDropdownInput),
+      onNewReport: () => this.renderStartView(),
+      onClearAll: () => this.clearAll(),
+      onShowSettingsPaneChanged: show => this.#showSettingsPaneSetting.set(show),
+    },
+                             undefined, this.#headerContainer);
   }
 
   private renderStartView(): void {
@@ -283,17 +385,17 @@ export class LighthousePanel extends UI.Panel.Panel {
     UI.Context.Context.instance().setFlavor(ActiveLighthouseReport, null);
     this.contentElement.classList.toggle('in-progress', false);
 
+    this.#showingStartView = true;
+    this.startView.mode = this.controller.getFlags().mode;
     this.startView.show(this.contentElement);
-    this.toggleSettingsDisplay(true);
-    this.startView.setUnauditableExplanation(this.unauditableExplanation);
-    this.startView.setStartButtonEnabled(!this.unauditableExplanation);
+    this.controller.recomputePageAuditability();
+    this.requestUpdate();
+    this.startView.unauditableExplanation = this.unauditableExplanation;
+    this.startView.startButtonEnabled = !this.unauditableExplanation;
     if (!this.unauditableExplanation) {
       void this.startView.updateComplete.then(() => this.startView.focus());
     }
-    this.startView.setWarningText(this.warningText);
-
-    this.newButton.setEnabled(false);
-    this.refreshToolbarUI();
+    this.startView.warningText = this.warningText;
     this.setDefaultFocusedElement(this.startView.element);
   }
 
@@ -318,7 +420,7 @@ export class LighthousePanel extends UI.Panel.Panel {
 
   private renderReport(lighthouseResult: LighthouseModel.ReporterTypes.ReportJSON,
                        artifacts?: LighthouseModel.ReporterTypes.RunnerResultArtifacts): void {
-    this.toggleSettingsDisplay(false);
+    this.#showingStartView = false;
     this.contentElement.classList.toggle('in-progress', false);
     this.startView.hideWidget();
     this.statusView.hide();
@@ -326,8 +428,7 @@ export class LighthousePanel extends UI.Panel.Panel {
       reportWidget.detach();
     }
     this.auditResultsElement.removeChildren();
-    this.newButton.setEnabled(true);
-    this.refreshToolbarUI();
+    this.requestUpdate();
 
     UI.Context.Context.instance().setFlavor(ActiveLighthouseReport, new ActiveLighthouseReport(lighthouseResult));
 

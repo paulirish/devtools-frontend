@@ -173,8 +173,6 @@ export interface ViewInput {
   onContextAdd: (() => void)|null;
 }
 
-export type ViewOutput = undefined;
-
 function getContextRemoveLabel(context: AiAssistanceModel.AiAgent.ConversationContext<unknown>):
     Platform.UIString.LocalizedString {
   if (context instanceof AiAssistanceModel.FileContext.FileContext) {
@@ -195,7 +193,7 @@ function getContextRemoveLabel(context: AiAssistanceModel.AiAgent.ConversationCo
   return lockedString(UIStringsNotTranslate.removeContext);
 }
 
-export const DEFAULT_VIEW = (input: ViewInput, _output: ViewOutput, target: HTMLElement): void => {
+export const DEFAULT_VIEW = (input: ViewInput, _output: undefined, target: HTMLElement): void => {
   const chatInputContainerCls = Lit.Directives.classMap({
     'chat-input-container': true,
     'single-line-layout': !input.context,
@@ -528,11 +526,16 @@ export class ChatInput extends UI.Widget.Widget implements SDK.TargetManager.Obs
     return !text.trim();
   }
 
+  /**
+   * Called when the user submits a prompt. Returns `true` if the submission was
+   * accepted and the input should clear, or `false` to keep the draft text and
+   * image attachment.
+   */
   onTextSubmit: (
       text: string,
       imageInput?: Host.AidaClient.Part,
       multimodalInputType?: AiAssistanceModel.AiAgent.MultimodalInputType,
-      ) => void = () => {};
+      ) => boolean | Promise<boolean> = () => true;
   onTextChange: (text: string) => void = () => {};
   onContextClick = (): void => {};
   onInspectElementClick = (): void => {};
@@ -708,16 +711,16 @@ export class ChatInput extends UI.Widget.Widget implements SDK.TargetManager.Obs
 
   override wasShown(): void {
     super.wasShown();
-    SDK.TargetManager.TargetManager.instance().addModelListener(
-        SDK.ResourceTreeModel.ResourceTreeModel, SDK.ResourceTreeModel.Events.PrimaryPageChanged,
-        this.#onPrimaryPageChanged, this);
+    SDK.TargetManager.TargetManager.instance().addModelListener(SDK.ResourceTreeModel.ResourceTreeModel,
+                                                                SDK.ResourceTreeModel.Events.PrimaryPageChanged,
+                                                                this.#onPrimaryPageChanged, this);
   }
 
   override willHide(): void {
     super.willHide();
-    SDK.TargetManager.TargetManager.instance().removeModelListener(
-        SDK.ResourceTreeModel.ResourceTreeModel, SDK.ResourceTreeModel.Events.PrimaryPageChanged,
-        this.#onPrimaryPageChanged, this);
+    SDK.TargetManager.TargetManager.instance().removeModelListener(SDK.ResourceTreeModel.ResourceTreeModel,
+                                                                   SDK.ResourceTreeModel.Events.PrimaryPageChanged,
+                                                                   this.#onPrimaryPageChanged, this);
   }
 
   #onPrimaryPageChanged(): void {
@@ -773,23 +776,37 @@ export class ChatInput extends UI.Widget.Widget implements SDK.TargetManager.Obs
     this.#textAreaRef.value?.focus();
   }
 
+  #submit(text: string): void {
+    const loadedImage = this.#imageInput && !this.#imageInput.isLoading ? this.#imageInput : undefined;
+    const imageInput =
+        loadedImage?.data ? {inlineData: {data: loadedImage.data, mimeType: loadedImage.mimeType}} : undefined;
+    const clearIfSubmitted = (submitted: boolean): void => {
+      if (!submitted) {
+        return;
+      }
+      this.#imageInput = undefined;
+      this.#historyOffset = -1;
+      this.#uncommittedText = '';
+      this.setInputValue('');
+    };
+    const result = this.onTextSubmit(text, imageInput, loadedImage?.inputType);
+    if (typeof result === 'boolean') {
+      clearIfSubmitted(result);
+    } else {
+      void result.then(clearIfSubmitted);
+    }
+  }
+
   onSubmit = (event: SubmitEvent): void => {
     event.preventDefault();
     if (this.#imageInput?.isLoading) {
       return;
     }
-    const imageInput = !this.#imageInput?.isLoading && this.#imageInput?.data ?
-        {inlineData: {data: this.#imageInput.data, mimeType: this.#imageInput.mimeType}} :
-        undefined;
-    const text = this.#textAreaRef.value?.value?.trim() ?? '';
-    if (!text && !imageInput) {
+    const text = this.#textAreaRef.value?.value ?? '';
+    if (!text.trim() && !this.#imageInput?.data) {
       return;
     }
-    this.onTextSubmit(this.#textAreaRef.value?.value ?? '', imageInput, this.#imageInput?.inputType);
-    this.#imageInput = undefined;
-    this.#historyOffset = -1;
-    this.#uncommittedText = '';
-    this.setInputValue('');
+    this.#submit(text);
   };
 
   onTextAreaKeyDown = (event: KeyboardEvent): void => {
@@ -824,14 +841,7 @@ export class ChatInput extends UI.Widget.Widget implements SDK.TargetManager.Obs
       if (!event.target?.value || this.#imageInput?.isLoading) {
         return;
       }
-      const imageInput = !this.#imageInput?.isLoading && this.#imageInput?.data ?
-          {inlineData: {data: this.#imageInput.data, mimeType: this.#imageInput.mimeType}} :
-          undefined;
-      this.onTextSubmit(event.target.value, imageInput, this.#imageInput?.inputType);
-      this.#imageInput = undefined;
-      this.#historyOffset = -1;
-      this.#uncommittedText = '';
-      this.setInputValue('');
+      this.#submit(event.target.value);
     }
   };
 
