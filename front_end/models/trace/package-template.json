@@ -3,6 +3,19 @@
   "version": "0.0.1",
   "description": "",
   "main": "models/trace/trace.js",
+  "files": [
+    "core",
+    "generated",
+    "locales",
+    "models",
+    "third_party",
+    "analyze-trace.mjs",
+    "analyze-inspector-issues.mjs",
+    "!**/*-tsconfig.json",
+    "!**/*-tsconfig.ref.json",
+    "!**/*.stamp",
+    "!**/*.tsbuildinfo"
+  ],
   "scripts": {
     "test": "node --test && npm run type-check",
     "type-check": "tsc --build ./tsconfig.json",
