@@ -25,6 +25,7 @@ const GIT_BUILD_GLOBS = ['--', 'BUILD.gn', '*/BUILD.gn'] as const;
  */
 const ARCHITECTURAL_LAYERS = ['core', 'models', 'ui', 'panels'] as const;
 const PUBLIC_ENTRYPOINT_NAMES = new Set(['bundle', 'meta']);
+const SHARED_PANEL_DIRS = new Set(['common', 'utils']);
 const PUBLIC_STANDALONE_TARGETS = new Set([
   '//extension-api:extension-api',
   '//front_end/Images:Images',
@@ -32,6 +33,7 @@ const PUBLIC_STANDALONE_TARGETS = new Set([
   '//front_end/generated:aria_properties',
   '//front_end/generated:deprecation',
   '//front_end/generated:generated',
+  '//front_end/generated:inspector_backend_metadata',
   '//front_end/generated:supported_css_properties',
 ]);
 
@@ -75,12 +77,12 @@ function isPublicTarget(targetDir: string, targetName: string): boolean {
       targetDir.startsWith('front_end/third_party/');
 }
 
-function isFoundationOrMcp(dir: string): boolean {
-  return isUnderDir(dir, 'front_end/foundation') || isUnderDir(dir, 'mcp');
+function isFoundation(dir: string): boolean {
+  return isUnderDir(dir, 'front_end/foundation');
 }
 
 function isCheckedDir(dir: string): boolean {
-  if (!dir.startsWith('front_end/') && !isUnderDir(dir, 'mcp')) {
+  if (!dir.startsWith('front_end/')) {
     return false;
   }
   return !isUnderDir(dir, 'front_end/testing') && !dir.split('/').includes('fixtures');
@@ -100,7 +102,7 @@ function findBoundaryViolation(consumerDir: string, targetDir: string, targetNam
   }
   const consumerPanel = panelName(consumerDir);
   const targetPanel = panelName(targetDir);
-  if (consumerPanel && targetPanel && consumerPanel !== targetPanel && targetPanel !== 'common') {
+  if (consumerPanel && targetPanel && consumerPanel !== targetPanel && !SHARED_PANEL_DIRS.has(targetPanel)) {
     return 'cross-panel dependency';
   }
   const consumerLayer = getArchitecturalLayer(consumerDir);
@@ -109,8 +111,8 @@ function findBoundaryViolation(consumerDir: string, targetDir: string, targetNam
       ARCHITECTURAL_LAYERS.indexOf(consumerLayer) < ARCHITECTURAL_LAYERS.indexOf(targetLayer)) {
     return 'upward layer dependency';
   }
-  if (isFoundationOrMcp(consumerDir) && targetLayer !== null && targetLayer !== 'core') {
-    return 'foundation/mcp dependency on non-core layer';
+  if (isFoundation(consumerDir) && targetLayer !== null && targetLayer !== 'core') {
+    return 'foundation dependency on non-core layer';
   }
   return null;
 }

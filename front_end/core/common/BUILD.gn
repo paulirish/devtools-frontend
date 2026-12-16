@@ -52,7 +52,7 @@ devtools_foundation_module("common") {
   ]
 }
 
-devtools_entrypoint("bundle") {
+devtools_foundation_entrypoint("bundle") {
   entrypoint = "common.ts"
 
   ts_deps = [
@@ -103,4 +103,10 @@ devtools_foundation_module("foundation_unittests") {
     "../platform:bundle",
     "../root:bundle",
   ]
+}
+
+devtools_property_test_module("property_unittests") {
+  sources = [ "ColorConverter.property.test.ts" ]
+
+  ts_deps = [ ":bundle" ]
 }

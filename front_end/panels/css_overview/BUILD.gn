@@ -53,7 +53,7 @@ devtools_ui_module("css_overview") {
   deps = [ ":css_files" ]
 }
 
-devtools_entrypoint("bundle") {
+devtools_ui_entrypoint("bundle") {
   entrypoint = "css_overview.ts"
 
   ts_deps = [ ":css_overview" ]
@@ -67,7 +67,7 @@ devtools_entrypoint("bundle") {
   visibility += devtools_panels_visibility
 }
 
-devtools_entrypoint("meta") {
+devtools_ui_entrypoint("meta") {
   entrypoint = "css_overview-meta.ts"
 
   ts_deps = [
@@ -83,15 +83,18 @@ devtools_ui_module("unittests") {
   testonly = true
 
   sources = [
+    "CSSOverviewCompletedView.test.ts",
     "CSSOverviewPanel.test.ts",
     "CSSOverviewProcessingView.test.ts",
   ]
 
   ts_deps = [
     ":bundle",
+    "../../core/common:bundle",
     "../../core/sdk:bundle",
     "../../generated",
     "../../testing",
     "../../ui/legacy:bundle",
+    "../../ui/lit:bundle",
   ]
 }

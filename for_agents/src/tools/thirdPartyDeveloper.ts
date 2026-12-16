@@ -1,8 +1,6 @@
-/**
- * @license
- * Copyright 2026 Google LLC
- * SPDX-License-Identifier: Apache-2.0
- */
+// Copyright 2026 The Chromium Authors
+// Use of this source code is governed by a BSD-style license that can be
+// found in the LICENSE file.
 
 import {zod, ajv, type JSONSchema7} from '../third_party/index.js';
 import {zodTransform} from '../utils/zod.js';
@@ -121,6 +119,7 @@ export const executeThirdPartyDeveloperTool: PageToolFactory = definePageTool(
         toolName,
         params,
         response,
+        {signal: request.signal},
       );
     },
   }),

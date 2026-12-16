@@ -1,20 +1,18 @@
-/**
- * @license
- * Copyright 2026 Google LLC
- * SPDX-License-Identifier: Apache-2.0
- */
+// Copyright 2026 The Chromium Authors
+// Use of this source code is governed by a BSD-style license that can be
+// found in the LICENSE file.
 
 import assert from 'node:assert/strict';
 import type {IncomingMessage, ServerResponse} from 'node:http';
 import {describe, it} from 'node:test';
 
+import type {ParsedArguments} from '../src/config/mcp-options.js';
 import type {McpContext} from '../src/McpContext.js';
 import type {McpResponse} from '../src/McpResponse.js';
 import {emulate} from '../src/tools/emulation.js';
 import {lighthouseAudit} from '../src/tools/lighthouse.js';
 import {navigatePage} from '../src/tools/pages.js';
 import {evaluateScript} from '../src/tools/script.js';
-import type {ParsedArguments} from '../src/config/mcp-options.js';
 
 import {serverHooks, type TestServer} from './server.js';
 import {withMcpContext} from './utils.js';

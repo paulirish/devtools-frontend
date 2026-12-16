@@ -8,9 +8,11 @@ import sinon from 'sinon';
 
 import * as Common from '../../core/common/common.js';
 import * as Host from '../../core/host/host.js';
+import * as i18n from '../../core/i18n/i18n.js';
 import * as Root from '../../core/root/root.js';
 import * as SDK from '../../core/sdk/sdk.js';
 import type * as Protocol from '../../generated/protocol.js';
+import * as Logs from '../../models/logs/logs.js';
 import * as PanelCommon from '../../panels/common/common.js';
 import {getMenuForToolbarButton} from '../../testing/ContextMenuHelpers.js';
 import {dispatchKeyDownEvent, renderElementIntoDOM} from '../../testing/DOMHelpers.js';
@@ -24,6 +26,7 @@ import {checkForPendingActivity} from '../../testing/TrackAsyncOperations.js';
 import {getVeHash} from '../../testing/VisualLoggingHelpers.js';
 import * as Components from '../../ui/legacy/components/utils/utils.js';
 import * as UI from '../../ui/legacy/legacy.js';
+import * as SettingsUI from '../../ui/settings/settings.js';
 import * as VisualLogging from '../../ui/visual_logging/visual_logging.js';
 
 import * as Main from './main.js';
@@ -365,12 +368,11 @@ describe('MainImpl VE logging startup', () => {
 
   afterEach(teardownMainImpl);
 
-  it('starts VE logging only after app UI and toolbars are rendered without burning leading-edge slot', async () => {
+  it('starts VE logging only after app UI and toolbars are rendered', async () => {
     sinon.stub(Host.InspectorFrontendHost.InspectorFrontendHostInstance, 'getHostConfig')
         .callsFake(cb => cb({devToolsVeLogging: {enabled: true}}));
     const readyForTest = sinon.stub(Host.InspectorFrontendHost.InspectorFrontendHostInstance, 'readyForTest');
     const recordImpression = sinon.stub(Host.InspectorFrontendHost.InspectorFrontendHostInstance, 'recordImpression');
-    const throttlerScheduleSpy = sinon.spy(Common.Throttler.Throttler.prototype, 'schedule');
 
     const presentUI = sinon.spy((doc: Document) => {
       const panel = doc.createElement('div');
@@ -410,14 +412,13 @@ describe('MainImpl VE logging startup', () => {
 
     sinon.assert.calledOnce(readyForTest);
     sinon.assert.calledOnce(recordImpression);
-    const scheduledThrottlersDuringStartup = [...throttlerScheduleSpy.thisValues];
     const impressions =
         recordImpression.firstCall.firstArg.impressions as Host.InspectorFrontendHostAPI.VisualElementImpression[];
     const contexts = impressions.map(i => i.context);
     assert.includeMembers(contexts, [await getVeHash('elements'), await getVeHash('main')]);
     assert.isTrue(impressions.some(i => i.width === 16 && i.height === 16));
 
-    // Verify processingThrottler's leading-edge slot was not consumed during startup.
+    // Changes after startup are still logged.
     recordImpression.resetHistory();
     const panelContent = document.createElement('div');
     panelContent.id = 'panel-content';
@@ -426,8 +427,6 @@ describe('MainImpl VE logging startup', () => {
     panelContent.style.height = '100px';
     renderElementIntoDOM(panelContent, {allowMultipleChildren: true});
     const [impressionEvent] = await expectCall(recordImpression);
-    const processingThrottler = throttlerScheduleSpy.lastCall.thisValue;
-    assert.notInclude(scheduledThrottlersDuringStartup, processingThrottler);
     assert.lengthOf(impressionEvent.impressions, 1);
     assert.deepInclude(impressionEvent.impressions[0], {type: 1, context: 42, width: 100, height: 100});
   });
@@ -491,5 +490,82 @@ describe('MainImpl VE logging startup', () => {
     await main.readyForTest();
 
     sinon.assert.notCalled(recordImpression);
+  });
+});
+
+describe('ClearConsoleAndNetworkActionDelegate', () => {
+  setupLocaleHooks();
+  setupGlobalTestUniverseHooks();
+
+  it('clears both Console messages and Network log and announces completion', () => {
+    const requestClearMessagesSpy = sinon.spy(SDK.ConsoleModel.ConsoleModel, 'requestClearMessages');
+    const resetNetworkLogSpy = sinon.spy(Logs.NetworkLog.NetworkLog.instance(), 'reset');
+    const alertSpy = sinon.spy(UI.ARIAUtils.LiveAnnouncer, 'alert');
+
+    const delegate = new Main.MainImpl.ClearConsoleAndNetworkActionDelegate();
+    assert.isTrue(delegate.handleAction(UI.Context.Context.instance(), 'main.clear-console-and-network'));
+
+    sinon.assert.calledOnceWithExactly(requestClearMessagesSpy, SDK.TargetManager.TargetManager.instance());
+    sinon.assert.calledOnceWithExactly(resetNetworkLogSpy, true);
+    sinon.assert.calledOnceWithExactly(alertSpy, 'Console and Network cleared');
+  });
+
+  it('returns false for unrelated action IDs', () => {
+    const requestClearMessagesSpy = sinon.spy(SDK.ConsoleModel.ConsoleModel, 'requestClearMessages');
+    const resetNetworkLogSpy = sinon.spy(Logs.NetworkLog.NetworkLog.instance(), 'reset');
+
+    const delegate = new Main.MainImpl.ClearConsoleAndNetworkActionDelegate();
+    assert.isFalse(delegate.handleAction(UI.Context.Context.instance(), 'main.debug-reload'));
+
+    sinon.assert.notCalled(requestClearMessagesSpy);
+    sinon.assert.notCalled(resetNetworkLogSpy);
+  });
+});
+
+describe('MainImpl.requestAndRegisterLocaleData', () => {
+  setupLocaleHooks();
+  setupGlobalTestUniverseHooks();
+
+  beforeEach(() => {
+    i18n.i18n.resetLocaleDataForTest();
+    registerTestTeardown(() => i18n.i18n.resetLocaleDataForTest());
+  });
+
+  it('fetches only the requested non-en-US locale when it succeeds', async () => {
+    Common.Settings.Settings.instance().resolve(SettingsUI.MainSettings.languageSettingDescriptor).set('de');
+    const fetchStub = sinon.stub(window, 'fetch').resolves(new Response('{}'));
+
+    await Main.MainImpl.MainImpl.prototype.requestAndRegisterLocaleData();
+
+    sinon.assert.calledOnce(fetchStub);
+    assert.include(String(fetchStub.firstCall.args[0]), '/de.json');
+    assert.strictEqual(i18n.DevToolsLocale.DevToolsLocale.instance().locale, 'de');
+  });
+
+  it('falls back to en-US and fetches en-US when a non-en-US locale fails', async () => {
+    Common.Settings.Settings.instance().resolve(SettingsUI.MainSettings.languageSettingDescriptor).set('de');
+    sinon.stub(console, 'warn');
+    const fetchStub = sinon.stub(window, 'fetch');
+    fetchStub.onFirstCall().rejects(new Error('network error'));
+    fetchStub.onSecondCall().resolves(new Response('{}'));
+
+    await Main.MainImpl.MainImpl.prototype.requestAndRegisterLocaleData();
+
+    sinon.assert.calledTwice(fetchStub);
+    assert.include(String(fetchStub.firstCall.args[0]), '/de.json');
+    assert.include(String(fetchStub.secondCall.args[0]), '/en-US.json');
+    assert.strictEqual(i18n.DevToolsLocale.DevToolsLocale.instance().locale, 'en-US');
+  });
+
+  it('does not retry en-US when fetching en-US itself fails', async () => {
+    Common.Settings.Settings.instance().resolve(SettingsUI.MainSettings.languageSettingDescriptor).set('en-US');
+    sinon.stub(console, 'warn');
+    const fetchStub = sinon.stub(window, 'fetch').rejects(new Error('network error'));
+
+    await Main.MainImpl.MainImpl.prototype.requestAndRegisterLocaleData();
+
+    sinon.assert.calledOnce(fetchStub);
+    assert.include(String(fetchStub.firstCall.args[0]), '/en-US.json');
+    assert.strictEqual(i18n.DevToolsLocale.DevToolsLocale.instance().locale, 'en-US');
   });
 });

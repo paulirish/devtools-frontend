@@ -1,8 +1,6 @@
-/**
- * @license
- * Copyright 2026 Google LLC
- * SPDX-License-Identifier: Apache-2.0
- */
+// Copyright 2026 The Chromium Authors
+// Use of this source code is governed by a BSD-style license that can be
+// found in the LICENSE file.
 
 import assert from 'node:assert';
 import {
@@ -355,12 +353,14 @@ describe('Telemetry E2E', () => {
 
   it('handles SIGKILL', () =>
     runTelemetryTest(ctx => {
-      ctx.process!.kill('SIGKILL');
+      assert.ok(ctx.process);
+      ctx.process.kill('SIGKILL');
     }));
 
   it('handles SIGTERM', () =>
     runTelemetryTest(ctx => {
-      ctx.process!.kill('SIGTERM');
+      assert.ok(ctx.process);
+      ctx.process.kill('SIGTERM');
     }));
 
   it(
@@ -369,7 +369,8 @@ describe('Telemetry E2E', () => {
     () =>
       runTelemetryTest(
         ctx => {
-          process.kill(-ctx.process!.pid!, 'SIGTERM');
+          assert.ok(ctx.process?.pid);
+          process.kill(-ctx.process.pid, 'SIGTERM');
         },
         {detached: true},
       ),

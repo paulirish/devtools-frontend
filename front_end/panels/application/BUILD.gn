@@ -110,7 +110,6 @@ devtools_ui_module("application") {
     "../../ui/components/lists:bundle",
     "../../ui/components/node_text:bundle",
     "../../ui/components/report_view:bundle",
-    "../../ui/components/tree_outline:bundle",
     "../../ui/geometry:bundle",
     "../../ui/helpers:bundle",
     "../../ui/i18n:bundle",
@@ -138,11 +137,12 @@ devtools_ui_module("application") {
   ]
 }
 
-devtools_entrypoint("bundle") {
+devtools_ui_entrypoint("bundle") {
   entrypoint = "application.ts"
 
   ts_deps = [
     ":application",
+    "./preloading/helper:bundle",
     "components:bundle",
   ]
 
@@ -155,7 +155,7 @@ devtools_entrypoint("bundle") {
   visibility += devtools_panels_visibility
 }
 
-devtools_entrypoint("meta") {
+devtools_ui_entrypoint("meta") {
   entrypoint = "application-meta.ts"
 
   ts_deps = [
@@ -164,7 +164,6 @@ devtools_entrypoint("meta") {
     "../../core/i18n:bundle",
     "../../core/sdk:bundle",
     "../../ui/legacy:bundle",
-    "./preloading/helper:bundle",
   ]
 
   visibility = [ "../../entrypoints/*" ]
@@ -203,6 +202,7 @@ devtools_ui_module("unittests") {
     "ServiceWorkerUpdateCycleView.test.ts",
     "ServiceWorkersView.test.ts",
     "StorageBucketsTreeElement.test.ts",
+    "StorageItemsToolbar.test.ts",
     "StorageView.test.ts",
     "SubAppsView.test.ts",
     "WebMCPTreeElement.test.ts",
@@ -227,7 +227,6 @@ devtools_ui_module("unittests") {
     "../../models/workspace:bundle",
     "../../testing",
     "../../ui/components/buttons:bundle",
-    "../../ui/components/render_coordinator:bundle",
     "../../ui/components/report_view:bundle",
     "../../ui/kit:bundle",
     "../../ui/legacy:bundle",

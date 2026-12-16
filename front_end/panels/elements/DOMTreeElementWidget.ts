@@ -62,7 +62,6 @@ import type {DirectiveResult} from '../../ui/lit/lit.js';
 import * as SettingsUI from '../../ui/settings/settings.js';
 import * as VisualLogging from '../../ui/visual_logging/visual_logging.js';
 import * as PanelsCommon from '../common/common.js';
-import * as Media from '../media/media.js';
 
 import * as ElementsComponents from './components/components.js';
 import {cssPath} from './DOMPath.js';
@@ -101,10 +100,13 @@ export function buildChangeSelector(tracker: ChangeTracker.ChangeTracker.ChangeT
 
 const {html, nothing, render, Directives: {classMap, ifDefined, ref, repeat, styleMap, until}} = Lit;
 const {animateOn} = UI.UIUtils;
-const {widget} = UI.Widget;
 const {RegisteredAdorners} = ElementsComponents.AdornerManager;
 
 const UIStrings = {
+  /**
+   * @description ARIA label for a button expanding a collapsed subtree.
+   */
+  expand: 'Expand',
   /**
    * @description Title for Ad adorner. This element is marked as advertisement element.
    */
@@ -527,10 +529,16 @@ function renderTitle(node: SDK.DOMModel.DOMNode, input: ViewInput): Lit.LitTempl
 
       if (isExpandable) {
         if (!expanded) {
-          return html`${openingTag}<devtools-widget ${
-              widget(ElementsComponents.ElementsTreeExpandButton.ElementsTreeExpandButton, {
-                clickHandler: onExpand,
-              })}></devtools-widget><span style="font-size: 0;"
+          // This button's innerText will be tested by e2e test and blink layout tests.
+          // It can't have any other characters like '\n' or space, otherwise it will break tests.
+          return html`${openingTag}<button
+              class="elements-tree-expand-button expand-button"
+              tabindex="-1"
+              aria-label=${i18nString(UIStrings.expand)}
+              jslog=${VisualLogging.action('expand').track({
+            click: true,
+          })}
+              @click=${onExpand}><span class="expand-button-icon"></span></button><span style="font-size: 0;"
                   >\u2026</span>\u200B${renderClosingTag()}`;
         }
         return openingTag;
@@ -1300,10 +1308,10 @@ export class DOMTreeElementWidget extends UI.Widget.Widget {
   computeLeftIndent?: number|(() => number);
 
   /** Expands the node in the parent tree. Invoked by the `…` button of a collapsed element. */
-  expandNode?: () => void;
+  expandNode?: (node: SDK.DOMModel.DOMNode) => void;
   selectDOMNode?: (node: SDK.DOMModel.DOMNode, selectedByUser?: boolean) => void;
   revealInTopLayer?: (node: SDK.DOMModel.DOMNode) => void;
-  showContextMenu?: (event: Event) => void;
+  showContextMenu?: (node: SDK.DOMModel.DOMNode, event: Event) => void;
   toggleHideElement?: (node: SDK.DOMModel.DOMNode) => Promise<void>;
   isToggledToHidden?: (node: SDK.DOMModel.DOMNode) => boolean;
   selectNodeAfterEdit?: (wasExpanded: boolean, error: string|null, newNode: SDK.DOMModel.DOMNode|null,
@@ -1574,6 +1582,12 @@ export class DOMTreeElementWidget extends UI.Widget.Widget {
     this.editing = null;
   }
 
+  readonly #onExpand = (): void => {
+    if (this.node) {
+      this.expandNode?.(this.node);
+    }
+  };
+
   #onDblClick(event: MouseEvent): void {
     if (!this.node || this.editing || this.isClosingTag) {
       return;
@@ -1703,7 +1717,7 @@ export class DOMTreeElementWidget extends UI.Widget.Widget {
       isXMLMimeType: this.isXMLMimeType,
       updateRecord: this.#updateRecord,
       onHighlightSearchResults: () => this.#highlightSearchResults(),
-      onExpand: () => this.expandNode?.(),
+      onExpand: this.#onExpand,
 
       containerAdornerActive: this.#overlayActive.container,
       adProvenance: this.node.adProvenance(),
@@ -1754,7 +1768,7 @@ export class DOMTreeElementWidget extends UI.Widget.Widget {
       },
       topLayerIndex: this.node.topLayerIndex(),
       onViewSourceAdornerClick: editable(this.revealHTMLInSources),
-      onGutterClick: this.showContextMenu ? (event: Event) => this.showContextMenu?.(event) : () => {},
+      onGutterClick: this.showContextMenu ? (event: Event) => this.showContextMenu?.(this.node, event) : () => {},
       onContainerAdornerClick: editable((event: Event) => this.#togglePersistentOverlay('container', event)),
       onFlexAdornerClick: editable((event: Event) => this.#togglePersistentOverlay('flex', event)),
       onGridAdornerClick: editable((event: Event) => this.#togglePersistentOverlay('grid', event)),
@@ -1883,17 +1897,9 @@ export class DOMTreeElementWidget extends UI.Widget.Widget {
     void this.updateAdorners();
   }
 
-  async #onMediaAdornerClick(event: Event): Promise<void> {
+  #onMediaAdornerClick(event: Event): void {
     event.stopPropagation();
-    await UI.ViewManager.ViewManager.instance().showView('medias');
-    const view = UI.ViewManager.ViewManager.instance().view('medias');
-    if (view) {
-      const widget = await view.widget();
-      if (widget instanceof Media.MainView.MainView) {
-        await widget.waitForInitialPlayers();
-        widget.selectPlayerByDOMNodeId(this.node.backendNodeId());
-      }
-    }
+    void Common.Revealer.reveal(new SDK.DOMModel.RevealableMediaNode(this.node));
   }
 
   highlightAttribute(attributeName: string): void {
@@ -2381,7 +2387,7 @@ export class DOMTreeElementWidget extends UI.Widget.Widget {
       this.requestUpdate();
 
       if (this.setMultilineEditing) {
-        this.setMultilineEditing(null);
+        this.setMultilineEditing(null, this.node);
       }
 
       disposeCallback();

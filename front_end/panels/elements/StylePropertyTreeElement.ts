@@ -32,6 +32,12 @@ import * as SettingsUI from '../../ui/settings/settings.js';
 import * as VisualLogging from '../../ui/visual_logging/visual_logging.js';
 
 import {
+  type ColorMixSwatchInput,
+  mixedColor,
+  renderColorMixSwatch,
+  serializeColorMix,
+} from './ColorMixSwatch.js';
+import {
   BezierPopoverIcon,
   ColorSwatchPopoverIcon,
   ColorSwatchPopoverIconEvents,
@@ -40,6 +46,7 @@ import {
 } from './ColorSwatchPopoverIcon.js';
 import * as ElementsComponents from './components/components.js';
 import {cssRuleValidatorsMap, type Hint} from './CSSRuleValidator.js';
+import {renderCSSShadowSwatch} from './CSSShadowSwatch.js';
 import {CSSValueTraceView} from './CSSValueTraceView.js';
 import {ElementsPanel} from './ElementsPanel.js';
 import {
@@ -138,11 +145,6 @@ const UIStrings = {
    * @description Title of the button that opens the CSS position-area editor in the Styles tab of the Elements panel.
    */
   positionAreaEditorButton: 'Open `position-area` editor',
-  /**
-   * @description Tooltip text for an icon that opens the shadow editor. The shadow editor is a tool
-   * which allows the user to edit CSS shadow properties.
-   */
-  openShadowEditor: 'Open shadow editor',
   /**
    * @description A context menu item in the Styles tab of the Elements panel to copy CSS declaration as JavaScript property.
    */
@@ -352,14 +354,13 @@ export class CSSWideKeywordRenderer extends CSSWideKeywordRendererBase {
       return html`${match.text}`;
     }
 
-    const swatch = html`<devtools-link-swatch .data=${{
+    const swatch = ElementsComponents.LinkSwatch.renderLinkSwatch({
       text: match.text,
-          tooltip: resolvedProperty ? undefined : {title: i18nString(UIStrings.sIsNotDefined, {PH1: match.text})},
-          isDefined: Boolean(resolvedProperty),
-          onLinkActivate: () => resolvedProperty && this.#stylesContainer.jumpToDeclaration(resolvedProperty),
-                          jslogContext: 'css-wide-keyword-link',
-    }
-    }></devtools-link-swatch>`;
+      title: resolvedProperty ? undefined : i18nString(UIStrings.sIsNotDefined, {PH1: match.text}),
+      isDefined: Boolean(resolvedProperty),
+      onLinkActivate: () => resolvedProperty && this.#stylesContainer.jumpToDeclaration(resolvedProperty),
+      jslogContext: 'css-wide-keyword-link',
+    });
 
     if (SDK.CSSMetadata.cssMetadata().isColorAwareProperty(resolvedProperty.name) ||
         SDK.CSSMetadata.cssMetadata().isCustomProperty(resolvedProperty.name)) {
@@ -455,17 +456,17 @@ export class VariableRenderer extends VariableRendererBase {
                           this.#propertyData.property, this.#propertyData.parentShorthand()?.property.name) :
         undefined;
     const tooltipId = getTooltipId(this.#propertyData, 'custom-property-var');
-    const tooltip = tooltipId ? {tooltipId} : undefined;
     // clang-format off
     const varSwatch = html`<span
         data-title=${computedValue || ''}
         jslog=${VisualLogging.link('css-variable').track({click: true, hover: true})}>${
-          varCall ?? 'var'}(<devtools-link-swatch class=css-var-link .data=${{
-            tooltip,
+          varCall ?? 'var'}(${ElementsComponents.LinkSwatch.renderLinkSwatch({
+            classes: 'css-var-link',
+            tooltipId,
             text: match.name,
             isDefined: computedValue !== null && !fromFallback,
             onLinkActivate,
-          }}></devtools-link-swatch>${
+          })}${
           renderedFallback ? html`, ${renderedFallback}` : nothing})</span>${
         tooltipId ? html`<devtools-tooltip
             id=${tooltipId}
@@ -475,19 +476,18 @@ export class VariableRenderer extends VariableRendererBase {
               value: variableValue ?? undefined,
               details: this.#stylesContainer.getRegisteredPropertyDetails(this.#matchedStyles, match.name),
             })}</devtools-tooltip>` : nothing}`;
-          // clang-format on
+    // clang-format on
 
-          const color = computedValue && Common.Color.parse(computedValue);
-          if (!color) {
-            return varSwatch;
-          }
+    const color = computedValue && Common.Color.parse(computedValue);
+    if (!color) {
+      return varSwatch;
+    }
 
-          colorSwatch =
-              new ColorRenderer(this.#stylesContainer, this.#propertyData).renderColorSwatch(color, match, context);
+    colorSwatch = new ColorRenderer(this.#stylesContainer, this.#propertyData).renderColorSwatch(color, match, context);
 
-          return this.#propertyData?.editable() ?
-              html`<devtools-widget ${widget(EditableContent)}>${colorSwatch}${varSwatch}</devtools-widget>` :
-              html`${colorSwatch}${varSwatch}`;
+    return this.#propertyData?.editable() ?
+        html`<devtools-widget ${widget(EditableContent)}>${colorSwatch}${varSwatch}</devtools-widget>` :
+        html`${colorSwatch}${varSwatch}`;
   }
 }
 
@@ -518,14 +518,14 @@ export class VariableNameRenderer extends VariableNameRendererBase {
         handleVarDefinitionActivate(declaration ?? name, this.#stylesContainer);
 
     const tooltipId = getTooltipId(this.#propertyData, 'custom-property-var');
-    const tooltip = tooltipId ? {tooltipId} : undefined;
     // clang-format off
-    return html`<devtools-link-swatch class=css-var-link .data=${{
-        tooltip,
+    return html`${ElementsComponents.LinkSwatch.renderLinkSwatch({
+        classes: 'css-var-link',
+        tooltipId,
         text: match.text,
         isDefined,
         onLinkActivate,
-      }}></devtools-link-swatch>${tooltipId ? html`<devtools-tooltip
+      })}${tooltipId ? html`<devtools-tooltip
         id=${tooltipId}
         variant=rich
         jslogContext=elements.css-var>${widget(ElementsComponents.CSSVariableValueView.CSSVariableValueView, {
@@ -533,7 +533,7 @@ export class VariableNameRenderer extends VariableNameRendererBase {
           value: variableValue ?? undefined,
           details: this.#stylesContainer.getRegisteredPropertyDetails(this.#matchedStyles, match.text),
         })}</devtools-tooltip>` : nothing}`;
-      // clang-format on
+    // clang-format on
   }
 }
 
@@ -612,17 +612,17 @@ export class AttributeRenderer extends AttributeRendererBase {
                           this.#propertyData.property, this.#propertyData.parentShorthand()?.property.name) :
         undefined;
     const tooltipId = attributeMissing ? undefined : getTooltipId(this.#propertyData, 'custom-attribute');
-    const tooltip = tooltipId ? {tooltipId} : undefined;
     // clang-format off
     const varSwatch = html`<span
         data-title=${computedValue || ''}
         jslog=${VisualLogging.link('css-variable').track({click: true, hover: true})}
-        >${attrCall ?? 'attr'}(<devtools-link-swatch class=${attributeClass} .data=${{
-          tooltip,
+        >${attrCall ?? 'attr'}(${ElementsComponents.LinkSwatch.renderLinkSwatch({
+          classes: attributeClass,
+          tooltipId,
           text: match.name,
           isDefined: true,
           onLinkActivate: () => this.#handleAttributeActivate(this.#matchedStyles.originatingNodeForStyle(match.style), match.name),
-        }}></devtools-link-swatch>${tooltipId ? html`<devtools-tooltip
+        })}${tooltipId ? html`<devtools-tooltip
           id=${tooltipId}
           variant=rich
           jslogContext=elements.css-var
@@ -630,12 +630,12 @@ export class AttributeRenderer extends AttributeRendererBase {
           match.type ? html` <span class=${typeClass}>${match.type}</span>` : nothing
         }${renderedFallback ? html`, <span class=${fallbackClass}>${renderedFallback}</span>` : nothing
         })</span>`;
-        // clang-format on
+    // clang-format on
 
-        const color = computedValue && Common.Color.parse(computedValue);
-        if (!color) {
-          return varSwatch;
-        }
+    const color = computedValue && Common.Color.parse(computedValue);
+    if (!color) {
+      return varSwatch;
+    }
 
     colorSwatch = new ColorRenderer(this.#stylesContainer, this.#propertyData).renderColorSwatch(color, match, context);
 
@@ -972,6 +972,10 @@ export class LightDarkColorRenderer extends LightDarkColorRendererBase {
   }
 }
 
+const COLOR_MIX_VIEW = (input: ColorMixSwatchInput, _output: undefined, target: HTMLElement): void => {
+  render(renderColorMixSwatch(input), target);
+};
+
 const ColorMixRendererBase: RendererBase<SDK.CSSPropertyParserMatchers.ColorMixMatch> =
     rendererBase(SDK.CSSPropertyParserMatchers.ColorMixMatch);
 // clang-format off
@@ -1001,15 +1005,26 @@ export class ColorMixRenderer extends ColorMixRendererBase {
 
     const colors = match.items.map(() => '');
     const origins = match.items.map(() => new Set<SDK.CSSPropertyParser.Match>());
-    let mixSwatch: InlineEditor.ColorMixSwatch.ColorMixSwatch|null = null;
+    let swatchContainer: HTMLElement|undefined;
+    let space = '';
+    let itemTexts: string[] = [];
+    const tooltipId = context.tracing ? undefined : getTooltipId(this.#propertyData, 'color-mix') ?? undefined;
     const items = match.items.map(
         (item, i) => Renderer.render(item, childTracingContexts?.at(i)?.renderingContext(context) ?? context, {
           onColor: (color, origin) => {
             origins[i].add(origin);
-            colors[i] = color ? colorToText(color) : '';
-            if (colors[i]) {
-              mixSwatch?.setColor(i, colors[i]);
+            const nextColor = color ? colorToText(color) : '';
+            if (swatchContainer && nextColor && colors[i] !== nextColor) {
+              if (colors[i]) {
+                itemTexts[i] = itemTexts[i].replace(colors[i], nextColor);
+              }
+              colors[i] = nextColor;
+              const updatedText = serializeColorMix(space, itemTexts);
+              COLOR_MIX_VIEW({colorMixText: updatedText, colors, tooltipId}, undefined, swatchContainer);
+              context.callbacks.onColor?.(updatedText, match);
+              return;
             }
+            colors[i] = nextColor;
           },
         }));
     const contentChild = html`<span>${
@@ -1027,9 +1042,9 @@ export class ColorMixRenderer extends ColorMixRendererBase {
       return contentChild;
     }
 
-    const space = match.space.map(space => context.matchedResult.getComputedText(space)).join(' ');
-    const itemTexts = match.items.map(item => item.map(node => context.matchedResult.getComputedText(node)).join(' '));
-    const colorMixText = InlineEditor.ColorMixSwatch.serializeColorMix(space, itemTexts);
+    space = match.space.map(space => context.matchedResult.getComputedText(space)).join(' ');
+    itemTexts = match.items.map(item => item.map(node => context.matchedResult.getComputedText(node)).join(' '));
+    const colorMixText = serializeColorMix(space, itemTexts);
 
     const nodeId = this.#stylesContainer.node()?.id;
     if (nodeId !== undefined && childTracingContexts) {
@@ -1065,35 +1080,30 @@ export class ColorMixRenderer extends ColorMixRendererBase {
       context.callbacks.onColor?.(null, match);
       return contentChild;
     }
-    const swatch = new InlineEditor.ColorMixSwatch.ColorMixSwatch();
-    mixSwatch = swatch;
-    swatch.setColorMix(space, itemTexts);
-    colors.forEach((color, i) => swatch.setColor(i, color));
-    swatch.tabIndex = -1;
-    UI.ARIAUtils.setLabel(swatch, colorMixText);
     const {onColor} = context.callbacks;
     if (onColor) {
-      onColor(swatch.getText(), match);
-      swatch.addEventListener(InlineEditor.ColorMixSwatch.ColorMixChangedEvent.eventName,
-                              ev => onColor(ev.data.text, match));
+      onColor(colorMixText, match);
     }
 
-    if (context.tracing) {
-      return html`${swatch}${contentChild}`;
-    }
-
-    const tooltipId = getTooltipId(this.#propertyData, 'color-mix');
-    if (!tooltipId) {
-      return html`${swatch}${contentChild}`;
-    }
-    swatch.setAttribute('aria-details', tooltipId);
     // clang-format off
-    return html`${swatch}${contentChild}<devtools-tooltip
+    const swatchTemplate = html`<span
+        style="display: contents"
+        ${Directives.ref(el => {
+          swatchContainer = el as HTMLElement|undefined;
+          if (swatchContainer) {
+            COLOR_MIX_VIEW({colorMixText, colors, tooltipId}, undefined, swatchContainer);
+          }
+        })}
+      ></span>`;
+    if (!tooltipId) {
+      return html`${swatchTemplate}${contentChild}`;
+    }
+    return html`${swatchTemplate}${contentChild}<devtools-tooltip
         id=${tooltipId}
         variant=rich
         jslogContext=elements.css-color-mix
       >${ifExpanded(() => {
-        const color = swatch.mixedColor();
+        const color = mixedColor(swatchContainer?.querySelector('.color-mix-swatch') ?? null);
         if (!color) {
           return nothing;
         }
@@ -1150,6 +1160,27 @@ const AngleRendererBase: RendererBase<SDK.CSSPropertyParserMatchers.AngleMatch> 
 export class AngleRenderer extends AngleRendererBase {
   // clang-format on
   readonly #propertyData: StylePropertyData|null;
+  readonly #onPopoverToggled = (open: boolean, cssAngle: InlineEditor.CSSAngle.CSSAngle): void => {
+    const section = this.#propertyData?.section();
+    if (!section || !this.#propertyData) {
+      return;
+    }
+
+    if (open) {
+      this.#propertyData.stylesContainer().hideAllPopovers();
+      this.#propertyData.stylesContainer().activeCSSAngle = cssAngle;
+      Host.userMetrics.swatchActivated(Host.UserMetrics.SwatchType.ANGLE);
+    }
+
+    section.element.classList.toggle('has-open-popover', open);
+    this.#propertyData.stylesContainer().setEditingStyle(open);
+
+    // Commit the value as a major change after the angle popover is closed.
+    if (!open) {
+      void this.#propertyData.applyStyleText(this.#propertyData.renderedPropertyText(), true);
+    }
+  };
+
   constructor(propertyData: StylePropertyData|null) {
     super();
     this.#propertyData = propertyData;
@@ -1160,67 +1191,50 @@ export class AngleRenderer extends AngleRendererBase {
     if (!this.#propertyData?.editable()) {
       return html`${angleText}`;
     }
-    // TODO(crbug.com/407750607): Render <devtools-css-angle> as a Lit template.
-    const cssAngle = new InlineEditor.CSSAngle.CSSAngle();
-    cssAngle.slot = 'icon';
-    cssAngle.setAttribute('jslog', `${VisualLogging.showStyleEditor().track({click: true}).context('css-angle')}`);
-    cssAngle.data = {
-      angleText,
-      containingPane: (this.#propertyData.stylesContainer().element.enclosingNodeOrSelfWithClass(
-                           'style-panes-wrapper') as HTMLElement),
-    };
-
     const propertyData = this.#propertyData;
-    cssAngle.addEventListener('popovertoggled', ({data}) => {
-      const section = propertyData.section();
-      if (!section) {
-        return;
-      }
-
-      if (data.open) {
-        propertyData.stylesContainer().hideAllPopovers();
-        propertyData.stylesContainer().activeCSSAngle = cssAngle;
-        Host.userMetrics.swatchActivated(Host.UserMetrics.SwatchType.ANGLE);
-      }
-
-      section.element.classList.toggle('has-open-popover', data.open);
-      propertyData.stylesContainer().setEditingStyle(data.open);
-
-      // Commit the value as a major change after the angle popover is closed.
-      if (!data.open) {
-        void propertyData.applyStyleText(propertyData.renderedPropertyText(), true);
-      }
-    });
-
+    const containingPane =
+        propertyData.stylesContainer().element.enclosingNodeOrSelfWithClass('style-panes-wrapper') as HTMLElement;
     // Use the containing color or linear-gradient as the angle editor background. A color is always nearer than a
     // gradient.
     const container = context.findParent(match.node, SDK.CSSPropertyParserMatchers.ColorMatch) ??
         context.findParent(match.node, SDK.CSSPropertyParserMatchers.LinearGradientMatch);
     const backgroundNode =
         container && !context.matchedResult.hasUnresolvedSubstitutions(container.node) ? container.node : null;
-    if (backgroundNode) {
-      cssAngle.updateProperty(context.matchedResult.getComputedText(backgroundNode));
-    }
+    const initialPropertyValue = backgroundNode ? context.matchedResult.getComputedText(backgroundNode) : '';
 
-    cssAngle.addEventListener('valuechanged', async ({data}) => {
-      cssAngle.dispatchEvent(new ValueEditEvent(data.value));
-      context.recordEdit(match, data.value);
+    const onValueChanged = async(value: string, cssAngle: InlineEditor.CSSAngle.CSSAngle): Promise<void> => {
+      cssAngle.element.dispatchEvent(new ValueEditEvent(value));
+      context.recordEdit(match, value);
       if (backgroundNode) {
-        cssAngle.updateProperty(
-            context.matchedResult.getComputedText(backgroundNode, m => m === match ? data.value : null));
+        cssAngle.updateProperty(context.matchedResult.getComputedText(backgroundNode, m => m === match ? value : null));
       }
-      const angle = InlineEditor.CSSAngleUtils.parseText(data.value);
+      const angle = InlineEditor.CSSAngleUtils.parseText(value);
       if (angle) {
         context.callbacks.onAngle?.(angle);
       }
       await propertyData.applyStyleText(propertyData.renderedPropertyText(), false);
-    });
-    cssAngle.addEventListener('unitchanged', ({data}) => {
-      cssAngle.dispatchEvent(new ValueEditEvent(data.value));
-      context.recordEdit(match, data.value);
-    });
+    };
 
-    return html`<devtools-widget ${widget(EditableContent)}>${cssAngle}${angleText}</devtools-widget>`;
+    const onUnitChanged = (value: string, cssAngle: InlineEditor.CSSAngle.CSSAngle): void => {
+      cssAngle.element.dispatchEvent(new ValueEditEvent(value));
+      context.recordEdit(match, value);
+    };
+
+    // clang-format off
+    return html`<devtools-widget ${widget(EditableContent)}><devtools-widget
+      slot="icon"
+      class="css-angle-widget"
+      jslog=${VisualLogging.showStyleEditor().track({click: true}).context('css-angle')}
+      ${widget(InlineEditor.CSSAngle.CSSAngle, {
+        angleText,
+        containingPane,
+        propertyValue: initialPropertyValue,
+        onPopoverToggled: this.#onPopoverToggled,
+        onValueChanged,
+        onUnitChanged,
+      })}
+    ></devtools-widget>${angleText}</devtools-widget>`;
+    // clang-format on
   }
 }
 
@@ -1279,9 +1293,9 @@ export class LinkableNameRenderer extends LinkableNameRendererBase {
   override render(match: SDK.CSSPropertyParserMatchers.LinkableNameMatch): LitTemplate {
     const {metric, jslogContext, ruleBlock, isDefined} = this.#getLinkData(match);
     // clang-format off
-    const swatch = html`<devtools-link-swatch .data=${{
+    const swatch = ElementsComponents.LinkSwatch.renderLinkSwatch({
       text: match.text,
-      tooltip: isDefined ? undefined : {title: i18nString(UIStrings.sIsNotDefined, {PH1: match.text})},
+      title: isDefined ? undefined : i18nString(UIStrings.sIsNotDefined, {PH1: match.text}),
       isDefined,
       onLinkActivate: (): void => {
         metric && Host.userMetrics.swatchActivated(metric);
@@ -1296,7 +1310,7 @@ export class LinkableNameRenderer extends LinkableNameRendererBase {
         }
       },
       jslogContext,
-    } as InlineEditor.LinkSwatch.LinkSwatchRenderData}></devtools-link-swatch>`;
+    });
 
     if (match.propertyName === SDK.CSSPropertyParserMatchers.LinkableNameProperties.ANIMATION ||
         match.propertyName === SDK.CSSPropertyParserMatchers.LinkableNameProperties.ANIMATION_NAME) {
@@ -1578,30 +1592,26 @@ export class ShadowModel implements InlineEditor.CSSShadowEditor.CSSShadowModel 
 
 interface ShadowWidgetViewInput {
   model: ShadowModel;
-  showPopover: (swatch: InlineEditor.Swatches.CSSShadowSwatch) => void;
+  showPopover: (model: ShadowModel, anchorElement: HTMLElement) => void;
 }
 
 type ShadowWidgetView = (input: ShadowWidgetViewInput, output: undefined, target: HTMLElement) => void;
 
 const SHADOW_WIDGET_DEFAULT_VIEW: ShadowWidgetView = (input, _output, target) => {
   // clang-format off
-  render(html`<css-shadow-swatch
-    role="button"
-    .cssShadowModel=${input.model}
-    title=${i18nString(UIStrings.openShadowEditor)}
-    jslog=${VisualLogging.showStyleEditor('css-shadow').track({click: true})}
-    @click=${function(this: InlineEditor.Swatches.CSSShadowSwatch, event: Event) {
+  render(html`${renderCSSShadowSwatch({
+    onClick: event => {
       event.consume(true);
-      input.showPopover(this);
-    }}
-    @keydown=${function(this: InlineEditor.Swatches.CSSShadowSwatch, event: KeyboardEvent) {
+      input.showPopover(input.model, event.currentTarget as HTMLElement);
+    },
+    onKeydown: event => {
       if (!event.isComposing && Platform.KeyboardUtilities.isEnterOrSpaceKey(event)) {
         event.consume(true);
-        input.showPopover(this);
+        input.showPopover(input.model, event.currentTarget as HTMLElement);
       }
-    }}
-    @mousedown=${(event: Event) => event.consume()}
-  ></css-shadow-swatch>${input.model.renderContents()}`, target);
+    },
+    onMousedown: event => event.consume(),
+  })}${input.model.renderContents()}`, target);
   // clang-format on
 };
 
@@ -1646,9 +1656,9 @@ class ShadowWidget extends UI.Widget.Widget {
     const popoverHelper = this.#popoverHelper;
     this.#view({
       model: this.#model,
-      showPopover: swatch => {
+      showPopover: (model, anchorElement) => {
         Host.userMetrics.swatchActivated(Host.UserMetrics.SwatchType.SHADOW);
-        popoverHelper.showPopover(swatch);
+        popoverHelper.showPopover(model, anchorElement);
       },
     },
                undefined, this.contentElement);
@@ -2030,17 +2040,15 @@ export class AnchorFunctionRenderer extends AnchorFunctionRendererBase {
 
     if (identifier) {
       // clang-format off
-      return html`<devtools-link-swatch
-        @mouseenter=${onMouseEnter}
-        @mouseleave=${onMouseLeave}
-        .data=${{
-          text: identifier,
-          tooltip: anchorNode ? undefined : {title: i18nString(UIStrings.sIsNotDefined, {PH1: identifier})},
-          isDefined: Boolean(anchorNode),
-          jslogContext: 'anchor-link',
-          onLinkActivate,
-        } as InlineEditor.LinkSwatch.LinkSwatchRenderData}
-      ></devtools-link-swatch>${needsSpace ? ' ' : nothing}`;
+      return html`${ElementsComponents.LinkSwatch.renderLinkSwatch({
+        text: identifier,
+        title: anchorNode ? undefined : i18nString(UIStrings.sIsNotDefined, {PH1: identifier}),
+        isDefined: Boolean(anchorNode),
+        jslogContext: 'anchor-link',
+        onLinkActivate,
+        onMouseEnter,
+        onMouseLeave,
+      })}${needsSpace ? ' ' : nothing}`;
       // clang-format on
     }
     // clang-format off
@@ -2406,10 +2414,10 @@ function getLinkableFunction(functionName: string, matchedStyles: SDK.CSSMatched
                              property: SDK.CSSProperty.CSSProperty, stylesContainer: StylesContainer): LitTemplate {
   const {registeredFunction, treeScopeDistance} = matchedStyles.getRegisteredFunction(functionName, property);
   const isDefined = Boolean(registeredFunction);
-  return html`<devtools-link-swatch .data=${{
+  return ElementsComponents.LinkSwatch.renderLinkSwatch({
     jslogContext: 'css-function',
     text: functionName,
-    tooltip: isDefined ? undefined : {title: i18nString(UIStrings.sIsNotDefined, {PH1: functionName})},
+    title: isDefined ? undefined : i18nString(UIStrings.sIsNotDefined, {PH1: functionName}),
     isDefined,
     onLinkActivate: (): void => {
       if (!registeredFunction) {
@@ -2417,7 +2425,7 @@ function getLinkableFunction(functionName: string, matchedStyles: SDK.CSSMatched
       }
       stylesContainer.jumpToFunctionDefinition(registeredFunction, treeScopeDistance);
     },
-  } as InlineEditor.LinkSwatch.LinkSwatchRenderData}></devtools-link-swatch>`;
+  });
 }
 
 function getTracingTooltip(

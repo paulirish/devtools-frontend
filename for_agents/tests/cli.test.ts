@@ -1,16 +1,20 @@
-/**
- * @license
- * Copyright 2025 Google LLC
- * SPDX-License-Identifier: Apache-2.0
- */
+// Copyright 2025 The Chromium Authors
+// Use of this source code is governed by a BSD-style license that can be
+// found in the LICENSE file.
 
 import assert from 'node:assert';
 import path from 'node:path';
 import {describe, it} from 'node:test';
-
 import sinon from 'sinon';
 
 import {DEFAULT_MAX_NAVIGATION_SAVED} from '../src/collectors/constants.js';
+import {
+  buildCommand,
+  getCommandArgSpec,
+  registerCommandArgs,
+  shieldLiteralArgs,
+} from '../src/config/cli-commands.js';
+import {commands} from '../src/config/cli-options.js';
 import {ConfigLocator} from '../src/config/ConfigLocator.js';
 import {ConfigParser} from '../src/config/ConfigParser.js';
 import {
@@ -19,16 +23,9 @@ import {
   DEFAULT_FILESYSTEM_ROOT,
   MAX_NAVIGATION_SAVED_LIMIT,
 } from '../src/config/mcp-options.js';
-import {
-  buildCommand,
-  getCommandArgSpec,
-  registerCommandArgs,
-  shieldLiteralArgs,
-} from '../src/config/cli-commands.js';
-import {commands} from '../src/config/cli-options.js';
-import {yargs} from '../src/third_party/cli.js';
-import {computeFlagUsage} from '../src/telemetry/flagUtils.js';
 import {puppeteerOptions} from '../src/config/puppeteer-options.js';
+import {computeFlagUsage} from '../src/telemetry/flagUtils.js';
+import {yargs} from '../src/third_party/cli.js';
 
 import {createTempFile} from './utils.js';
 
@@ -70,7 +67,6 @@ describe('cli args parsing', () => {
     experimentalToonFormat: false,
     experimentalIncludeAllPages: false,
     experimentalInteropTools: false,
-    experimentalScreencast: false,
     memoryDebugging: false,
     experimentalStructuredContent: false,
     pageIdRouting: true,
@@ -431,7 +427,7 @@ describe('cli args parsing', () => {
     }
   });
 
-  it('parses screencast fps without requiring experimental screencast', async () => {
+  it('parses screencast fps', async () => {
     const args = parseConfig(['--screencast-fps=5']);
     assert.deepStrictEqual(args, {
       ...defaultArgs,

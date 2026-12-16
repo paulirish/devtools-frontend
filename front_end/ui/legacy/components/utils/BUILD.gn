@@ -46,7 +46,7 @@ devtools_ui_module("utils") {
   deps = [ ":css_files" ]
 }
 
-devtools_entrypoint("bundle") {
+devtools_ui_entrypoint("bundle") {
   entrypoint = "utils.ts"
 
   ts_deps = [ ":utils" ]
@@ -91,7 +91,6 @@ devtools_ui_module("unittests") {
     "../../../../models/stack_trace:bundle",
     "../../../../models/workspace:bundle",
     "../../../../testing",
-    "../../../components/render_coordinator:bundle",
     "../../../lit:bundle",
   ]
 }

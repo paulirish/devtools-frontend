@@ -24,7 +24,7 @@ devtools_ui_module("overlays") {
   ]
 }
 
-devtools_entrypoint("bundle") {
+devtools_ui_entrypoint("bundle") {
   entrypoint = "overlays.ts"
 
   ts_deps = [ ":overlays" ]
@@ -50,7 +50,6 @@ devtools_ui_module("unittests") {
     "../../../models/trace:bundle",
     "../../../testing",
     "../../../ui/components/dialogs:bundle",
-    "../../../ui/components/render_coordinator:bundle",
     "../../../ui/legacy:bundle",
     "../../../ui/legacy/components/perf_ui:bundle",
     "components:bundle",

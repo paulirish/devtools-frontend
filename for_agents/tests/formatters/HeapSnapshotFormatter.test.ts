@@ -1,20 +1,18 @@
-/**
- * @license
- * Copyright 2026 Google LLC
- * SPDX-License-Identifier: Apache-2.0
- */
+// Copyright 2026 The Chromium Authors
+// Use of this source code is governed by a BSD-style license that can be
+// found in the LICENSE file.
 
 import assert from 'node:assert';
 import {join} from 'node:path';
 import {describe, it, before, after} from 'node:test';
 
+import {HEAP_SNAPSHOT_MAX_NAME_LENGTH} from '../../src/formatters/constants.js';
 import {
   collectRankedContexts,
   type ContextAnalysisReport,
   formatName,
   HeapSnapshotFormatter,
 } from '../../src/formatters/HeapSnapshotFormatter.js';
-import {HEAP_SNAPSHOT_MAX_NAME_LENGTH} from '../../src/formatters/constants.js';
 import {
   HeapSnapshotManager,
   type HeapSnapshotAggregate,

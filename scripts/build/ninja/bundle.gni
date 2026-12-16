@@ -151,6 +151,19 @@ template("bundle") {
       args += [ "--node-require-shim" ]
     }
 
+    # The tsconfig.json that a ts_library target generates. esbuild takes the
+    # TypeScript options from it. esbuild ignores its `target` for the output
+    # syntax level, so esbuild.js reads that value and sets it explicitly as
+    # the esbuild `target`. The bundle is thus transpiled as tsc does. Add the
+    # target that generates the file to `deps`.
+    if (defined(invoker.tsconfig)) {
+      inputs += [ invoker.tsconfig ]
+      args += [
+        "--tsconfig",
+        rebase_path(invoker.tsconfig, root_build_dir),
+      ]
+    }
+
     if (defined(invoker.global_name)) {
       args += [
         "--global-name",

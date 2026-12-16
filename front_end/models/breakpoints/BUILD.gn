@@ -27,7 +27,7 @@ devtools_foundation_module("breakpoints") {
   ]
 }
 
-devtools_entrypoint("bundle") {
+devtools_foundation_entrypoint("bundle") {
   entrypoint = "breakpoints.ts"
 
   ts_deps = [ ":breakpoints" ]
@@ -71,6 +71,21 @@ devtools_foundation_module("foundation_unittests") {
     "../bindings:bundle",
     "../formatter:bundle",
     "../persistence:bundle",
+    "../workspace:bundle",
+  ]
+}
+
+devtools_api_test_module("api_tests") {
+  sources = [ "BreakpointManager.test.api.ts" ]
+
+  ts_deps = [
+    ":bundle",
+    "../../../test/api",
+    "../../core/common:bundle",
+    "../../core/platform:bundle",
+    "../../core/sdk:bundle",
+    "../../core/text_utils:bundle",
+    "../../generated",
     "../workspace:bundle",
   ]
 }

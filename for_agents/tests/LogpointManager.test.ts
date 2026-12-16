@@ -1,13 +1,10 @@
-/**
- * @license
- * Copyright 2026 Google LLC
- * SPDX-License-Identifier: Apache-2.0
- */
+// Copyright 2026 The Chromium Authors
+// Use of this source code is governed by a BSD-style license that can be
+// found in the LICENSE file.
 
 import assert from 'node:assert';
 import type {IncomingMessage, ServerResponse} from 'node:http';
 import {describe, it} from 'node:test';
-
 import ts from 'typescript';
 
 import {validateExpression} from '../src/LogpointManager.js';
@@ -18,6 +15,7 @@ import {
   type LogpointOptions,
   parseLogpoint,
 } from '../src/utils/logpoint.js';
+
 import {serverHooks} from './server.js';
 import {html, waitExecutionFor, withMcpContext} from './utils.js';
 

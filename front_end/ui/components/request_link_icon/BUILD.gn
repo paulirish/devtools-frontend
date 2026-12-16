@@ -26,12 +26,11 @@ devtools_ui_module("request_link_icon") {
     "../../kit:bundle",
     "../../lit:bundle",
     "../../visual_logging:bundle",
-    "../render_coordinator:bundle",
   ]
   deps = [ ":css_files" ]
 }
 
-devtools_entrypoint("bundle") {
+devtools_ui_entrypoint("bundle") {
   entrypoint = "request_link_icon.ts"
 
   ts_deps = [ ":request_link_icon" ]
@@ -55,6 +54,5 @@ devtools_ui_module("unittests") {
     "../../../testing",
     "../../kit:bundle",
     "../../legacy:bundle",
-    "../render_coordinator:bundle",
   ]
 }

@@ -47,6 +47,7 @@ interface Config {
   debug: boolean;
   headless: boolean;
   coverage: boolean;
+  cssCoverage: boolean;
   repetitions: number;
   onDiff: {update: boolean|string[], throw: boolean};
   shuffleSeed?: number;
@@ -65,11 +66,14 @@ interface Config {
   expectationsFile?: string;
   bail: boolean;
   forceScreenshots: boolean;
+  /** Unit tests only: audit the rendered test DOM with axe after each passing test (`--audit-a11y`). */
+  auditA11y: boolean;
   otaUsername?: string;
   otaPassword?: string;
   isolatedScriptTestOutput?: string;
   dryRun: boolean;
   jobs?: number;
+  timeout?: number;
 }
 
 const diffBehaviors = asArray(options['on-diff']);
@@ -225,6 +229,7 @@ export const TestConfig: Config = {
   debug: options['debug'],
   headless: options['headless'] === undefined ? !options['debug'] : options['headless'],
   coverage: options['coverage'],
+  cssCoverage: options['css-coverage'],
   repetitions,
   onDiff: {
     update: onDiffUpdateAll || onDiffUpdateSelected,
@@ -246,12 +251,14 @@ export const TestConfig: Config = {
   expectationsFile: options['expectations-file'] ? path.resolve(options['expectations-file']) : undefined,
   bail: options['bail'],
   forceScreenshots: Boolean(options['force-screenshots']),
+  auditA11y: Boolean(options['audit-a11y']),
   otaUsername: options['ota-username'],
   otaPassword: options['ota-password'],
   isolatedScriptTestOutput:
       options['isolated-script-test-output'] ? path.resolve(options['isolated-script-test-output']) : undefined,
   dryRun: Boolean(options['dry-run']),
   jobs: options['jobs'],
+  timeout: options['debug'] ? 0 : options['timeout'],
 };
 
 /**

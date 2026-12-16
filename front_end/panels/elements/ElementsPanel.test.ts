@@ -6,7 +6,7 @@ import {assert} from 'chai';
 import {afterEach, beforeEach, describe, it} from 'mocha';
 import sinon from 'sinon';
 
-import * as Common from '../../core/common/common.js';
+import type * as Common from '../../core/common/common.js';
 import * as SDK from '../../core/sdk/sdk.js';
 import type * as Protocol from '../../generated/protocol.js';
 import * as ComputedStyle from '../../models/computed_style/computed_style.js';
@@ -472,7 +472,6 @@ describe('ElementsPanel', () => {
   describe('tracking and updating Computed styles', () => {
     const StylesSidebarPane = Elements.StylesSidebarPane.StylesSidebarPane;
     const ComputedStyleModel = ComputedStyle.ComputedStyleModel.ComputedStyleModel;
-    const ComputedStyleWidget = Elements.ComputedStyleWidget.ComputedStyleWidget;
 
     let computedStyleNodeSpy: {
       get: sinon.SinonSpy,
@@ -483,13 +482,10 @@ describe('ElementsPanel', () => {
     let panel: Elements.ElementsPanel.ElementsPanel;
     let node: SDK.DOMModel.DOMNode;
     let cssModel: sinon.SinonStubbedInstance<SDK.CSSModel.CSSModel>;
-    let computedStylesShowingStub: sinon.SinonStub;
 
     beforeEach(() => {
-      computedStylesShowingStub = sinon.stub(ComputedStyleWidget.prototype, 'isShowing');
       computedStyleFetchStylesSpy = sinon.stub(ComputedStyleModel.prototype, 'fetchComputedStyle').resolves(null);
       computedStyleFetchCascadeSpy = sinon.stub(ComputedStyleModel.prototype, 'fetchMatchedCascade').resolves(null);
-      Common.Debouncer.enableTestOverride();
       const viewManager = UI.ViewManager.ViewManager.instance({forceNew: true});
       sinon.stub(viewManager, 'showView');
       panel = Elements.ElementsPanel.ElementsPanel.instance({forceNew: true});
@@ -513,7 +509,6 @@ describe('ElementsPanel', () => {
     afterEach(() => {
       UI.Context.Context.instance().setFlavor(SDK.DOMModel.DOMNode, null);
       UI.Context.Context.instance().setFlavor(StylesSidebarPane, null);
-      Common.Debouncer.disableTestOverride();
       panel.detach();
     });
 
@@ -528,33 +523,60 @@ describe('ElementsPanel', () => {
       await expectCalled(computedStyleFetchCascadeSpy);
     });
 
-    it('enables tracking when the ComputedStyleWidget is shown', async () => {
+    it('enables tracking when the ComputedStyleWidget is shown', () => {
+      renderElementIntoDOM(panel);
       UI.Context.Context.instance().setFlavor(SDK.DOMModel.DOMNode, node);
-      computedStylesShowingStub.callsFake(() => true);
+      cssModel.trackComputedStyleUpdatesForNode.resetHistory();
 
       panel.selectAndShowSidebarTab(Elements.ElementsPanel.SidebarPaneTabId.COMPUTED);
-      await expectCall(cssModel.trackComputedStyleUpdatesForNode);
       sinon.assert.calledOnceWithExactly(cssModel.trackComputedStyleUpdatesForNode, node.id);
     });
 
-    it('stops tracking when the ComputedStyleWidget is removed', async () => {
+    it('stops tracking when the ComputedStyleWidget is removed', () => {
+      renderElementIntoDOM(panel);
       UI.Context.Context.instance().setFlavor(SDK.DOMModel.DOMNode, node);
-      computedStylesShowingStub.callsFake(() => true);
+      cssModel.trackComputedStyleUpdatesForNode.resetHistory();
       panel.selectAndShowSidebarTab(Elements.ElementsPanel.SidebarPaneTabId.COMPUTED);
 
-      await expectCall(cssModel.trackComputedStyleUpdatesForNode);
       sinon.assert.calledOnceWithExactly(cssModel.trackComputedStyleUpdatesForNode, node.id);
 
       cssModel.trackComputedStyleUpdatesForNode.resetHistory();
-      computedStylesShowingStub.callsFake(() => false);
       panel.selectAndShowSidebarTab(Elements.ElementsPanel.SidebarPaneTabId.STYLES);
-      await expectCall(cssModel.trackComputedStyleUpdatesForNode);
+      sinon.assert.calledOnceWithExactly(cssModel.trackComputedStyleUpdatesForNode, undefined);
+    });
+
+    it('stops tracking when the ElementsPanel is hidden while the Computed tab is selected', () => {
+      renderElementIntoDOM(panel);
+      UI.Context.Context.instance().setFlavor(SDK.DOMModel.DOMNode, node);
+      cssModel.trackComputedStyleUpdatesForNode.resetHistory();
+      panel.selectAndShowSidebarTab(Elements.ElementsPanel.SidebarPaneTabId.COMPUTED);
+      sinon.assert.calledOnceWithExactly(cssModel.trackComputedStyleUpdatesForNode, node.id);
+
+      cssModel.trackComputedStyleUpdatesForNode.resetHistory();
+      panel.detach();
+      sinon.assert.calledOnceWithExactly(cssModel.trackComputedStyleUpdatesForNode, undefined);
+    });
+
+    it('tracks and stops tracking when toggling the Computed sidebar in the Styles tab', () => {
+      renderElementIntoDOM(panel);
+      UI.Context.Context.instance().setFlavor(SDK.DOMModel.DOMNode, node);
+      cssModel.trackComputedStyleUpdatesForNode.resetHistory();
+
+      const stylesSplitWidget = panel.stylesWidget.parentWidget()?.parentWidget();
+      assert.instanceOf(stylesSplitWidget, UI.SplitWidget.SplitWidget);
+
+      stylesSplitWidget.showBoth();
+      sinon.assert.calledOnceWithExactly(cssModel.trackComputedStyleUpdatesForNode, node.id);
+
+      cssModel.trackComputedStyleUpdatesForNode.resetHistory();
+      stylesSplitWidget.hideSidebar();
       sinon.assert.calledOnceWithExactly(cssModel.trackComputedStyleUpdatesForNode, undefined);
     });
 
     it('enables tracking with a StylesSidebarPane and the DevToolsAnimationStylesInStylesTab experiment is enabled',
-       async () => {
+       () => {
          UI.Context.Context.instance().setFlavor(SDK.DOMModel.DOMNode, node);
+         cssModel.trackComputedStyleUpdatesForNode.resetHistory();
          updateHostConfig({
            devToolsAnimationStylesInStylesTab: {
              enabled: true,
@@ -563,13 +585,13 @@ describe('ElementsPanel', () => {
 
          const stylesSidebarPane = sinon.createStubInstance(StylesSidebarPane);
          UI.Context.Context.instance().setFlavor(StylesSidebarPane, stylesSidebarPane);
-         await expectCall(cssModel.trackComputedStyleUpdatesForNode);
 
          sinon.assert.calledOnceWithExactly(cssModel.trackComputedStyleUpdatesForNode, node.id);
        });
 
-    it('stops tracking when the StylesSidebarPane is removed', async () => {
+    it('stops tracking when the StylesSidebarPane is removed', () => {
       UI.Context.Context.instance().setFlavor(SDK.DOMModel.DOMNode, node);
+      cssModel.trackComputedStyleUpdatesForNode.resetHistory();
       updateHostConfig({
         devToolsAnimationStylesInStylesTab: {
           enabled: true,
@@ -578,19 +600,18 @@ describe('ElementsPanel', () => {
 
       const stylesSidebarPane = sinon.createStubInstance(StylesSidebarPane);
       UI.Context.Context.instance().setFlavor(StylesSidebarPane, stylesSidebarPane);
-      await expectCall(cssModel.trackComputedStyleUpdatesForNode);
 
       sinon.assert.calledOnceWithExactly(cssModel.trackComputedStyleUpdatesForNode, node.id);
       cssModel.trackComputedStyleUpdatesForNode.resetHistory();
 
       UI.Context.Context.instance().setFlavor(StylesSidebarPane, null);
-      await expectCall(cssModel.trackComputedStyleUpdatesForNode);
       sinon.assert.calledOnceWithExactly(cssModel.trackComputedStyleUpdatesForNode, undefined);
     });
 
     it('does not enabled tracking with a StylesSidebarPane but the DevToolsAnimationStylesInStylesTab experiment is disabled',
-       async () => {
+       () => {
          UI.Context.Context.instance().setFlavor(SDK.DOMModel.DOMNode, node);
+         cssModel.trackComputedStyleUpdatesForNode.resetHistory();
          updateHostConfig({
            devToolsAnimationStylesInStylesTab: {
              enabled: false,
@@ -598,7 +619,6 @@ describe('ElementsPanel', () => {
          });
          const stylesSidebarPane = sinon.createStubInstance(StylesSidebarPane);
          UI.Context.Context.instance().setFlavor(StylesSidebarPane, stylesSidebarPane);
-         await expectCall(cssModel.trackComputedStyleUpdatesForNode);
 
          sinon.assert.calledOnceWithExactly(cssModel.trackComputedStyleUpdatesForNode, undefined);
        });
@@ -994,6 +1014,56 @@ describe('ElementsPanel', () => {
 
     assert.strictEqual(addSpy.getCalls().filter(isStylesUpdateCompleted).length,
                        removeSpy.getCalls().filter(isStylesUpdateCompleted).length);
+    panel.detach();
+  });
+
+  it('initializes vertical sidebar mode without flipping on first show when window is wide', () => {
+    universe.settings.resolve(SettingsUI.MainSettings.sidebarPositionSettingDescriptor).set('auto');
+    sinon.stub(window, 'innerWidth').value(1000);
+    const setVerticalSpy = sinon.spy(UI.SplitWidget.SplitWidget.prototype, 'setVertical');
+
+    const panel =
+        new Elements.ElementsPanel.ElementsPanel(SDK.TargetManager.TargetManager.instance(), universe.settings);
+    const splitWidget = panel.children()[0] as UI.SplitWidget.SplitWidget;
+    assert.isTrue(splitWidget.isVertical());
+
+    const container = document.createElement('div');
+    container.style.width = '1000px';
+    container.style.height = '600px';
+    renderElementIntoDOM(container);
+    panel.markAsRoot();
+    setVerticalSpy.resetHistory();
+    panel.show(container);
+
+    assert.isTrue(splitWidget.isVertical());
+    sinon.assert.notCalled(setVerticalSpy);
+    panel.detach();
+  });
+
+  it('updates sidebar orientation synchronously when resized across the 680px threshold', () => {
+    universe.settings.resolve(SettingsUI.MainSettings.sidebarPositionSettingDescriptor).set('auto');
+    sinon.stub(window, 'innerWidth').value(1000);
+
+    const panel =
+        new Elements.ElementsPanel.ElementsPanel(SDK.TargetManager.TargetManager.instance(), universe.settings);
+    const splitWidget = panel.children()[0] as UI.SplitWidget.SplitWidget;
+
+    const container = document.createElement('div');
+    container.style.width = '1000px';
+    container.style.height = '600px';
+    renderElementIntoDOM(container);
+    panel.markAsRoot();
+    panel.show(container);
+    assert.isTrue(splitWidget.isVertical());
+
+    container.style.width = '500px';
+    panel.onResize();
+    assert.isFalse(splitWidget.isVertical());
+
+    container.style.width = '800px';
+    panel.onResize();
+    assert.isTrue(splitWidget.isVertical());
+
     panel.detach();
   });
 });

@@ -25,7 +25,8 @@ PRESUBMIT_VERSION = '2.0.0'
 
 _EXCLUDED_PATHS = [
     r'^extensions[\\/]cxx_debugging[\\/]e2e[\\/]runner\.py$',  # Lines too long
-    r'^for_agents[\\/].*',  # Imported chrome-devtools-mcp (Apache-2.0)
+    r'^for_agents[\\/]node_modules[\\/].*',  # 3rd party code
+    r'^for_agents[\\/]tests[\\/](?:tools[\\/])?fixtures[\\/].*',  # Test fixtures
     r'^front_end[\\/]core[\\/]common[\\/]Color\.ts$',  # Apple copyright
     r'^front_end[\\/]core[\\/]common[\\/]Object\.ts$',  # Apple copyright
     r'^front_end[\\/]core[\\/]common[\\/]ResourceType\.ts$',  # Apple copyright
@@ -47,7 +48,6 @@ _EXCLUDED_PATHS = [
     r'^front_end[\\/]ui[\\/]legacy[\\/]components[\\/]data_grid[\\/]DataGrid\.ts$',
     r'^front_end[\\/]ui[\\/]legacy[\\/]tabbedPane\.css$',  # Apple copyright
     r'^node_modules[\\/].*',  # 3rd party code
-    r'^scripts[\\/]build[\\/]code_generator_frontend\.py$',
     r'^scripts[\\/]deps[\\/]manage_node_deps\.py$',  # Lines too long
 ]
 
@@ -56,7 +56,8 @@ def _ExecuteSubProcess(input_api,
                        output_api,
                        script_path,
                        script_arguments=None,
-                       message=None):
+                       message=None,
+                       cwd=None):
     if isinstance(script_path, str):
         script_path = [input_api.python3_executable, script_path]
 
@@ -64,7 +65,8 @@ def _ExecuteSubProcess(input_api,
     process = input_api.subprocess.Popen(script_path +
                                          (script_arguments or []),
                                          stdout=input_api.subprocess.PIPE,
-                                         stderr=input_api.subprocess.STDOUT)
+                                         stderr=input_api.subprocess.STDOUT,
+                                         cwd=cwd)
     out, _ = process.communicate()
     end_time = time.time()
     time_difference = end_time - start_time
@@ -115,7 +117,8 @@ def _CheckWithNodeScript(input_api,
                          output_api,
                          script_path,
                          script_arguments=None,
-                         message=None):
+                         message=None,
+                         cwd=None):
     original_sys_path = sys.path
     try:
         sys.path = sys.path + [
@@ -131,7 +134,8 @@ def _CheckWithNodeScript(input_api,
                               output_api,
                               process,
                               script_arguments=script_arguments,
-                              message=message)
+                              message=message,
+                              cwd=cwd)
 
 
 def _GetFilesToLint(input_api, lint_config_files, accepted_endings):
@@ -282,32 +286,36 @@ def CheckPackageJsonScriptsDontCallNpm(input_api, output_api):
 def CheckBuildGN(input_api, output_api):
     devtools_root = input_api.PresubmitLocalPath()
     devtools_front_end = input_api.os_path.join(devtools_root, 'front_end')
+    for_agents_src = input_api.os_path.join(devtools_root, 'for_agents', 'src')
+    for_agents_tests = input_api.os_path.join(devtools_root, 'for_agents',
+                                              'tests')
     verifier_dir = input_api.os_path.join(devtools_root, 'scripts',
                                           'gn_deps_verifier')
     script_path = input_api.os_path.join(verifier_dir, 'cli.ts')
 
     verifier_files = _GetAffectedFiles(input_api, [verifier_dir], ['D'], [])
-    affected_front_end_files = _GetAffectedFiles(
-        input_api, [devtools_front_end], ['D'],
-        ['.ts', '.js', '.css', 'BUILD.gn'])
+    affected_files = _GetAffectedFiles(
+        input_api, [devtools_front_end, for_agents_src, for_agents_tests],
+        ['D'], ['.ts', '.js', '.css', 'BUILD.gn'])
 
-    excluded_front_end_dirs = [
+    excluded_dirs = [
         input_api.os_path.join(devtools_front_end, 'third_party'),
         input_api.os_path.join(devtools_front_end, 'legacy_test_runner'),
+        input_api.os_path.join(for_agents_tests, 'fixtures'),
+        input_api.os_path.join(for_agents_tests, 'tools', 'fixtures'),
     ]
-    affected_front_end_files = [
-        f for f in affected_front_end_files
-        if not any(excluded_dir in f
-                   for excluded_dir in excluded_front_end_dirs)
+    affected_files = [
+        f for f in affected_files
+        if not any(excluded_dir in f for excluded_dir in excluded_dirs)
     ]
 
-    if len(verifier_files) == 0 and len(affected_front_end_files) == 0:
+    if len(verifier_files) == 0 and len(affected_files) == 0:
         return []
 
-    if len(verifier_files) > 0 or len(affected_front_end_files) > 50:
+    if len(verifier_files) > 0 or len(affected_files) > 50:
         script_arguments = ['--dry-run', '--all']
     else:
-        script_arguments = ['--dry-run'] + affected_front_end_files
+        script_arguments = ['--dry-run'] + affected_files
 
     return _CheckWithNodeScript(input_api,
                                 output_api,
@@ -396,6 +404,45 @@ def CheckDevToolsLint(input_api, output_api):
 
     results.extend(_CheckFormat(input_api, output_api))
     return results
+
+
+def CheckForAgentsFormat(input_api, output_api):
+    join = input_api.os_path.join
+    devtools_root = input_api.PresubmitLocalPath()
+    for_agents_dir = join(devtools_root, 'for_agents')
+    for_agents_prefix = for_agents_dir + input_api.os_path.sep
+    files = _GetAffectedFiles(input_api, [for_agents_prefix], ['D'], [])
+    prettier_configs = [
+        join(for_agents_dir, 'prettier.config.js'),
+        join(for_agents_dir, '.prettierignore'),
+        join(for_agents_dir, 'package.json'),
+        join(for_agents_dir, 'package-lock.json'),
+    ]
+    config_changed = bool(
+        _GetAffectedFiles(input_api, prettier_configs, [], []))
+    if not config_changed and not files:
+        return []
+
+    prettier_script = join(for_agents_dir, 'node_modules', 'prettier', 'bin',
+                           'prettier.cjs')
+    # for_agents/node_modules/ is only synced in standalone checkouts.
+    if (not input_api.os_path.isfile(prettier_script)
+            and _IsChromiumCheckout(input_api, devtools_root)):
+        return []
+
+    # If config changed or >50 files, check everything to avoid Windows
+    # command line length limits.
+    targets = ['.'] if (config_changed or len(files) > 50) else files
+    return _CheckWithNodeScript(
+        input_api,
+        output_api,
+        prettier_script,
+        script_arguments=[
+            '--check', '--log-level', 'warn', '--ignore-unknown'
+        ] + targets,
+        message=('for_agents Prettier '
+                 '(run `cd for_agents && npm run format` to fix)'),
+        cwd=for_agents_dir)
 
 
 def CheckL10nStrings(input_api, output_api):

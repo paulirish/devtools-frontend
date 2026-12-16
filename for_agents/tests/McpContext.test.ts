@@ -1,8 +1,6 @@
-/**
- * @license
- * Copyright 2025 Google LLC
- * SPDX-License-Identifier: Apache-2.0
- */
+// Copyright 2025 The Chromium Authors
+// Use of this source code is governed by a BSD-style license that can be
+// found in the LICENSE file.
 
 import assert from 'node:assert';
 import fs from 'node:fs/promises';
@@ -10,34 +8,33 @@ import os from 'node:os';
 import path from 'node:path';
 import {describe, it} from 'node:test';
 import {pathToFileURL} from 'node:url';
-
 import sinon from 'sinon';
 
 import {UncaughtError} from '../src/collectors/PageCollector.js';
 import {ExtensionItemStore} from '../src/collectors/ServiceWorkerCollector.js';
+import type {ServerConfig} from '../src/config/ServerConfig.js';
 import {NetworkFormatter} from '../src/formatters/NetworkFormatter.js';
 import {McpContext} from '../src/McpContext.js';
 import {McpPage} from '../src/McpPage.js';
 import {HeapSnapshotManager} from '../src/processors/HeapSnapshotManager.js';
-import {TaskRunner} from '../src/utils/TaskRunner.js';
-import {TextSnapshot} from '../src/TextSnapshot.js';
-import {
-  type Browser,
-  type HTTPResponse,
-  Locator,
-  ScreenRecorder,
-  type Target,
-  TargetType,
-} from '../src/third_party/browser.js';
 import {
   parseRawTraceBuffer,
   type TraceResult,
   traceResultIsSuccess,
 } from '../src/processors/PerformanceTrace.js';
+import {TextSnapshot} from '../src/TextSnapshot.js';
+import {
+  type Browser,
+  CdpScreenRecording,
+  type HTTPResponse,
+  Locator,
+  type Target,
+  TargetType,
+} from '../src/third_party/browser.js';
 import {resolveCanonicalPath} from '../src/utils/files.js';
 import {stableIdSymbol} from '../src/utils/id.js';
+import {TaskRunner} from '../src/utils/TaskRunner.js';
 
-import type {ServerConfig} from '../src/config/ServerConfig.js';
 import {
   createMockExtension,
   createMockHTTPRequest,
@@ -2137,7 +2134,7 @@ describe('McpContext', () => {
     it('stops and clears the screencast recording', async () => {
       const context = await createMockContext();
       const page = context.getSelectedMcpPage();
-      const recorder = sinon.createStubInstance(ScreenRecorder);
+      const recorder = sinon.createStubInstance(CdpScreenRecording);
       recorder.stop.resolves();
       page.setScreenRecorder({recorder, filePath: '/tmp/video.mp4'});
 
@@ -2150,8 +2147,8 @@ describe('McpContext', () => {
     it('clears the screencast recording when stopping fails', async () => {
       const context = await createMockContext();
       const page = context.getSelectedMcpPage();
-      const recorder = sinon.createStubInstance(ScreenRecorder);
-      recorder.stop.rejects(new Error('ffmpeg error'));
+      const recorder = sinon.createStubInstance(CdpScreenRecording);
+      recorder.stop.rejects(new Error('recorder error'));
       page.setScreenRecorder({recorder, filePath: '/tmp/video.mp4'});
 
       await context.releaseScreencasts();

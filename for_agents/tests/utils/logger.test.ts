@@ -1,14 +1,11 @@
-/**
- * @license
- * Copyright 2026 Google LLC
- * SPDX-License-Identifier: Apache-2.0
- */
+// Copyright 2026 The Chromium Authors
+// Use of this source code is governed by a BSD-style license that can be
+// found in the LICENSE file.
 
 import assert from 'node:assert';
 import fs from 'node:fs';
 import {afterEach, describe, it, mock} from 'node:test';
 import util from 'node:util';
-
 import sinon from 'sinon';
 
 import {
@@ -42,9 +39,10 @@ describe('puppeteerLogger', () => {
     mock.method(util, 'debuglog', () => dbgMock);
 
     const logger = puppeteerLogger('test-prefix');
+    assert.ok(logger);
     assert.strictEqual(typeof logger, 'function');
 
-    logger!('hello %s', 'world');
+    logger('hello %s', 'world');
 
     assert.strictEqual(dbgMock.mock.calls.length, 1);
     assert.strictEqual(dbgMock.mock.calls[0].arguments[0], '%s %s');
@@ -67,9 +65,10 @@ describe('puppeteerLogger', () => {
     saveLogsToFile('dummy.log');
 
     const logger = puppeteerLogger('test-prefix');
+    assert.ok(logger);
     assert.strictEqual(typeof logger, 'function');
 
-    logger!('hello %s', 'world');
+    logger('hello %s', 'world');
 
     assert.strictEqual(writeMock.mock.calls.length, 1);
     const writeArg = writeMock.mock.calls[0].arguments[0] as string;

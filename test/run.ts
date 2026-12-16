@@ -12,12 +12,13 @@ import unparse from 'yargs-unparser';
 import {
   buildUnmatchedTestPolicy,
   classifyUnmatchedTest,
+  defaultTestPaths,
   discoverChangedFiles,
-  FAST_CHANGED_SUITES,
   formatFailureOutput,
   formatReplayCommand,
-  isCandidateTestFile,
   isHarnessFixturePath,
+  isSuiteActive,
+  resolveChangedTestFiles,
   shouldIncludeFrontendInNode,
   type SuiteName,
   type SuiteRunSummary,
@@ -69,7 +70,7 @@ const options =
         .options('changed', {
           type: 'boolean',
           default: false,
-          desc: 'Run test files changed relative to the upstream branch or origin/main',
+          desc: 'Run changed test files and exact sibling tests for changed source files',
         })
         .options('summary-json', {
           type: 'string',
@@ -600,6 +601,9 @@ class ForAgentsTests extends Tests {
     if (retries > 0) {
       args.push(`--retries=${retries}`);
     }
+    if (options['expectations-file']) {
+      args.push(`--expectations-file=${path.resolve(String(options['expectations-file']))}`);
+    }
     const env: NodeJS.ProcessEnv = {...process.env};
     const shardCount = Number(options['shard-count'] ?? 1);
     const shardNumber = Number(options['shard-number'] ?? 1);
@@ -663,18 +667,13 @@ function selectSuites(): {activeSuites: TestSuite[], excludedSuites: TestSuite[]
     new MochaTests('perf', path.join(GEN_DIR, 'test/perf')),
     new ScriptTests(firstScriptDir, ...restScriptDirs),
   ];
-  const isSuiteActive = (suite: TestSuite): boolean => {
-    if (options['node-unit-tests'] && suite.suiteName === 'unit') {
-      return false;
-    }
-    if (options['changed'] && !FAST_CHANGED_SUITES.has(suite.suiteName)) {
-      return false;
-    }
-    return true;
+  const suiteFilterOptions = {
+    nodeUnitTests: Boolean(options['node-unit-tests']),
+    changed: Boolean(options['changed']),
   };
   return {
-    activeSuites: allSuites.filter(isSuiteActive),
-    excludedSuites: allSuites.filter(suite => !isSuiteActive(suite)),
+    activeSuites: allSuites.filter(suite => isSuiteActive(suite.suiteName, suiteFilterOptions)),
+    excludedSuites: allSuites.filter(suite => !isSuiteActive(suite.suiteName, suiteFilterOptions)),
   };
 }
 
@@ -689,12 +688,13 @@ function matchTestsToSuites(params: {
   input: {kind: 'changed', testIds: TestId[]}|{kind: 'explicit', rawTests: string[]},
   activeSuites: TestSuite[],
   excludedSuites: TestSuite[],
+  nodeUnitTests: boolean,
 }): {
   suites: Map<TestSuite, TestId[]>,
   skippedTestFiles: string[],
   inputErrors: string[],
 } {
-  const {input, activeSuites, excludedSuites} = params;
+  const {input, activeSuites, excludedSuites, nodeUnitTests} = params;
   const isChanged = input.kind === 'changed';
   const inputErrors: string[] = [];
   const recordInputError = (message: string): void => {
@@ -707,8 +707,8 @@ function matchTestsToSuites(params: {
     resolvedInputs = input.testIds.map(testId => ({testId, fromGlob: false}));
   } else {
     const isGlob = (value: string): boolean => /[*?[{]/.test(value);
-    const tests =
-        input.rawTests.length > 0 ? input.rawTests : ['front_end', 'test/e2e'].map(f => path.join(SOURCE_ROOT, f));
+    const tests = input.rawTests.length > 0 ? input.rawTests :
+                                              defaultTestPaths({nodeUnitTests}).map(f => path.join(SOURCE_ROOT, f));
     const expanded = tests.flatMap(t => {
       if (TEST_ID_REGEX.test(t) || !isGlob(t)) {
         return [{rawInput: t, fromGlob: false}];
@@ -732,6 +732,7 @@ function matchTestsToSuites(params: {
     changed: isChanged,
     isLuci: TestConfig.isLuci,
   });
+  const nodeUnitEnabled = activeSuites.some(suite => suite.suiteName === 'node-unit');
   const suites = new Map<TestSuite, TestId[]>();
   const skippedSet = new Set<string>();
   for (const {testId, fromGlob} of resolvedInputs) {
@@ -752,6 +753,7 @@ function matchTestsToSuites(params: {
     const action = classifyUnmatchedTest({
       repoRelPath,
       matchesExcludedSuite,
+      nodeUnitEnabled,
       policy: unmatchedTestPolicy,
     });
     switch (action.kind) {
@@ -845,17 +847,16 @@ function main() {
       return 2;
     }
     // Exclude test/harness/ because it holds intentionally failing fixtures driven by scripts/test_harness.py.
-    changedTestIds = changedFiles
-                         .filter(relPath => isCandidateTestFile(relPath) && !isFixturePath(relPath) &&
-                                     !isHarnessFixturePath(relPath))
+    changedTestIds = resolveChangedTestFiles(SOURCE_ROOT, changedFiles)
+                         .filter(relPath => !isFixturePath(relPath) && !isHarnessFixturePath(relPath))
                          .map(relPath => TestId.create(path.join(SOURCE_ROOT, relPath)))
                          .filter((id): id is TestId => id !== null);
   }
 
   const hasChangedActiveCandidate =
       changedTestIds?.some(id => activeSuites.some(suite => suite.containsPath(id))) ?? false;
-  // Under --changed, skip ninja when no changed test falls under an active suite so
-  // docs-only, production-only, or e2e-only CLs exit cleanly without triggering a build.
+  // Under --changed, skip ninja when no discovered test falls under an active suite so
+  // docs-only, unmatched production-only, or e2e-only CLs exit cleanly without triggering a build.
   if (!options['skip-ninja'] && (!changedTestIds || hasChangedActiveCandidate)) {
     const status = ninja(isAIAgent() || summaryJsonPath ? 'pipe' : 'inherit');
     if (status !== 0) {
@@ -867,6 +868,7 @@ function main() {
     input: changedTestIds ? {kind: 'changed', testIds: changedTestIds} : {kind: 'explicit', rawTests},
     activeSuites,
     excludedSuites,
+    nodeUnitTests: Boolean(options['node-unit-tests']),
   });
   const {runs, allPassed} = executeSuites(suites, summaryJsonPath);
 

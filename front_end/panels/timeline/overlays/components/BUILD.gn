@@ -34,7 +34,6 @@ devtools_ui_module("components") {
     "../../../../models/trace:bundle",
     "../../../../ui/components/buttons:bundle",
     "../../../../ui/components/dialogs:bundle",
-    "../../../../ui/components/helpers:bundle",
     "../../../../ui/components/spinners:bundle",
     "../../../../ui/components/tooltips:bundle",
     "../../../../ui/helpers:bundle",
@@ -47,7 +46,7 @@ devtools_ui_module("components") {
   deps = [ ":css_files" ]
 }
 
-devtools_entrypoint("bundle") {
+devtools_ui_entrypoint("bundle") {
   entrypoint = "components.ts"
 
   ts_deps = [ ":components" ]

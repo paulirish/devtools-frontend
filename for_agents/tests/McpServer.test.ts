@@ -1,16 +1,13 @@
-/**
- * @license
- * Copyright 2026 Google LLC
- * SPDX-License-Identifier: Apache-2.0
- */
+// Copyright 2026 The Chromium Authors
+// Use of this source code is governed by a BSD-style license that can be
+// found in the LICENSE file.
 
+import {Client, InMemoryTransport} from '@modelcontextprotocol/client';
 import assert from 'node:assert';
 import fs from 'node:fs';
 import path from 'node:path';
 import {afterEach, describe, it} from 'node:test';
 import {pathToFileURL} from 'node:url';
-
-import {Client, InMemoryTransport} from '@modelcontextprotocol/client';
 import sinon from 'sinon';
 
 import {BrowserManager} from '../src/BrowserManager.js';
@@ -23,7 +20,7 @@ import {getIssueDescription} from '../src/devtools/issueDescriptions.js';
 import {McpServer} from '../src/index.js';
 import {McpContext} from '../src/McpContext.js';
 import {ClearcutLogger} from '../src/telemetry/ClearcutLogger.js';
-import {ScreenRecorder} from '../src/third_party/browser.js';
+import {CdpScreenRecording} from '../src/third_party/browser.js';
 import {ToolHandler} from '../src/ToolHandler.js';
 import type {ToolCategory} from '../src/tools/categories.js';
 import type {ToolDefinition} from '../src/tools/ToolDefinition.js';
@@ -1256,7 +1253,7 @@ describe('McpServer', () => {
 
       const {promise: recorderStopped, resolve: finishRecorderStop} =
         Promise.withResolvers<void>();
-      const recorder = sinon.createStubInstance(ScreenRecorder);
+      const recorder = sinon.createStubInstance(CdpScreenRecording);
       recorder.stop.returns(recorderStopped);
       mcpPage.setScreenRecorder({recorder, filePath: '/tmp/idle-video.mp4'});
 

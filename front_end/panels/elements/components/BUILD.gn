@@ -17,7 +17,7 @@ generate_css("css_files") {
     "cssQuery.css",
     "cssVariableValueView.css",
     "elementsBreadcrumbs.css",
-    "elementsTreeExpandButton.css",
+    "linkSwatch.css",
     "queryContainer.css",
     "stylePropertyEditor.css",
   ]
@@ -36,7 +36,7 @@ devtools_ui_module("components") {
     "ComputedStyleTrace.ts",
     "ElementsBreadcrumbs.ts",
     "ElementsBreadcrumbsUtils.ts",
-    "ElementsTreeExpandButton.ts",
+    "LinkSwatch.ts",
     "QueryContainer.ts",
     "StylePropertyEditor.ts",
   ]
@@ -50,7 +50,6 @@ devtools_ui_module("components") {
     "../../../ui/components/tooltips:bundle",
     "../../../ui/kit:bundle",
     "../../../ui/legacy:bundle",
-    "../../../ui/legacy/components/inline_editor:bundle",
     "../../../ui/lit:bundle",
     "../../../ui/settings:bundle",
     "../../../ui/visual_logging:bundle",
@@ -58,7 +57,7 @@ devtools_ui_module("components") {
   deps = [ ":css_files" ]
 }
 
-devtools_entrypoint("bundle") {
+devtools_ui_entrypoint("bundle") {
   entrypoint = "components.ts"
 
   ts_deps = [ ":components" ]
@@ -87,7 +86,7 @@ devtools_ui_module("unittests") {
     "ComputedStyleProperty.test.ts",
     "ComputedStyleTrace.test.ts",
     "ElementsBreadcrumbs.test.ts",
-    "ElementsTreeExpandButton.test.ts",
+    "LinkSwatch.test.ts",
     "QueryContainer.test.ts",
     "StylePropertyEditor.test.ts",
   ]
@@ -99,5 +98,6 @@ devtools_ui_module("unittests") {
     "../../../testing",
     "../../../ui/components/tooltips:bundle",
     "../../../ui/legacy:bundle",
+    "../../../ui/lit:bundle",
   ]
 }

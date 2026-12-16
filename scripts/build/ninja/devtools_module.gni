@@ -55,33 +55,59 @@ template("devtools_api_test_module") {
   }
 }
 
+# Node-only property-based tests (`*.property.test.ts`). Compiles once against
+# Node APIs without DOM globals and includes `fast-check` RBE type inputs.
+template("devtools_property_test_module") {
+  devtools_base_module(target_name) {
+    testonly = true
+    runs_in = "node"
+    es_target = "es2023"
+    es_libs = []
+    inputs = typescript_fast_check_types_inputs
+    if (defined(invoker.inputs)) {
+      inputs += invoker.inputs
+    }
+    forward_variables_from(invoker,
+                           "*",
+                           [
+                             "es_libs",
+                             "es_target",
+                             "inputs",
+                             "runs_in",
+                             "testonly",
+                           ])
+  }
+}
+
 # A module that can run in any runtime we support. As such, it must only use
 # features and APIs shared across all supported runtimes.
 #
 # To check for this we type-check both against browser and node runtime APIs.
 template("devtools_foundation_module") {
-  _node_type_check_target = target_name + "_node_typecheck"
+  if (devtools_enable_node_typecheck) {
+    _node_type_check_target = target_name + "_node_typecheck"
 
-  ts_type_check(_node_type_check_target) {
-    forward_variables_from(invoker,
-                           "*",
-                           [
-                             "deps",
-                             "ts_deps",
-                             "validations",
-                             "visibility",
-                           ])
+    ts_type_check(_node_type_check_target) {
+      forward_variables_from(invoker,
+                             "*",
+                             [
+                               "deps",
+                               "ts_deps",
+                               "validations",
+                               "visibility",
+                             ])
 
-    if (defined(invoker.ts_deps)) {
-      ts_deps = invoker.ts_deps
+      if (defined(invoker.ts_deps)) {
+        ts_deps = invoker.ts_deps
+      }
+      if (defined(invoker.deps)) {
+        deps = invoker.deps
+      }
+
+      es_target = "es2023"
+      es_libs = []
+      runs_in = "node"
     }
-    if (defined(invoker.deps)) {
-      deps = invoker.deps
-    }
-
-    es_target = "es2023"
-    es_libs = []
-    runs_in = "node"
   }
 
   ts_library(target_name) {
@@ -96,7 +122,9 @@ template("devtools_foundation_module") {
     visibility += [ ":*" ]
 
     # Not in public_deps: the stamp changes on each run and defeats restat.
-    validations += [ ":$_node_type_check_target" ]
+    if (devtools_enable_node_typecheck) {
+      validations += [ ":$_node_type_check_target" ]
+    }
   }
 }
 
@@ -117,6 +145,7 @@ foreach(module,
           "devtools_api_test_module",
           "devtools_foundation_module",
           "devtools_module",
+          "devtools_property_test_module",
           "devtools_ui_module",
         ]) {
   set_defaults(module) {

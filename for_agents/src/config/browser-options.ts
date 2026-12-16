@@ -1,10 +1,10 @@
-/**
- * @license
- * Copyright 2026 Google LLC
- * SPDX-License-Identifier: Apache-2.0
- */
+// Copyright 2026 The Chromium Authors
+// Use of this source code is governed by a BSD-style license that can be
+// found in the LICENSE file.
 
 import type {McpOptionsFor} from './category-options.js';
+
+export const BROWSER_CONNECTION_TIMEOUT_MS = 60_000;
 
 export interface BrowserArguments {
   autoConnect: boolean;

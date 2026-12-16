@@ -1,22 +1,20 @@
-/**
- * @license
- * Copyright 2026 Google LLC
- * SPDX-License-Identifier: Apache-2.0
- */
+// Copyright 2026 The Chromium Authors
+// Use of this source code is governed by a BSD-style license that can be
+// found in the LICENSE file.
 
 import assert from 'node:assert/strict';
 import {describe, it} from 'node:test';
-
 import sinon from 'sinon';
 
+import {NetworkOverridesFormatter} from '../src/formatters/NetworkOverridesFormatter.js';
 import {NetworkOverrideManager} from '../src/NetworkOverrideManager.js';
 import {CdpFrame} from '../src/third_party/browser.js';
+
 import {
   createMockHTTPRequest,
   createMockPuppeteerPage,
   createMockServerConfig,
 } from './mocks.js';
-import {NetworkOverridesFormatter} from '../src/formatters/NetworkOverridesFormatter.js';
 import {settle} from './utils.js';
 
 describe('NetworkOverrideManager', () => {

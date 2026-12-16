@@ -1,8 +1,6 @@
-/**
- * @license
- * Copyright 2026 Google LLC
- * SPDX-License-Identifier: Apache-2.0
- */
+// Copyright 2026 The Chromium Authors
+// Use of this source code is governed by a BSD-style license that can be
+// found in the LICENSE file.
 
 import assert from 'node:assert';
 import {rm, writeFile} from 'node:fs/promises';
@@ -12,6 +10,7 @@ import {describe, it} from 'node:test';
 
 import {NetworkOverridesFormatter} from '../src/formatters/NetworkOverridesFormatter.js';
 import {mockNetwork, removeNetworkMock} from '../src/tools/network.js';
+
 import {serverHooks} from './server.js';
 import {createTempDir, html, withMcpContext} from './utils.js';
 

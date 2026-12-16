@@ -1,16 +1,14 @@
-/**
- * @license
- * Copyright 2025 Google LLC
- * SPDX-License-Identifier: Apache-2.0
- */
+// Copyright 2025 The Chromium Authors
+// Use of this source code is governed by a BSD-style license that can be
+// found in the LICENSE file.
 
 import fs from 'node:fs/promises';
 
 import type {ParsedArguments} from '../config/mcp-options.js';
-import type {NetworkMockInput} from '../NetworkOverrideManager.js';
 import {NetworkOverridesFormatter} from '../formatters/NetworkOverridesFormatter.js';
-import {zod} from '../third_party/index.js';
+import type {NetworkMockInput} from '../NetworkOverrideManager.js';
 import type {ResourceType} from '../third_party/browser.js';
+import {zod} from '../third_party/index.js';
 import {validateUrlPatterns} from '../utils/url.js';
 
 import {ToolCategory} from './categories.js';
@@ -235,7 +233,7 @@ const mockFilterSchema = {
 };
 
 const mockNetworkSchema = zod
-  // eslint-disable-next-line @local/enforce-zod-schema -- Flat parameters.
+  // eslint-disable-next-line @devtools/enforce-zod-schema -- Flat parameters.
   .object({
     ...mockFilterSchema,
     abort: zod

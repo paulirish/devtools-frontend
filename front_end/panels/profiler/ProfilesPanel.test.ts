@@ -9,6 +9,7 @@ import sinon from 'sinon';
 import * as Host from '../../core/host/host.js';
 import type * as Platform from '../../core/platform/platform.js';
 import * as SDK from '../../core/sdk/sdk.js';
+import type * as Protocol from '../../generated/protocol.js';
 import * as Workspace from '../../models/workspace/workspace.js';
 import {renderElementIntoDOM, setTestUniverseForWidgets} from '../../testing/DOMHelpers.js';
 import {expectCall} from '../../testing/ExpectStubCall.js';
@@ -312,6 +313,68 @@ describe('ProfilesPanel', () => {
       const fileSelector = click.firstCall.thisValue;
       assert.instanceOf(fileSelector, HTMLInputElement);
       assert.strictEqual(fileSelector.type, 'file');
+    });
+
+    it('dispatches loadFromFile to the matching profile type for .heapsnapshot files', async () => {
+      const {panel} = createPanel();
+      const heapSnapshotType = ProfilesPanel.registry.heapSnapshotProfileType;
+      const snapshotReceived =
+          heapSnapshotType.once(Profiler.HeapSnapshotView.HeapSnapshotProfileTypeEvents.SNAPSHOT_RECEIVED);
+      const snapshotJson = JSON.stringify({
+        snapshot: {
+          meta: {
+            node_fields: ['type', 'name', 'id', 'self_size', 'retained_size', 'dominator', 'edge_count'],
+            node_types: [['hidden'], '', '', '', '', '', ''],
+            edge_fields: ['type', 'name_or_index', 'to_node'],
+            edge_types: [['element'], '', ''],
+          },
+          node_count: 1,
+          edge_count: 0,
+        },
+        nodes: [0, 0, 1, 0, 0, 0, 0],
+        edges: [],
+        strings: [''],
+      });
+      const file = new File([snapshotJson], 'mock.heapsnapshot', {type: 'text/plain'});
+
+      try {
+        await panel.loadFromFile(file);
+        const loadedProfile = await snapshotReceived;
+        assert.instanceOf(loadedProfile, Profiler.HeapSnapshotView.HeapProfileHeader);
+        assert.strictEqual(loadedProfile.title, 'mock');
+        assert.isTrue(loadedProfile.fromFile());
+        assert.isFalse(loadedProfile.canSaveToFile());
+        assert.include(heapSnapshotType.getProfiles(), loadedProfile);
+        const snapshotProxy = await loadedProfile.loadPromise;
+        function waitForMethodCall<TArgs extends unknown[], TResult>(
+            stub: sinon.SinonStub<TArgs, Promise<TResult>>,
+            impl: (...args: TArgs) => Promise<TResult>,
+            ): Promise<TResult> {
+          const {promise, resolve} = Promise.withResolvers<TResult>();
+          stub.callsFake((...args: TArgs) => {
+            const result = impl(...args);
+            resolve(result);
+            return result;
+          });
+          return promise;
+        }
+        const getStatistics = snapshotProxy.getStatistics.bind(snapshotProxy);
+        const getNativeContextSizes = snapshotProxy.getNativeContextSizes.bind(snapshotProxy);
+        const aggregatesWithFilter = snapshotProxy.aggregatesWithFilter.bind(snapshotProxy);
+        const populateSettled = Promise.all([
+          waitForMethodCall(sinon.stub(snapshotProxy, 'getStatistics'), getStatistics),
+          waitForMethodCall(sinon.stub(snapshotProxy, 'getNativeContextSizes'), getNativeContextSizes),
+          waitForMethodCall(sinon.stub(snapshotProxy, 'aggregatesWithFilter'), aggregatesWithFilter),
+        ]);
+        panel.showProfile(loadedProfile);
+        assert.strictEqual(panel.visibleView, panel.viewForProfile(loadedProfile));
+        // Await HeapSnapshotView.populate() worker RPCs before reset() terminates the worker.
+        await Promise.all([panel.updateComplete, populateSettled]);
+        await UI.Widget.Widget.allUpdatesComplete;
+        await panel.updateComplete;
+      } finally {
+        heapSnapshotType.reset();
+      }
     });
   });
 
@@ -720,4 +783,100 @@ describe('ProfilesPanel', () => {
       assert.isTrue(tree.hasAttribute('autofocus'));
     });
   });
+
+  it('preserves HeapProfileView toolbar button state across panel updates', async () => {
+    const panel = new ProfilesPanel('heap-profiler', RECORD_ACTION_ID);
+    const profileType = ProfilesPanel.registry.samplingHeapProfileType;
+    const profile = new Profiler.HeapProfileView.SamplingHeapProfileHeader(null, profileType, 'Profile 1');
+    const samplingProfile: Protocol.HeapProfiler.SamplingHeapProfile = {
+      head: {
+        callFrame: {
+          functionName: '(root)',
+          scriptId: '0' as Protocol.Runtime.ScriptId,
+          url: '',
+          lineNumber: 0,
+          columnNumber: 0,
+        },
+        selfSize: 0,
+        id: 1,
+        children: [{
+          callFrame: {
+            functionName: 'allocate',
+            scriptId: '1' as Protocol.Runtime.ScriptId,
+            url: 'app.js',
+            lineNumber: 1,
+            columnNumber: 1,
+          },
+          selfSize: 1024,
+          id: 2,
+          children: [],
+        }],
+      },
+      samples: [{size: 1024, nodeId: 2, ordinal: 1}],
+    };
+    sinon.stub(profile, 'protocolProfile').returns(samplingProfile);
+    panel.addProfileHeader(profile);
+    const view = panel.showProfile(profile) as Profiler.HeapProfileView.HeapProfileView;
+    renderElementIntoDOM(panel);
+    try {
+      await UI.Widget.Widget.allUpdatesComplete;
+      assert.exists(view.focusButton);
+      assert.exists(view.excludeButton);
+      assert.exists(view.resetButton);
+      assert.isTrue(view.focusButton.disabled);
+      assert.isTrue(view.excludeButton.disabled);
+      assert.isTrue(view.resetButton.disabled);
+
+      const dataGrid = view.contentElement.querySelector('devtools-data-grid');
+      const row = dataGrid?.templateRoot.querySelector('tr[data-uid]');
+      assert.exists(row);
+      row.dispatchEvent(new CustomEvent('select'));
+      view.focusClicked();
+      await UI.Widget.Widget.allUpdatesComplete;
+      assert.isFalse(view.focusButton.disabled);
+      assert.isFalse(view.excludeButton.disabled);
+      assert.isFalse(view.resetButton.disabled);
+
+      profile.updateStatus('Updated');
+      await UI.Widget.Widget.allUpdatesComplete;
+      assert.isFalse(view.focusButton.disabled);
+      assert.isFalse(view.excludeButton.disabled);
+      assert.isFalse(view.resetButton.disabled);
+    } finally {
+      panel.detach();
+    }
+  });
+
+  it('clears selected size text and updates toolbar without error when switching between sampling profiles',
+     async () => {
+       const panel = new ProfilesPanel('heap-profiler', RECORD_ACTION_ID);
+       const profileType = ProfilesPanel.registry.samplingHeapProfileType;
+       const first = new Profiler.HeapProfileView.SamplingHeapProfileHeader(null, profileType, 'Profile 1');
+       const second = new Profiler.HeapProfileView.SamplingHeapProfileHeader(null, profileType, 'Profile 2');
+       panel.addProfileHeader(first);
+       panel.addProfileHeader(second);
+       const firstView = panel.showProfile(first) as Profiler.HeapProfileView.HeapProfileView;
+       sinon.stub(firstView, 'setSelectionRange');
+       renderElementIntoDOM(panel);
+       try {
+         await UI.Widget.Widget.allUpdatesComplete;
+         firstView.onIdsRangeChanged({data: {minId: 0, maxId: 10, size: 999}, source: firstView.timelineOverview});
+         await UI.Widget.Widget.allUpdatesComplete;
+         assert.include(firstView.selectedSizeText?.textContent, 'Selected size:');
+
+         const secondView = panel.showProfile(second) as Profiler.HeapProfileView.HeapProfileView;
+         await UI.Widget.Widget.allUpdatesComplete;
+         assert.exists(secondView.selectedSizeText);
+         const secondSelectedSize = secondView.selectedSizeText.textContent?.trim();
+
+         panel.showProfile(first);
+         await UI.Widget.Widget.allUpdatesComplete;
+
+         assert.strictEqual(secondSelectedSize, '');
+         assert.isTrue(panel.contentElement.querySelector('#profile-views')?.contains(firstView.element));
+         assert.include(firstView.selectedSizeText?.textContent, 'Selected size:');
+       } finally {
+         panel.detach();
+       }
+     });
 });

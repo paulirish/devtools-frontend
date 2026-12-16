@@ -1,8 +1,6 @@
-/**
- * @license
- * Copyright 2026 Google LLC
- * SPDX-License-Identifier: Apache-2.0
- */
+// Copyright 2026 The Chromium Authors
+// Use of this source code is governed by a BSD-style license that can be
+// found in the LICENSE file.
 
 import assert from 'node:assert';
 import childProcess from 'node:child_process';
@@ -12,7 +10,6 @@ import fs, {existsSync, mkdirSync, rmSync, writeFileSync} from 'node:fs';
 import net from 'node:net';
 import {dirname} from 'node:path';
 import {describe, it, afterEach, beforeEach} from 'node:test';
-
 import sinon from 'sinon';
 
 import {

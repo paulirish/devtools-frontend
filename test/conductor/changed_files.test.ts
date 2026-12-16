@@ -13,11 +13,15 @@ import {pathToFileURL} from 'node:url';
 import {
   buildUnmatchedTestPolicy,
   classifyUnmatchedTest,
+  defaultTestPaths,
   discoverChangedFiles,
   formatFailureOutput,
   formatReplayCommand,
   isCandidateTestFile,
+  isFrontendPropertyTestPath,
   isHarnessFixturePath,
+  isSuiteActive,
+  resolveChangedTestFiles,
   shouldIncludeFrontendInNode,
   type TestRunnerSummary,
 } from './changed_files.js';
@@ -26,6 +30,20 @@ import {DEVTOOLS_SOURCE_ROOT, SOURCE_ROOT} from './paths.js';
 function git(cwd: string, args: string[]): void {
   const result = childProcess.spawnSync('git', args, {cwd, encoding: 'utf-8'});
   assert.strictEqual(result.status, 0, `git ${args.join(' ')} failed: ${result.stderr}`);
+}
+
+function withTempFiles(files: readonly string[], fn: (rootDir: string) => void): void {
+  const rootDir = fs.mkdtempSync(path.join(os.tmpdir(), 'dt-resolve-changed-'));
+  try {
+    for (const relPath of files) {
+      const absPath = path.join(rootDir, relPath);
+      fs.mkdirSync(path.dirname(absPath), {recursive: true});
+      fs.writeFileSync(absPath, '', 'utf-8');
+    }
+    fn(rootDir);
+  } finally {
+    fs.rmSync(rootDir, {recursive: true, force: true});
+  }
 }
 
 function runCli(args: string[]): childProcess.SpawnSyncReturns<string> {
@@ -112,6 +130,137 @@ describe('changed_files', () => {
     it('rejects non-test source and markdown paths', () => {
       assert.isFalse(isCandidateTestFile('front_end/core/common/Color.ts'));
       assert.isFalse(isCandidateTestFile('test/README.md'));
+    });
+  });
+
+  describe('resolveChangedTestFiles', () => {
+    it('passes through directly changed test files without requiring modified source siblings', () => {
+      withTempFiles([], rootDir => {
+        assert.deepEqual(
+            resolveChangedTestFiles(rootDir,
+                                    [
+                                      'front_end/core/common/Color.test.ts',
+                                      'scripts/build/plugin.test.js',
+                                      'front_end/core/sdk/DOMModel.test.api.ts',
+                                    ]),
+            [
+              'front_end/core/common/Color.test.ts',
+              'front_end/core/sdk/DOMModel.test.api.ts',
+              'scripts/build/plugin.test.js',
+            ],
+        );
+      });
+    });
+
+    it('resolves an existing .test.ts sibling for a modified .ts file', () => {
+      withTempFiles(
+          [
+            'front_end/core/common/Color.ts',
+            'front_end/core/common/Color.test.ts',
+          ],
+          rootDir => {
+            assert.deepEqual(
+                resolveChangedTestFiles(rootDir, ['front_end/core/common/Color.ts']),
+                ['front_end/core/common/Color.test.ts'],
+            );
+          },
+      );
+    });
+
+    it('resolves existing .test.ts and .test.js siblings for modified .js files', () => {
+      withTempFiles(
+          [
+            'front_end/third_party/chromium/client-variations/ClientVariations.js',
+            'front_end/third_party/chromium/client-variations/ClientVariations.test.ts',
+            'scripts/build/plugin.js',
+            'scripts/build/plugin.test.js',
+          ],
+          rootDir => {
+            assert.deepEqual(
+                resolveChangedTestFiles(rootDir,
+                                        [
+                                          'front_end/third_party/chromium/client-variations/ClientVariations.js',
+                                          'scripts/build/plugin.js',
+                                        ]),
+                [
+                  'front_end/third_party/chromium/client-variations/ClientVariations.test.ts',
+                  'scripts/build/plugin.test.js',
+                ],
+            );
+          },
+      );
+    });
+
+    it('omits modified production files with no exact .test.ts or .test.js sibling on disk', () => {
+      withTempFiles(
+          [
+            'front_end/core/common/Untested.ts',
+            'front_end/core/common/ApiOnly.ts',
+            'front_end/core/common/ApiOnly.test.api.ts',
+            'front_end/ui/geometry/geometry.ts',
+            'front_end/ui/geometry/Geometry.test.ts',
+          ],
+          rootDir => {
+            assert.deepEqual(
+                resolveChangedTestFiles(rootDir,
+                                        [
+                                          'front_end/core/common/Untested.ts',
+                                          'front_end/core/common/ApiOnly.ts',
+                                          'front_end/ui/geometry/geometry.ts',
+                                          'front_end/missing_dir/Deleted.ts',
+                                        ]),
+                [],
+            );
+          },
+      );
+    });
+
+    it('deduplicates when both a production file and its sibling test appear in changedFiles', () => {
+      withTempFiles(
+          [
+            'front_end/core/common/Color.ts',
+            'front_end/core/common/Color.test.ts',
+          ],
+          rootDir => {
+            assert.deepEqual(
+                resolveChangedTestFiles(rootDir,
+                                        [
+                                          'front_end/core/common/Color.test.ts',
+                                          'front_end/core/common/Color.ts',
+                                        ]),
+                ['front_end/core/common/Color.test.ts'],
+            );
+          },
+      );
+    });
+
+    it('ignores .d.ts, .css.js, and non-JS/TS files even when similarly named test files exist', () => {
+      withTempFiles(
+          [
+            'front_end/types/Foo.d.ts',
+            'front_end/types/Foo.d.test.ts',
+            'front_end/types/Foo.test.ts',
+            'front_end/ui/panel.css.js',
+            'front_end/ui/panel.css.test.ts',
+            'front_end/ui/panel.css.test.js',
+            'front_end/ui/panel.css',
+            'front_end/ui/panel.test.ts',
+            'scripts/README.md',
+            'scripts/README.test.ts',
+          ],
+          rootDir => {
+            assert.deepEqual(
+                resolveChangedTestFiles(rootDir,
+                                        [
+                                          'front_end/types/Foo.d.ts',
+                                          'front_end/ui/panel.css.js',
+                                          'front_end/ui/panel.css',
+                                          'scripts/README.md',
+                                        ]),
+                [],
+            );
+          },
+      );
     });
   });
 
@@ -212,6 +361,53 @@ describe('changed_files', () => {
     });
   });
 
+  describe('defaultTestPaths', () => {
+    it('defaults to front_end and test/e2e when --node-unit-tests is not set', () => {
+      assert.deepEqual(defaultTestPaths({nodeUnitTests: false}), ['front_end', 'test/e2e']);
+    });
+
+    it('defaults to front_end only when --node-unit-tests is set', () => {
+      assert.deepEqual(defaultTestPaths({nodeUnitTests: true}), ['front_end']);
+    });
+  });
+
+  describe('isSuiteActive', () => {
+    it('keeps all suites active when no filter flags are set', () => {
+      const flags = {nodeUnitTests: false, changed: false};
+      assert.isTrue(isSuiteActive('unit', flags));
+      assert.isTrue(isSuiteActive('api', flags));
+      assert.isTrue(isSuiteActive('node-unit', flags));
+      assert.isTrue(isSuiteActive('e2e', flags));
+      assert.isTrue(isSuiteActive('scripts', flags));
+    });
+
+    it('disables unit and api under --node-unit-tests while keeping node-unit and scripts active', () => {
+      const flags = {nodeUnitTests: true, changed: false};
+      assert.isFalse(isSuiteActive('unit', flags));
+      assert.isFalse(isSuiteActive('api', flags));
+      assert.isTrue(isSuiteActive('node-unit', flags));
+      assert.isTrue(isSuiteActive('scripts', flags));
+    });
+
+    it('restricts active suites to fast suites under --changed', () => {
+      const flags = {nodeUnitTests: false, changed: true};
+      assert.isTrue(isSuiteActive('unit', flags));
+      assert.isTrue(isSuiteActive('node-unit', flags));
+      assert.isTrue(isSuiteActive('scripts', flags));
+      assert.isFalse(isSuiteActive('api', flags));
+      assert.isFalse(isSuiteActive('e2e', flags));
+    });
+
+    it('keeps only node-unit and scripts active when --changed and --node-unit-tests are combined', () => {
+      const flags = {nodeUnitTests: true, changed: true};
+      assert.isFalse(isSuiteActive('unit', flags));
+      assert.isFalse(isSuiteActive('api', flags));
+      assert.isFalse(isSuiteActive('e2e', flags));
+      assert.isTrue(isSuiteActive('node-unit', flags));
+      assert.isTrue(isSuiteActive('scripts', flags));
+    });
+  });
+
   describe('isHarnessFixturePath', () => {
     it('matches test/harness and nested files without matching sibling prefixes', () => {
       assert.isTrue(isHarnessFixturePath('test/harness'));
@@ -246,12 +442,24 @@ describe('changed_files', () => {
     });
   });
 
+  describe('isFrontendPropertyTestPath', () => {
+    it('matches property tests under front_end/', () => {
+      assert.isTrue(isFrontendPropertyTestPath('front_end/core/common/ColorConverter.property.test.ts'));
+    });
+
+    it('rejects regular front_end unit tests and property tests outside front_end/', () => {
+      assert.isFalse(isFrontendPropertyTestPath('front_end/core/common/Color.test.ts'));
+      assert.isFalse(isFrontendPropertyTestPath('scripts/foo/Bar.property.test.ts'));
+    });
+  });
+
   describe('classifyUnmatchedTest', () => {
     it('skips an excluded-suite test when policy is skip', () => {
       assert.deepEqual(
           classifyUnmatchedTest({
             repoRelPath: 'front_end/panels/network/NetworkPanel.test.ts',
             matchesExcludedSuite: true,
+            nodeUnitEnabled: true,
             policy: buildUnmatchedTestPolicy({changed: false, isLuci: true}),
           }),
           {kind: 'skip'},
@@ -263,12 +471,57 @@ describe('changed_files', () => {
           classifyUnmatchedTest({
             repoRelPath: 'front_end/panels/network/NetworkPanel.test.ts',
             matchesExcludedSuite: true,
+            nodeUnitEnabled: true,
             policy: buildUnmatchedTestPolicy({changed: false, isLuci: false}),
           }),
           {
             kind: 'error',
             message:
-                'Test \'front_end/panels/network/NetworkPanel.test.ts\' belongs to a suite not enabled under --node-unit-tests.',
+                'Test \'front_end/panels/network/NetworkPanel.test.ts\' belongs to a suite not enabled by the current flags (use --node-unit-tests for Node-only tests, or omit it for Karma tests).',
+          },
+      );
+    });
+
+    it('skips a front_end property test on LUCI when node-unit is disabled', () => {
+      assert.deepEqual(
+          classifyUnmatchedTest({
+            repoRelPath: 'front_end/core/common/ColorConverter.property.test.ts',
+            matchesExcludedSuite: false,
+            nodeUnitEnabled: false,
+            policy: buildUnmatchedTestPolicy({changed: false, isLuci: true}),
+          }),
+          {kind: 'skip'},
+      );
+    });
+
+    it('errors with flag guidance for a front_end property test locally when node-unit is disabled', () => {
+      assert.deepEqual(
+          classifyUnmatchedTest({
+            repoRelPath: 'front_end/core/common/ColorConverter.property.test.ts',
+            matchesExcludedSuite: false,
+            nodeUnitEnabled: false,
+            policy: buildUnmatchedTestPolicy({changed: false, isLuci: false}),
+          }),
+          {
+            kind: 'error',
+            message:
+                'Test \'front_end/core/common/ColorConverter.property.test.ts\' belongs to a suite not enabled by the current flags (use --node-unit-tests for Node-only tests, or omit it for Karma tests).',
+          },
+      );
+    });
+
+    it('errors on an unwired front_end property test when node-unit is enabled', () => {
+      assert.deepEqual(
+          classifyUnmatchedTest({
+            repoRelPath: 'front_end/core/common/Unwired.property.test.ts',
+            matchesExcludedSuite: false,
+            nodeUnitEnabled: true,
+            policy: buildUnmatchedTestPolicy({changed: false, isLuci: false}),
+          }),
+          {
+            kind: 'error',
+            message:
+                'No test suite matched \'front_end/core/common/Unwired.property.test.ts\' — run ./dt verify-cl to check BUILD.gn wiring',
           },
       );
     });
@@ -278,6 +531,7 @@ describe('changed_files', () => {
           classifyUnmatchedTest({
             repoRelPath: 'test/harness/unit/flaky_repeat.test.ts',
             matchesExcludedSuite: false,
+            nodeUnitEnabled: true,
             policy: buildUnmatchedTestPolicy({changed: false, isLuci: true}),
           }),
           {
@@ -288,11 +542,12 @@ describe('changed_files', () => {
       );
     });
 
-    it('warns on an unwired test file under --changed', () => {
+    it('warns on an unwired test file under --changed even when node-unit is disabled', () => {
       assert.deepEqual(
           classifyUnmatchedTest({
             repoRelPath: 'front_end/panels/network/Unwired.test.ts',
             matchesExcludedSuite: false,
+            nodeUnitEnabled: false,
             policy: buildUnmatchedTestPolicy({changed: true, isLuci: false}),
           }),
           {
@@ -308,6 +563,7 @@ describe('changed_files', () => {
           classifyUnmatchedTest({
             repoRelPath: 'front_end/panels/network/Unwired.test.ts',
             matchesExcludedSuite: false,
+            nodeUnitEnabled: false,
             policy: buildUnmatchedTestPolicy({changed: false, isLuci: true}),
           }),
           {

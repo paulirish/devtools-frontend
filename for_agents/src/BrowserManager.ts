@@ -1,14 +1,13 @@
-/**
- * @license
- * Copyright 2025 Google LLC
- * SPDX-License-Identifier: Apache-2.0
- */
+// Copyright 2025 The Chromium Authors
+// Use of this source code is governed by a BSD-style license that can be
+// found in the LICENSE file.
 
 import {execSync} from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
+import {BROWSER_CONNECTION_TIMEOUT_MS} from './config/browser-options.js';
 import type {ReadonlyServerConfig} from './config/ServerConfig.js';
 import type {
   Browser,
@@ -223,11 +222,14 @@ export class BrowserManager {
     );
   }
 
-  async ensureBrowser(): Promise<Browser> {
+  /** Uses the caller's monotonic deadline for a new WebSocket handshake. */
+  async ensureBrowser(
+    deadline: number = performance.now() + BROWSER_CONNECTION_TIMEOUT_MS,
+  ): Promise<Browser> {
     if (this.#initPromise) {
       return await this.#initPromise;
     }
-    const initPromise = this.#ensureBrowserLocked();
+    const initPromise = this.#ensureBrowserLocked(deadline);
     this.#initPromise = initPromise;
     try {
       return await initPromise;
@@ -238,7 +240,7 @@ export class BrowserManager {
     }
   }
 
-  async #ensureBrowserLocked(): Promise<Browser> {
+  async #ensureBrowserLocked(deadline: number): Promise<Browser> {
     if (this.#closingCount > 0) {
       throw new Error('Browser was closed while initializing.');
     }
@@ -261,6 +263,7 @@ export class BrowserManager {
     if (!this.#browser?.connected) {
       await this.#initBrowser(
         () => this.#closingCount > 0 || this.#browserAttempt !== attempt,
+        deadline,
       );
     }
     if (
@@ -301,13 +304,16 @@ export class BrowserManager {
     this.#forgetCurrentBrowser();
   }
 
-  async #initBrowser(isAborted: () => boolean): Promise<Browser> {
+  async #initBrowser(
+    isAborted: () => boolean,
+    deadline: number,
+  ): Promise<Browser> {
     if (
       this.#config.resolved.browserUrl ||
       this.#config.resolved.wsEndpoint ||
       this.#config.resolved.autoConnect
     ) {
-      return await this.#connect(isAborted);
+      return await this.#connect(isAborted, deadline);
     }
     return await this.#launch();
   }
@@ -452,7 +458,7 @@ export class BrowserManager {
     }
   }
 
-  async #connect(isAborted: () => boolean): Promise<Browser> {
+  async #connect(isAborted: () => boolean, deadline: number): Promise<Browser> {
     const {
       browserUrl: browserURL,
       wsEndpoint,
@@ -552,8 +558,24 @@ export class BrowserManager {
     try {
       const connected = await this.#connectWithRetry(
         puppeteer,
-        connectOptions,
+        {
+          ...connectOptions,
+          wsOptions: {
+            ...connectOptions.wsOptions,
+            // Puppeteer reads this when it opens the socket, after endpoint discovery.
+            get handshakeTimeout() {
+              const remaining = deadline - performance.now();
+              if (remaining <= 0) {
+                throw new Error(
+                  'Browser connection timed out before starting the WebSocket handshake.',
+                );
+              }
+              return Math.ceil(remaining);
+            },
+          },
+        },
         isAborted,
+        deadline,
       );
       logger?.('Connected Puppeteer');
       this.#browserMode = 'connected';
@@ -575,15 +597,14 @@ export class BrowserManager {
   }
 
   /**
-   * Calls puppeteer.connect() and retries it with backoff (250ms, then 500ms)
-   * only while the failure has a transient leaf code. Permanent errors, the
-   * last transient error, and any error after the attempt was closed or
-   * abandoned are rethrown unchanged.
+   * Retries transient connect failures with backoff (250ms, then 500ms) while
+   * the attempt is active and has time for another retry.
    */
   async #connectWithRetry(
     puppeteer: PuppeteerNode,
     connectOptions: ConnectOptions,
     isAborted: () => boolean,
+    deadline: number,
   ): Promise<Browser> {
     for (let attempt = 1; ; attempt++) {
       try {
@@ -594,11 +615,14 @@ export class BrowserManager {
           throw error;
         }
         const delay = CONNECT_RETRY_BASE_DELAY_MS * 2 ** (attempt - 1);
+        if (performance.now() + delay >= deadline) {
+          throw error;
+        }
         logger?.(
           `Connect attempt ${attempt} failed with ${code}, retrying in ${delay}ms`,
         );
         await new Promise(resolve => setTimeout(resolve, delay));
-        if (isAborted()) {
+        if (isAborted() || performance.now() >= deadline) {
           throw error;
         }
       }

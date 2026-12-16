@@ -410,33 +410,44 @@ export class SourceMap {
   }
 
   /**
-   * @returns the range mappings of {@link sourceURL} that cover the given original position,
-   *          ordered by their start position.
+   * @returns the range mappings of {@link sourceURL} that may overlap the original positions
+   *          from {@link fromLine}:{@link fromColumn} up to {@link toLine}:{@link toColumn},
+   *          ordered by their start position. These are all the range mappings that start at
+   *          or before the `to` position and end after the `from` one, plus possibly some that
+   *          end earlier, so callers still have to check each record.
    */
-  #findCoveringRangeMappings(sourceURL: Platform.DevToolsPath.UrlString, lineNumber: number,
-                             columnNumber: number): RangeMappingRecord[] {
+  #findCandidateRangeMappings(sourceURL: Platform.DevToolsPath.UrlString, fromLine: number, fromColumn: number,
+                              toLine: number, toColumn: number): RangeMappingRecord[] {
     this.#ensureSourceMapProcessed();
     const records = this.#sourceInfoByURL.get(sourceURL)?.rangeMappings;
     if (!records) {
       return [];
     }
     // The records are ordered by start position, so everything before `index` starts at or
-    // before the position. They may overlap though, so walk backwards from there and use
-    // `maxEnd` to stop as soon as none of the remaining records can still reach the position.
+    // before the `to` position. They may overlap though, so walk backwards from there and use
+    // `maxEnd` to stop as soon as none of the remaining records can still reach past the
+    // `from` position.
     let index = Platform.ArrayUtilities.upperBound(
-        records, undefined,
-        (_, record) => comparePositions(lineNumber, columnNumber, record.startLine, record.startColumn));
-    const covering: RangeMappingRecord[] = [];
+        records, undefined, (_, record) => comparePositions(toLine, toColumn, record.startLine, record.startColumn));
+    const candidates: RangeMappingRecord[] = [];
     while (index > 0) {
       const record = records[--index];
-      if (comparePositions(lineNumber, columnNumber, record.maxEndLine, record.maxEndColumn) >= 0) {
+      if (comparePositions(fromLine, fromColumn, record.maxEndLine, record.maxEndColumn) >= 0) {
         break;
       }
-      if (comparePositions(lineNumber, columnNumber, record.endLine, record.endColumn) < 0) {
-        covering.unshift(record);
-      }
+      candidates.unshift(record);
     }
-    return covering;
+    return candidates;
+  }
+
+  /**
+   * @returns the range mappings of {@link sourceURL} that cover the given original position,
+   *          ordered by their start position.
+   */
+  #findCoveringRangeMappings(sourceURL: Platform.DevToolsPath.UrlString, lineNumber: number,
+                             columnNumber: number): RangeMappingRecord[] {
+    return this.#findCandidateRangeMappings(sourceURL, lineNumber, columnNumber, lineNumber, columnNumber)
+        .filter(record => comparePositions(lineNumber, columnNumber, record.endLine, record.endColumn) < 0);
   }
 
   /**
@@ -471,6 +482,39 @@ export class SourceMap {
 
   sourceLineMapping(sourceURL: Platform.DevToolsPath.UrlString, lineNumber: number, columnNumber: number):
       SourceMapEntry|null {
+    // The entries include the start of every range mapping, as that is an entry like any
+    // other. This is harmless: on the line it starts on, a range mapping always contributes
+    // a candidate that is at least as good as its start, namely the start itself if the
+    // column is at or before it, and a position closer to the column otherwise.
+    const fromEntries = this.#sourceLineMappingFromEntries(sourceURL, lineNumber, columnNumber);
+    const fromRangeMappings = this.#sourceLineMappingFromRangeMappings(sourceURL, lineNumber, columnNumber);
+    if (fromEntries === null || fromRangeMappings === null) {
+      return fromEntries ?? fromRangeMappings;
+    }
+    return betterSourceLineCandidate(fromEntries, fromRangeMappings, columnNumber);
+  }
+
+  /**
+   * @returns the position on the requested original line that the range mappings covering
+   *          that line map, picked by the same rule {@link sourceLineMapping} applies to the
+   *          regular entries.
+   */
+  #sourceLineMappingFromRangeMappings(sourceURL: Platform.DevToolsPath.UrlString, lineNumber: number,
+                                      columnNumber: number): SourceMapEntry|null {
+    let best: SourceMapEntry|null = null;
+    for (const record of this.#findCandidateRangeMappings(sourceURL, lineNumber, 0, lineNumber, UNBOUNDED)) {
+      const column = rangeMappingColumnOnLine(record, lineNumber, columnNumber);
+      if (column === null) {
+        continue;
+      }
+      const candidate = this.#reverseEntryForRangeMapping(record, lineNumber, column);
+      best = best === null ? candidate : betterSourceLineCandidate(best, candidate, columnNumber);
+    }
+    return best;
+  }
+
+  #sourceLineMappingFromEntries(sourceURL: Platform.DevToolsPath.UrlString, lineNumber: number,
+                                columnNumber: number): SourceMapEntry|null {
     const mappings = this.mappings();
     const reverseMappings = this.#reversedMappings(sourceURL);
     const first = Platform.ArrayUtilities.lowerBound(reverseMappings, lineNumber, lineComparator);
@@ -575,6 +619,19 @@ export class SourceMap {
     }
 
     return ranges;
+  }
+
+  /**
+   * @returns the ranges of the source identified by the {@link sourceURL} that are covered by
+   *          a range mapping, considered `[start,end[`. A range mapping that reaches until the
+   *          end of the generated code ends at {@link UNBOUNDED}, as the length of the original
+   *          source is not necessarily known.
+   */
+  rangeMappedSourceRanges(sourceURL: Platform.DevToolsPath.UrlString): TextUtils.TextRange.TextRange[] {
+    this.#ensureSourceMapProcessed();
+    const records = this.#sourceInfoByURL.get(sourceURL)?.rangeMappings ?? [];
+    return records.map(record => new TextUtils.TextRange.TextRange(record.startLine, record.startColumn, record.endLine,
+                                                                   record.endColumn));
   }
 
   mappings(): SourceMapEntry[] {
@@ -932,6 +989,11 @@ export class SourceMap {
       return [];
     }
 
+    // Range mappings map the original code character by character, so instead of the span
+    // between their entry and the next one they contribute the exact image of the part of
+    // the `textRange` they cover, and nothing at all if they don't overlap it.
+    const intersections = this.#intersectRangeMappings(url, textRange);
+
     // Determine the first reverse mapping that contains the starting point of the `textRange`.
     let startReverseIndex =
         Platform.ArrayUtilities.lowerBound(reverseMappings, textRange, ({startLine, startColumn}, index) => {
@@ -944,8 +1006,9 @@ export class SourceMap {
     // of the reverse mappings table, we just take the last entry and report that.
     while (startReverseIndex === reverseMappings.length ||
            startReverseIndex > 0 &&
-               (mappings[reverseMappings[startReverseIndex]].sourceLineNumber > textRange.startLine ||
-                mappings[reverseMappings[startReverseIndex]].sourceColumnNumber > textRange.startColumn)) {
+               comparePositions(mappings[reverseMappings[startReverseIndex]].sourceLineNumber,
+                                mappings[reverseMappings[startReverseIndex]].sourceColumnNumber, textRange.startLine,
+                                textRange.startColumn) > 0) {
       startReverseIndex--;
     }
 
@@ -964,6 +1027,9 @@ export class SourceMap {
     const ranges = [];
     for (let reverseIndex = startReverseIndex; reverseIndex < endReverseIndex; ++reverseIndex) {
       const startIndex = reverseMappings[reverseIndex], endIndex = startIndex + 1;
+      if (mappings[startIndex].isRangeMapping) {
+        continue;
+      }
       const range = TextUtils.TextRange.TextRange.createUnboundedFromLocation(
           mappings[startIndex].lineNumber, mappings[startIndex].columnNumber);
       if (endIndex < mappings.length) {
@@ -971,6 +1037,21 @@ export class SourceMap {
         range.endColumn = mappings[endIndex].columnNumber;
       }
       ranges.push(range);
+    }
+    for (const {record, intersection} of intersections) {
+      const entry = mappings[record.mappingIndex];
+      const start = interpolateGeneratedPosition(entry, intersection.startLine, intersection.startColumn);
+      // The last range mapping runs up to the end of the source, so an unbounded query ends
+      // unbounded too, and that end must not be interpolated.
+      const end = intersection.endLine === UNBOUNDED ?
+          {lineNumber: UNBOUNDED, columnNumber: UNBOUNDED} :
+          interpolateGeneratedPosition(entry, intersection.endLine, intersection.endColumn);
+      ranges.push(
+          new TextUtils.TextRange.TextRange(start.lineNumber, start.columnNumber, end.lineNumber, end.columnNumber));
+    }
+
+    if (ranges.length === 0) {
+      return [];
     }
 
     // ...sort them...
@@ -989,6 +1070,23 @@ export class SourceMap {
     ranges.length = j + 1;
 
     return ranges;
+  }
+
+  /**
+   * @returns the range mappings of {@link url} that overlap the {@link textRange}, each with
+   *          the part of the {@link textRange} it covers.
+   */
+  #intersectRangeMappings(url: Platform.DevToolsPath.UrlString, textRange: TextUtils.TextRange.TextRange):
+      Array<{record: RangeMappingRecord, intersection: TextUtils.TextRange.TextRange}> {
+    const intersections = [];
+    for (const record of this.#findCandidateRangeMappings(url, textRange.startLine, textRange.startColumn,
+                                                          textRange.endLine, textRange.endColumn)) {
+      const intersection = intersectRangeMapping(record, textRange);
+      if (intersection) {
+        intersections.push({record, intersection});
+      }
+    }
+    return intersections;
   }
 
   mapsOrigin(): boolean {
@@ -1128,6 +1226,63 @@ export class SourceMap {
 /** @returns 0 if both positions are equal, a negative number if a < b and a positive one if a > b */
 function comparePositions(lineA: number, columnA: number, lineB: number, columnB: number): number {
   return lineA - lineB || columnA - columnB;
+}
+
+/**
+ * @returns the column of {@link lineNumber} that the {@link record} maps and that best matches
+ *          the {@link columnNumber}, which is the column itself if the record covers it, the
+ *          first covered column if the record only starts later on that line, and the last
+ *          covered one if it ends before. `null` if the record doesn't cover the line at all.
+ */
+function rangeMappingColumnOnLine(record: RangeMappingRecord, lineNumber: number, columnNumber: number): number|null {
+  if (record.startLine > lineNumber || record.endLine < lineNumber) {
+    return null;
+  }
+  const firstColumn = record.startLine === lineNumber ? record.startColumn : 0;
+  const endColumn = record.endLine === lineNumber ? record.endColumn : UNBOUNDED;
+  if (firstColumn >= endColumn) {
+    return null;
+  }
+  if (columnNumber < firstColumn) {
+    return firstColumn;
+  }
+  return columnNumber < endColumn ? columnNumber : endColumn - 1;
+}
+
+/**
+ * @returns whichever of the two entries better matches what `sourceLineMapping` looks for:
+ *          the first position at or after the {@link columnNumber}, or the last position
+ *          before it if there is none.
+ */
+function betterSourceLineCandidate(a: SourceMapEntry, b: SourceMapEntry, columnNumber: number): SourceMapEntry {
+  const aIsAtOrAfter = a.sourceColumnNumber >= columnNumber;
+  const bIsAtOrAfter = b.sourceColumnNumber >= columnNumber;
+  if (aIsAtOrAfter !== bIsAtOrAfter) {
+    return aIsAtOrAfter ? a : b;
+  }
+  if (aIsAtOrAfter) {
+    return a.sourceColumnNumber <= b.sourceColumnNumber ? a : b;
+  }
+  return a.sourceColumnNumber >= b.sourceColumnNumber ? a : b;
+}
+
+/**
+ * @returns the part of the {@link textRange} that the {@link record} covers, or `null` if they
+ *          don't overlap. An empty {@link textRange} is returned as is if the {@link record}
+ *          covers its position.
+ */
+function intersectRangeMapping(record: RangeMappingRecord,
+                               textRange: TextUtils.TextRange.TextRange): TextUtils.TextRange.TextRange|null {
+  if (textRange.isEmpty()) {
+    const covered =
+        comparePositions(record.startLine, record.startColumn, textRange.startLine, textRange.startColumn) <= 0 &&
+        comparePositions(textRange.startLine, textRange.startColumn, record.endLine, record.endColumn) < 0;
+    return covered ? textRange : null;
+  }
+  const recordRange =
+      new TextUtils.TextRange.TextRange(record.startLine, record.startColumn, record.endLine, record.endColumn);
+  const intersection = textRange.intersection(recordRange);
+  return intersection.isEmpty() ? null : intersection;
 }
 
 /** @returns a copy of the {@link entry} that is marked as a range mapping. */

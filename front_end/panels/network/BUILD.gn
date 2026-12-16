@@ -95,7 +95,6 @@ devtools_ui_module("network") {
     "../../ui/components/adorners:bundle",
     "../../ui/components/buttons:bundle",
     "../../ui/components/lists:bundle",
-    "../../ui/components/render_coordinator:bundle",
     "../../ui/components/tooltips:bundle",
     "../../ui/i18n:bundle",
     "../../ui/kit:bundle",
@@ -122,7 +121,7 @@ devtools_ui_module("network") {
   ]
 }
 
-devtools_entrypoint("bundle") {
+devtools_ui_entrypoint("bundle") {
   entrypoint = "network.ts"
 
   ts_deps = [
@@ -143,7 +142,7 @@ devtools_entrypoint("bundle") {
   visibility += devtools_panels_visibility
 }
 
-devtools_entrypoint("meta") {
+devtools_ui_entrypoint("meta") {
   entrypoint = "network-meta.ts"
 
   ts_deps = [
@@ -219,7 +218,6 @@ devtools_ui_module("unittests") {
     "../../services/tracing:bundle",
     "../../testing",
     "../../ui/components/lists:bundle",
-    "../../ui/components/render_coordinator:bundle",
     "../../ui/legacy:bundle",
     "../../ui/legacy/components/data_grid:bundle",
     "../../ui/legacy/components/object_ui:bundle",

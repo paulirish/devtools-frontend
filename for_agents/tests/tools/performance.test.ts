@@ -1,26 +1,24 @@
-/**
- * @license
- * Copyright 2025 Google LLC
- * SPDX-License-Identifier: Apache-2.0
- */
+// Copyright 2025 The Chromium Authors
+// Use of this source code is governed by a BSD-style license that can be
+// found in the LICENSE file.
 
 import assert from 'node:assert';
 import {describe, it, beforeEach} from 'node:test';
 import zlib from 'node:zlib';
-
 import sinon from 'sinon';
 
-import {
-  analyzeInsight,
-  startTrace,
-  stopTrace,
-} from '../../src/tools/performance.js';
 import {
   parseRawTraceBuffer,
   type TraceResult,
   traceResultIsSuccess,
 } from '../../src/processors/PerformanceTrace.js';
 import {DevTools} from '../../src/third_party/browser.js';
+import {
+  analyzeCustomTrack,
+  analyzeInsight,
+  startTrace,
+  stopTrace,
+} from '../../src/tools/performance.js';
 import {createHandlerMocks} from '../mocks.js';
 import {loadTraceAsBuffer} from '../trace-processing/fixtures/load.js';
 import {withMcpContext} from '../utils.js';
@@ -323,16 +321,16 @@ describe('performance', () => {
     });
   });
 
-  describe('performance_analyze_insight', () => {
-    async function parseTrace(fileName: string): Promise<TraceResult> {
-      const rawData = loadTraceAsBuffer(fileName);
-      const result = await parseRawTraceBuffer(rawData);
-      if (!traceResultIsSuccess(result)) {
-        assert.fail(`Unexpected trace parse error: ${result.error}`);
-      }
-      return result;
+  async function parseTrace(fileName: string): Promise<TraceResult> {
+    const rawData = loadTraceAsBuffer(fileName);
+    const result = await parseRawTraceBuffer(rawData);
+    if (!traceResultIsSuccess(result)) {
+      assert.fail(`Unexpected trace parse error: ${result.error}`);
     }
+    return result;
+  }
 
+  describe('performance_analyze_insight', () => {
     it('returns the information on the insight', async () => {
       const trace = await parseTrace('web-dev-with-commit.json.gz');
       const {page, context, response, args} = createHandlerMocks();
@@ -379,6 +377,68 @@ describe('performance', () => {
         'No recorded traces found. Record a performance trace so you have Insights to analyze.',
       );
       sinon.assert.notCalled(response.attachTraceInsight);
+    });
+  });
+
+  describe('performance_analyze_custom_track', () => {
+    it('forwards trace and options to attachTraceCustomTrack', async () => {
+      const trace = await parseTrace('basic-trace.json.gz');
+      const {page, context, response, args} = createHandlerMocks();
+      context.recordedTraces.returns([trace]);
+
+      await analyzeCustomTrack(args).handler(
+        {
+          params: {
+            trackGroup: 'Wiz',
+            trackName: 'Runtime',
+            min: 1_000_000,
+            max: 1_005_000,
+            pageSize: 20,
+            pageIdx: 1,
+          },
+          page,
+        },
+        response,
+        context,
+      );
+
+      sinon.assert.calledOnceWithExactly(
+        response.attachTraceCustomTrack,
+        trace,
+        {
+          trackGroup: 'Wiz',
+          trackName: 'Runtime',
+          min: 1_000_000,
+          max: 1_005_000,
+          pageSize: 20,
+          pageIdx: 1,
+        },
+      );
+      sinon.assert.notCalled(response.appendResponseLine);
+    });
+
+    it('returns an error when no trace has been recorded', async () => {
+      const {page, context, response, args} = createHandlerMocks();
+      context.recordedTraces.returns([]);
+
+      await analyzeCustomTrack(args).handler(
+        {
+          params: {
+            trackName: 'Runtime',
+            pageSize: 50,
+            pageIdx: 0,
+          },
+          page,
+        },
+        response,
+        context,
+      );
+
+      sinon.assert.calledOnceWithExactly(
+        response.appendResponseLine,
+        'No recorded traces found. Record a performance trace first with performance_start_trace.',
+      );
+      sinon.assert.notCalled(response.attachTraceCustomTrack);
     });
   });
 
@@ -520,7 +580,8 @@ describe('performance', () => {
     });
 
     it('does not fetch CrUX data if performanceCrux is false', async () => {
-      const rawData = loadTraceAsBuffer('basic-trace.json.gz');
+      // Needs a trace with insight sets so the field-data line is rendered.
+      const rawData = loadTraceAsBuffer('web-dev-with-commit.json.gz');
       await withMcpContext(
         async (response, context, args) => {
           context.getSelectedMcpPage().setIsRunningPerformanceTrace(true);
@@ -542,6 +603,21 @@ describe('performance', () => {
             cruxCall,
             undefined,
             'CrUX fetch should not have been called',
+          );
+
+          const result = await response.handle(context);
+          const fullOutput = result.content
+            .map(c => (c.type === 'text' ? c.text : ''))
+            .join('\n');
+          assert.ok(
+            fullOutput.includes(
+              'Metrics (field / real users): n/a – field data not fetched',
+            ),
+            'Summary should say field data was not fetched',
+          );
+          assert.ok(
+            !fullOutput.includes('no data for this page in CrUX'),
+            'Summary should not claim CrUX has no data',
           );
         },
         {performanceCrux: false},

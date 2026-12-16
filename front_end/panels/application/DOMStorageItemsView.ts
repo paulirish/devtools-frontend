@@ -34,11 +34,12 @@ import type * as Platform from '../../core/platform/platform.js';
 import * as SDK from '../../core/sdk/sdk.js';
 import * as TextUtils from '../../core/text_utils/text_utils.js';
 import * as AiAssistanceModel from '../../models/ai_assistance/ai_assistance.js';
-import * as SourceFrame from '../../ui/legacy/components/source_frame/source_frame.js';
 import * as UI from '../../ui/legacy/legacy.js';
 import * as VisualLogging from '../../ui/visual_logging/visual_logging.js';
+import * as PanelsCommon from '../common/common.js';
 
 import {KeyValueStorageItemsView} from './KeyValueStorageItemsView.js';
+import {AllStorageTypes, StorageView} from './StorageView.js';
 
 const UIStrings = {
   /**
@@ -53,65 +54,70 @@ const UIStrings = {
    * @description Screen reader announcement when a DOM storage key-value item is deleted.
    */
   domStorageItemDeleted: 'The storage item was deleted',
+  /**
+   * @description Screen reader announcement when all site data for the current origin is cleared from the DOM storage view toolbar.
+   */
+  siteDataCleared: 'Site data cleared',
 } as const;
 const str_ = i18n.i18n.registerUIStrings('panels/application/DOMStorageItemsView.ts', UIStrings);
 const i18nString = i18n.i18n.getLocalizedString.bind(undefined, str_);
 export class DOMStorageItemsView extends KeyValueStorageItemsView {
-  private domStorage: SDK.DOMStorageModel.DOMStorage;
-  private eventListeners: Common.EventTarget.EventDescriptor[];
+  #domStorage: SDK.DOMStorageModel.DOMStorage;
+  #eventListeners: Common.EventTarget.EventDescriptor[];
 
   constructor(domStorage: SDK.DOMStorageModel.DOMStorage) {
     super(i18nString(UIStrings.domStorageItems), 'dom-storage', true, /* view=*/ undefined,
           /* metadataView=*/ undefined,
           /* jslog=*/ undefined, ['storage-view', 'table']);
 
-    this.domStorage = domStorage;
+    this.#domStorage = domStorage;
     if (domStorage.storageKey) {
       this.toolbar?.setStorageKey(domStorage.storageKey);
     }
 
     this.showPreview(null, null);
 
-    this.eventListeners = [];
+    this.#eventListeners = [];
     this.setStorage(domStorage);
   }
 
   protected createPreview(key: string, value: string): Promise<UI.Widget.AnyWidget|null> {
-    const protocol = this.domStorage.isLocalStorage ? 'localstorage' : 'sessionstorage';
+    const protocol = this.#domStorage.isLocalStorage ? 'localstorage' : 'sessionstorage';
     const url = `${protocol}://${key}` as Platform.DevToolsPath.UrlString;
     const provider = TextUtils.StaticContentProvider.StaticContentProvider.fromString(
         url,
         Common.ResourceType.resourceTypes.XHR,
         value,
     );
-    return SourceFrame.PreviewFactory.PreviewFactory.createPreview(
+    return PanelsCommon.PreviewFactory.PreviewFactory.createPreview(
         provider,
         'text/plain',
     );
   }
 
   setStorage(domStorage: SDK.DOMStorageModel.DOMStorage): void {
-    Common.EventTarget.removeEventListeners(this.eventListeners);
-    this.domStorage = domStorage;
+    Common.EventTarget.removeEventListeners(this.#eventListeners);
+    this.#domStorage = domStorage;
     const storageKind = domStorage.isLocalStorage ? 'local-storage-data' : 'session-storage-data';
     this.jslog = `${VisualLogging.pane().context(storageKind)}`;
     if (domStorage.storageKey) {
       this.toolbar?.setStorageKey(domStorage.storageKey);
     }
-    this.eventListeners = [
-      this.domStorage.addEventListener(SDK.DOMStorageModel.DOMStorage.Events.DOM_STORAGE_ITEMS_CLEARED,
-                                       this.domStorageItemsCleared, this),
-      this.domStorage.addEventListener(SDK.DOMStorageModel.DOMStorage.Events.DOM_STORAGE_ITEM_REMOVED,
-                                       this.domStorageItemRemoved, this),
-      this.domStorage.addEventListener(SDK.DOMStorageModel.DOMStorage.Events.DOM_STORAGE_ITEM_ADDED,
-                                       this.domStorageItemAdded, this),
-      this.domStorage.addEventListener(SDK.DOMStorageModel.DOMStorage.Events.DOM_STORAGE_ITEM_UPDATED,
-                                       this.domStorageItemUpdated, this),
+    this.toolbar?.setCanClearOriginSiteData(Boolean(domStorage.storageKey));
+    this.#eventListeners = [
+      this.#domStorage.addEventListener(SDK.DOMStorageModel.DOMStorage.Events.DOM_STORAGE_ITEMS_CLEARED,
+                                        this.#domStorageItemsCleared, this),
+      this.#domStorage.addEventListener(SDK.DOMStorageModel.DOMStorage.Events.DOM_STORAGE_ITEM_REMOVED,
+                                        this.#domStorageItemRemoved, this),
+      this.#domStorage.addEventListener(SDK.DOMStorageModel.DOMStorage.Events.DOM_STORAGE_ITEM_ADDED,
+                                        this.#domStorageItemAdded, this),
+      this.#domStorage.addEventListener(SDK.DOMStorageModel.DOMStorage.Events.DOM_STORAGE_ITEM_UPDATED,
+                                        this.#domStorageItemUpdated, this),
     ];
     this.refreshItems();
   }
 
-  private domStorageItemsCleared(): void {
+  #domStorageItemsCleared(): void {
     if (this.isHidden()) {
       return;
     }
@@ -124,7 +130,7 @@ export class DOMStorageItemsView extends KeyValueStorageItemsView {
     UI.ARIAUtils.LiveAnnouncer.alert(i18nString(UIStrings.domStorageItemsCleared));
   }
 
-  private domStorageItemRemoved(
+  #domStorageItemRemoved(
       event: Common.EventTarget.EventTargetEvent<SDK.DOMStorageModel.DOMStorage.DOMStorageItemRemovedEvent>): void {
     if (this.isHidden()) {
       return;
@@ -138,7 +144,7 @@ export class DOMStorageItemsView extends KeyValueStorageItemsView {
     UI.ARIAUtils.LiveAnnouncer.alert(i18nString(UIStrings.domStorageItemDeleted));
   }
 
-  private domStorageItemAdded(
+  #domStorageItemAdded(
       event: Common.EventTarget.EventTargetEvent<SDK.DOMStorageModel.DOMStorage.DOMStorageItemAddedEvent>): void {
     if (this.isHidden()) {
       return;
@@ -147,7 +153,7 @@ export class DOMStorageItemsView extends KeyValueStorageItemsView {
     this.itemAdded(event.data.key, event.data.value);
   }
 
-  private domStorageItemUpdated(
+  #domStorageItemUpdated(
       event: Common.EventTarget.EventTargetEvent<SDK.DOMStorageModel.DOMStorage.DOMStorageItemUpdatedEvent>): void {
     if (this.isHidden()) {
       return;
@@ -161,7 +167,7 @@ export class DOMStorageItemsView extends KeyValueStorageItemsView {
   }
 
   async #refreshItems(): Promise<void> {
-    const items = await this.domStorage.getItems();
+    const items = await this.#domStorage.getItems();
     if (!items || !this.toolbar) {
       return;
     }
@@ -172,14 +178,14 @@ export class DOMStorageItemsView extends KeyValueStorageItemsView {
   }
 
   #setAiStorageContext(item: {key: string, value: string}|null): void {
-    const storageKey = this.domStorage.storageKey;
+    const storageKey = this.#domStorage.storageKey;
     if (!storageKey) {
       return;
     }
 
     const parsedKey = SDK.StorageKeyManager.parseStorageKey(storageKey);
     const origin = parsedKey.origin;
-    const storageType = this.domStorage.isLocalStorage ? 'localStorage' : 'sessionStorage';
+    const storageType = this.#domStorage.isLocalStorage ? 'localStorage' : 'sessionStorage';
 
     const target = SDK.TargetManager.TargetManager.instance().primaryPageTarget();
     const mainPageOrigin =
@@ -197,9 +203,28 @@ export class DOMStorageItemsView extends KeyValueStorageItemsView {
   }
 
   override deleteAllItems(): void {
-    this.domStorage.clear();
+    this.#domStorage.clear();
     // explicitly clear the view because the event won't be fired when it has no items
-    this.domStorageItemsCleared();
+    this.#domStorageItemsCleared();
+  }
+
+  override clearOriginSiteData(): void {
+    const storageKey = this.#domStorage.storageKey;
+    if (!storageKey) {
+      return;
+    }
+    const target =
+        SDK.TargetManager.TargetManager.instance().targets().find(
+            candidate => candidate.model(SDK.DOMStorageModel.DOMStorageModel)?.storageForId(this.#domStorage.id) ===
+                this.#domStorage) ??
+        SDK.TargetManager.TargetManager.instance().primaryPageTarget();
+    if (!target) {
+      return;
+    }
+    const origin = SDK.StorageKeyManager.parseStorageKey(storageKey).origin || null;
+    StorageView.clear(target, storageKey, origin, AllStorageTypes, false);
+    super.itemsCleared();
+    UI.ARIAUtils.LiveAnnouncer.alert(i18nString(UIStrings.siteDataCleared));
   }
 
   protected override selectedItemChanged(item: {key: string, value: string}|null): void {
@@ -230,10 +255,10 @@ export class DOMStorageItemsView extends KeyValueStorageItemsView {
   }
 
   protected removeItem(key: string): void {
-    this.domStorage?.removeItem(key);
+    this.#domStorage?.removeItem(key);
   }
 
   protected setItem(key: string, value: string): void {
-    this.domStorage?.setItem(key, value);
+    this.#domStorage?.setItem(key, value);
   }
 }

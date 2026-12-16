@@ -66,7 +66,7 @@ devtools_ui_module("components") {
   deps = [ ":css_files" ]
 }
 
-devtools_entrypoint("bundle") {
+devtools_ui_entrypoint("bundle") {
   entrypoint = "components.ts"
 
   ts_deps = [ ":components" ]
@@ -104,7 +104,6 @@ devtools_ui_module("unittests") {
     "../../../core/sdk:bundle",
     "../../../generated",
     "../../../testing",
-    "../../../ui/components/render_coordinator:bundle",
     "../../../ui/components/report_view:bundle",
     "../../../ui/kit:bundle",
     "../../../ui/legacy:bundle",

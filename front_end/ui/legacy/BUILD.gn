@@ -131,7 +131,7 @@ devtools_ui_module("ui") {
   deps = [ ":css_files" ]
 }
 
-devtools_entrypoint("bundle") {
+devtools_ui_entrypoint("bundle") {
   entrypoint = "legacy.ts"
 
   deps = [ ":css_files" ]
@@ -197,8 +197,10 @@ devtools_ui_module("unittests") {
     "ListControl.test.ts",
     "ListModel.test.ts",
     "ListWidget.test.ts",
+    "Panel.test.ts",
     "PlusButton.test.ts",
     "ProgressIndicator.test.ts",
+    "RootView.test.ts",
     "SearchableView.test.ts",
     "ShortcutRegistry.test.ts",
     "SoftContextMenu.test.ts",
@@ -230,7 +232,6 @@ devtools_ui_module("unittests") {
     "../../core/sdk:bundle",
     "../../testing",
     "../components/buttons:bundle",
-    "../components/render_coordinator:bundle",
     "../kit:bundle",
     "../lit:bundle",
     "../settings:bundle",

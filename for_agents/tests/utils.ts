@@ -1,8 +1,6 @@
-/**
- * @license
- * Copyright 2025 Google LLC
- * SPDX-License-Identifier: Apache-2.0
- */
+// Copyright 2025 The Chromium Authors
+// Use of this source code is governed by a BSD-style license that can be
+// found in the LICENSE file.
 
 import './setupDevTools.js';
 
@@ -13,7 +11,6 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {after, type TestContext} from 'node:test';
-
 import sinon from 'sinon';
 
 import type {ParsedArguments} from '../src/config/mcp-options.js';
@@ -22,9 +19,7 @@ import {isDaemonRunning} from '../src/daemon/utils.js';
 import {McpContext, type McpContextOptions} from '../src/McpContext.js';
 import {McpResponse} from '../src/McpResponse.js';
 import {HeapSnapshotManager} from '../src/processors/HeapSnapshotManager.js';
-import {TaskRunner} from '../src/utils/TaskRunner.js';
 import {TextSnapshot} from '../src/TextSnapshot.js';
-import type {CallToolResult} from '../src/third_party/index.js';
 import {
   BrowserEnum,
   computeExecutablePath,
@@ -41,8 +36,10 @@ import {
   type Protocol,
   type Target,
 } from '../src/third_party/browser.js';
+import type {CallToolResult} from '../src/third_party/index.js';
 import {getTempFilePath} from '../src/utils/files.js';
 import {stableIdSymbol} from '../src/utils/id.js';
+import {TaskRunner} from '../src/utils/TaskRunner.js';
 
 import {
   createMockParsedArguments,

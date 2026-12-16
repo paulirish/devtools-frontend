@@ -34,9 +34,11 @@ devtools_ui_module("elements") {
     "AdoptedStyleSheetTreeElement.ts",
     "CSSRuleValidator.ts",
     "CSSRuleValidatorHelper.ts",
+    "CSSShadowSwatch.ts",
     "CSSSpecificityBreakdown.ts",
     "CSSValueTraceView.ts",
     "ClassesPaneWidget.ts",
+    "ColorMixSwatch.ts",
     "ColorSwatchPopoverIcon.ts",
     "ComputedStyleWidget.ts",
     "DOMPath.ts",
@@ -91,7 +93,6 @@ devtools_ui_module("elements") {
     "../../panels/common:bundle",
     "../../panels/emulation:bundle",
     "../../panels/event_listeners:bundle",
-    "../../panels/media:bundle",
     "../../panels/utils:bundle",
     "../../third_party/codemirror.next:bundle",
     "../../ui/components/adorners:bundle",
@@ -122,7 +123,7 @@ devtools_ui_module("elements") {
   deps = [ ":css_files" ]
 }
 
-devtools_entrypoint("bundle") {
+devtools_ui_entrypoint("bundle") {
   entrypoint = "elements.ts"
 
   ts_deps = [ ":elements" ]
@@ -147,15 +148,17 @@ devtools_entrypoint("bundle") {
   visibility += devtools_panels_visibility
 }
 
-devtools_entrypoint("meta") {
+devtools_ui_entrypoint("meta") {
   entrypoint = "elements-meta.ts"
 
   ts_deps = [
     ":bundle",
     "../../core/common:bundle",
+    "../../core/host:bundle",
     "../../core/i18n:bundle",
     "../../core/root:bundle",
     "../../core/sdk:bundle",
+    "../../models/elements:bundle",
     "../../ui/legacy:bundle",
     "../../ui/settings:bundle",
   ]
@@ -173,9 +176,11 @@ devtools_ui_module("unittests") {
     "AccessibilityTreeView.test.ts",
     "AdoptedStyleSheetTreeElement.test.ts",
     "CSSRuleValidator.test.ts",
+    "CSSShadowSwatch.test.ts",
     "CSSSpecificityBreakdown.test.ts",
     "CSSValueTraceView.test.ts",
     "ClassesPaneWidget.test.ts",
+    "ColorMixSwatch.test.ts",
     "ColorSwatchPopoverIcon.test.ts",
     "ComputedStyleWidget.test.ts",
     "DOMPath.test.ts",
@@ -240,4 +245,5 @@ devtools_ui_module("unittests") {
     "../utils:bundle",
     "components:bundle",
   ]
+  deps = [ ":css_files" ]
 }

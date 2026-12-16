@@ -1763,11 +1763,12 @@ function focusChanged(event: Event): void {
  * @returns the newly created `ShadowRoot`.
  * @see https://developer.mozilla.org/en-US/docs/Web/API/Element/attachShadow
  */
-export function createShadowRootWithCoreStyles(element: Element, options: {
+export function createShadowRootWithCoreStyles(element: Element, options?: {
   cssFile?: CSSInJS[]|CSSInJS,
   delegatesFocus?: boolean,
-} = {}): ShadowRoot {
-  const {cssFile, delegatesFocus} = options;
+}): ShadowRoot {
+  const cssFile = options?.cssFile;
+  const delegatesFocus = options?.delegatesFocus;
 
   const shadowRoot = element.attachShadow({mode: 'open', delegatesFocus});
   appendStyle(shadowRoot, inspectorCommonStyles, Buttons.textButtonStyles);
@@ -2653,12 +2654,31 @@ export const bindToSetting =
         });
       }
 
-      if (typeof setting.defaultValue === 'string') {
+      if (setting.type() === Common.Settings.SettingType.ENUM || typeof setting.defaultValue === 'string') {
         return Directives.ref(e => {
           if (e === undefined) {
             setting.removeChangeListener(settingChanged);
             cleanup?.();
             cleanup = undefined;
+            return;
+          }
+
+          if (e instanceof HTMLSelectElement) {
+            if (jslog) {
+              e.setAttribute('jslog', VisualLogging.dropDown(setting.name).track({change: true}).toString());
+            }
+            setting.addChangeListener(settingChanged);
+            const changeListener = (): void => {
+              setting.set(e.value);
+            };
+            e.addEventListener('change', changeListener);
+            cleanup = () => {
+              e.removeEventListener('change', changeListener);
+            };
+            setValue = (value: unknown): void => {
+              e.value = String(value);
+            };
+            setValue(setting.get());
             return;
           }
 

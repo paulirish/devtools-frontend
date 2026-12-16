@@ -9,13 +9,12 @@
   },
   "main": "./out/Default/gen/src/index.js",
   "scripts": {
-    "cli:generate": "node scripts/generate-cli.ts",
     "build": "autoninja -C ../out/Default for_agents",
-    "build:release": "autoninja -C ../out/Release for_agents",
+    "build:release": "gn gen ../out/Release --args=is_debug=false && autoninja -C ../out/Release for_agents",
     "typecheck": "autoninja -C ../out/Default for_agents",
-    "format": "eslint --cache --fix . && prettier --write --cache .",
-    "check-format": "eslint --cache . && prettier --check --cache .",
-    "gen": "npm run build && npm run cli:generate && npm run docs:generate && npm run update-metrics && npm run format",
+    "format": "node ../scripts/lint/run_lint_check.mjs . && prettier --write --cache .",
+    "check-format": "node ../scripts/lint/run_lint_check.mjs --no-fix . && prettier --check --cache .",
+    "gen": "npm run build && npm run docs:generate && npm run update-metrics && npm run format",
     "docs:generate": "node scripts/generate-docs.ts",
     "start": "npm run build && node ../out/Default/gen/for_agents/src/bin/chrome-devtools-mcp.js",
     "start-debug": "npm run build && NODE_DEBUG=mcp:* node ../out/Default/gen/for_agents/src/bin/chrome-devtools-mcp.js",
@@ -23,11 +22,9 @@
     "test:no-build": "node ../out/Default/gen/for_agents/tests/run-tests.js",
     "test:only": "npm run build && node ../out/Default/gen/for_agents/tests/run-tests.js --test-only",
     "test:update-snapshots": "npm run build && node ../out/Default/gen/for_agents/tests/run-tests.js --test-update-snapshots",
-    "prepare": "node scripts/prepare.ts",
     "release": "node scripts/release/index.ts",
     "release:tag": "node scripts/release/tag_index.ts",
     "verify-server-json-version": "node scripts/verify-server-json-version.ts",
-    "update-lighthouse": "node scripts/update-lighthouse.ts",
     "update-metrics": "node scripts/update_metrics.ts",
     "verify-npm-package": "node scripts/verify-npm-package.js",
     "eval": "npm run build && node scripts/eval_gemini.ts",
@@ -42,7 +39,7 @@
     "skills",
     "!**/*.tsbuildinfo",
     "!**/*.js.map",
-    "!**/*.d.ts",
+    "!**/*.ts",
     "!**/*-tsconfig*.json",
     "!**/*.meta.json",
     "!**/*.stamp",
@@ -50,7 +47,7 @@
   ],
   "repository": "ChromeDevTools/chrome-devtools-mcp",
   "author": "Google LLC",
-  "license": "Apache-2.0",
+  "license": "BSD-3-Clause",
   "bugs": {
     "url": "https://issues.chromium.org/issues?q=componentid:2369434"
   },
@@ -62,28 +59,17 @@
     "@modelcontextprotocol/client": "2.4.0",
     "@modelcontextprotocol/core": "2.4.0",
     "@modelcontextprotocol/server": "2.4.0",
-    "@stylistic/eslint-plugin": "6.0.1",
     "@toon-format/toon": "4.4.0",
     "@types/node": "26.6.6",
     "@types/semver": "7.8.0",
     "@types/sinon": "22.0.2",
     "@types/yargs": "17.0.35",
-    "@typescript-eslint/eslint-plugin": "8.73.0",
-    "@typescript-eslint/parser": "8.73.0",
     "core-js": "3.51.0",
-    "eslint": "10.16.0",
-    "eslint-import-resolver-typescript": "4.4.5",
-    "eslint-plugin-eslint-plugin": "7.6.2",
-    "eslint-plugin-import": "2.32.0",
-    "eslint-plugin-jsdoc": "65.5.1",
-    "eslint-plugin-mocha": "12.0.2",
-    "globals": "17.14.0",
     "prettier": "3.10.1",
-    "puppeteer": "26.1.0",
+    "puppeteer": "26.2.0",
     "semver": "7.8.6",
     "sinon": "22.1.0",
     "typescript": "npm:@typescript/typescript6@6.0.2",
-    "typescript-eslint": "8.73.0",
     "yargs": "18.2.0",
     "zod": "4.6.7"
   },
@@ -103,16 +89,12 @@
     "node": "^20.19.0 || ^22.12.0 || >=23"
   },
   "overrides": {
-    "eslint-plugin-import": {
-      "eslint": "$eslint"
-    },
     "puppeteer-core": "$puppeteer"
   },
   "allowScripts": {
     "core-js": false,
     "@google/genai": false,
     "protobufjs": false,
-    "unrs-resolver": false,
     "puppeteer": true
   }
 }

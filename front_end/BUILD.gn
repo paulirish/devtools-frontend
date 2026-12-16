@@ -137,6 +137,7 @@ group("unittests") {
     "panels/comments:unittests",
     "panels/common:unittests",
     "panels/console:unittests",
+    "panels/console_counters:unittests",
     "panels/coverage:unittests",
     "panels/css_overview:unittests",
     "panels/developer_resources:unittests",
@@ -182,7 +183,6 @@ group("unittests") {
     "panels/timeline/fixtures/traces",
     "panels/timeline/overlays:unittests",
     "panels/timeline/overlays/components:unittests",
-    "panels/timeline/track_appenders:unittests",
     "panels/timeline/utils:unittests",
     "panels/utils:unittests",
     "panels/web_audio:unittests",
@@ -202,7 +202,6 @@ group("unittests") {
     "ui/components/dialogs:unittests",
     "ui/components/diff_view:unittests",
     "ui/components/expandable_list:unittests",
-    "ui/components/helpers:unittests",
     "ui/components/highlighting:unittests",
     "ui/components/icon_button:unittests",
     "ui/components/issue_counter:unittests",
@@ -212,7 +211,6 @@ group("unittests") {
     "ui/components/menus:unittests",
     "ui/components/node_text:unittests",
     "ui/components/panel_feedback:unittests",
-    "ui/components/render_coordinator:unittests",
     "ui/components/report_view:unittests",
     "ui/components/request_link_icon:unittests",
     "ui/components/settings:unittests",
@@ -308,6 +306,11 @@ group("foundation_unittests") {
   ]
 }
 
+group("property_unittests") {
+  testonly = true
+  deps = [ "core/common:property_unittests" ]
+}
+
 group("api_tests") {
   testonly = true
   deps = [
@@ -315,6 +318,7 @@ group("api_tests") {
     "entrypoints/heap_snapshot_worker:api_tests",
     "foundation:api_tests",
     "models/bindings:api_tests",
+    "models/breakpoints:api_tests",
     "models/logs:api_tests",
     "models/persistence:api_tests",
     "models/source_map_scopes:api_tests",
@@ -341,7 +345,10 @@ generated_file("foundation_test_inputs") {
   data_keys = [ "tests" ]
   rebase = target_gen_dir
 
-  deps = [ ":foundation_unittests" ]
+  deps = [
+    ":foundation_unittests",
+    ":property_unittests",
+  ]
 }
 
 generated_file("test_inputs") {

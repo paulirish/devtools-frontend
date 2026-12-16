@@ -1,12 +1,9 @@
-/**
- * @license
- * Copyright 2026 Google LLC
- * SPDX-License-Identifier: Apache-2.0
- */
-
-import fs from 'node:fs';
+// Copyright 2026 The Chromium Authors
+// Use of this source code is governed by a BSD-style license that can be
+// found in the LICENSE file.
 
 import type {StdioClientTransport} from '@modelcontextprotocol/client/stdio';
+import fs from 'node:fs';
 
 import {isObject} from './utils.ts';
 

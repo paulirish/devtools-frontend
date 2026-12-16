@@ -31,12 +31,11 @@ devtools_ui_module("issue_counter") {
     "../../lit:bundle",
     "../../visual_logging:bundle",
     "../icon_button:bundle",
-    "../render_coordinator:bundle",
   ]
   deps = [ ":css_files" ]
 }
 
-devtools_entrypoint("bundle") {
+devtools_ui_entrypoint("bundle") {
   entrypoint = "issue_counter.ts"
 
   ts_deps = [ ":issue_counter" ]
@@ -60,7 +59,6 @@ devtools_ui_module("unittests") {
     "../../../testing",
     "../../kit:bundle",
     "../icon_button:bundle",
-    "../render_coordinator:bundle",
   ]
 
   data_deps = [ "../../../models/issues_manager:descriptions" ]

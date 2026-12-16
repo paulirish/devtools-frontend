@@ -1,8 +1,6 @@
-/**
- * @license
- * Copyright 2026 Google LLC
- * SPDX-License-Identifier: Apache-2.0
- */
+// Copyright 2026 The Chromium Authors
+// Use of this source code is governed by a BSD-style license that can be
+// found in the LICENSE file.
 
 import process from 'node:process';
 
@@ -16,6 +14,16 @@ import {commands} from '../config/cli-options.js';
 import type {ConfigLocator} from '../config/ConfigLocator.js';
 import {ConfigParser} from '../config/ConfigParser.js';
 import {getCliOptions} from '../config/mcp-options.js';
+import {yargs} from '../third_party/cli.js';
+import type {CallToolResult} from '../third_party/index.js';
+import {logDisclaimers} from '../utils/disclaimers.js';
+import {parseDurationMs} from '../utils/duration.js';
+import {
+  redactDaemonArgsForLogging,
+  stripTerminalEscapes,
+} from '../utils/logger.js';
+import {VERSION} from '../version.js';
+
 import {
   handleResponse,
   sendCommand,
@@ -31,15 +39,6 @@ import {
   serializeArgs,
   SESSION_ID_ENV_VAR,
 } from './utils.js';
-import {yargs} from '../third_party/cli.js';
-import type {CallToolResult} from '../third_party/index.js';
-import {logDisclaimers} from '../utils/disclaimers.js';
-import {parseDurationMs} from '../utils/duration.js';
-import {
-  redactDaemonArgsForLogging,
-  stripTerminalEscapes,
-} from '../utils/logger.js';
-import {VERSION} from '../version.js';
 
 const DEFAULT_CLI_ARGS = ['--viaCli'];
 

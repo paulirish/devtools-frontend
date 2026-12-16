@@ -12,25 +12,25 @@ vars = {
   'build_with_chromium': False,
 
   'build_url': 'https://chromium.googlesource.com/chromium/src/build.git',
-  'build_revision': '80187d6ed86604663c5db1c0845e82c97cb2ce9a',
+  'build_revision': '8813ac029ed88d65c06b3cf6dea0a497be6d5462',
 
   'buildtools_url': 'https://chromium.googlesource.com/chromium/src/buildtools.git',
-  'buildtools_revision': '480125d823aec38ad89328b8ecbea932e56f6ea6',
+  'buildtools_revision': '60e93db155d70aacfee288d6d32953fa721bd73f',
 
   'depot_tools_url': 'https://chromium.googlesource.com/chromium/tools/depot_tools.git',
-  'depot_tools_revision': 'a3d64b95060cc249bf65843c0fc9693a0f267bf5',
+  'depot_tools_revision': 'be8aec34dad7e6c813e9f62e657c187b5936b30d',
 
   'inspector_protocol_url': 'https://chromium.googlesource.com/deps/inspector_protocol',
   'inspector_protocol_revision': '6fc5ab2adb44e3c093aafa77ad4cb42291ffe7ea',
 
   # Keeping track of the last time we rolled the browser protocol files.
-  'chromium_browser_protocol_revision' : 'd3fb8df68b50c1b154a6b678e8ff7452adabf54b',
+  'chromium_browser_protocol_revision' : '31a9cd53ecb2bf9c61e55562f011d87acd78abf3',
 
   'clang_format_url': 'https://chromium.googlesource.com/external/github.com/llvm/llvm-project/clang/tools/clang-format.git',
   'clang_format_revision': '65b9a76faeba5f10c1f331ad729b3bae89defbbb',
 
   # GN CIPD package version.
-  'gn_version': 'git_revision:8bd5f7a61c5b59296a1826b1a1062cd7d9eb78ae',
+  'gn_version': 'git_revision:ab7d3c45b71051611fd01912f418e6504c9084d4',
 
   'cmake_version': 'version:2@3.21.3',
 
@@ -50,7 +50,7 @@ vars = {
   # Note: This var is no longer referenced in the body of this DEPS file.
   # However it is used by the roll script (scripts/deps/roll_deps.py) to ease
   # version resolution. DO NOT REMOVE!
-  'chrome': '161.0.8209.0',
+  'chrome': '161.0.8219.4',
 
   # 'magic' text to tell depot_tools that git submodules should be accepted but
   # but parity with DEPS file is expected.
@@ -63,7 +63,7 @@ vars = {
   'cpython3_version': 'version:3@3.11.9.chromium.39',
 
   # siso CIPD package version
-  'siso_version': 'git_revision:9d159666ea23926a09173bdeeae74fc66fbfa2e4',
+  'siso_version': 'git_revision:782973d21f2f503d7ba827fd5dfab40a726122d2',
 
   # Fetches the AI Evals testing data.
   'checkout_devtools_ai_evals': False,
@@ -315,10 +315,10 @@ deps = {
     'condition': 'non_git_source',
     'objects': [
       {
-        'object_name': 'devtools-frontend/c67f72622077f8d20a0d641e63f95772120577b846ace3e3d434db9f13188350',
-        'sha256sum': 'c67f72622077f8d20a0d641e63f95772120577b846ace3e3d434db9f13188350',
-        'size_bytes': 25471299,
-        'generation': 1792758257766269,
+        'object_name': 'devtools-frontend/c5a8e5ddc6825ba0af9e82183491e53640c9a4b70e590637c3ed3bd7c6e4cd21',
+        'sha256sum': 'c5a8e5ddc6825ba0af9e82183491e53640c9a4b70e590637c3ed3bd7c6e4cd21',
+        'size_bytes': 24718124,
+        'generation': 1796839094252864,
         'output_file': 'node_modules.tar.gz',
       },
     ],
@@ -331,10 +331,10 @@ deps = {
     'condition': 'build_with_chromium == False and non_git_source',
     'objects': [
       {
-        'object_name': 'devtools-frontend/for_agents/a58771a61b348bdf915bf18fb72ef62137954a638384ef99557b238c1da275cd',
-        'sha256sum': 'a58771a61b348bdf915bf18fb72ef62137954a638384ef99557b238c1da275cd',
-        'size_bytes': 19209778,
-        'generation': 1796839548144706,
+        'object_name': 'devtools-frontend/for_agents/5b42681e6472bde52fb3ce8fba185fa40fa6096f19010d46f91dbece90d36143',
+        'sha256sum': '5b42681e6472bde52fb3ce8fba185fa40fa6096f19010d46f91dbece90d36143',
+        'size_bytes': 14367240,
+        'generation': 1797347282352196,
         'output_file': 'node_modules.tar.gz',
       },
     ],
@@ -358,10 +358,10 @@ deps = {
     'bucket': 'chrome-for-testing-public',
     'objects': [
       {
-        'object_name': '161.0.8209.0/win64/chrome-win64.zip',
-        'sha256sum': '79c2423c21190de76c66406b9d6701ea7028c58ea9e3df490552936954f9a8b4',
-        'size_bytes': 330776104,
-        'generation': 1796749785210960,
+        'object_name': '161.0.8219.4/win64/chrome-win64.zip',
+        'sha256sum': '9d85b561e6bcf0e5997a7abc86ace7187acfa6aca82f7808e21434bd16044af9',
+        'size_bytes': 332079351,
+        'generation': 1797345297737393,
       },
     ],
   },
@@ -371,10 +371,10 @@ deps = {
     'bucket': 'chrome-for-testing-public',
     'objects': [
       {
-        'object_name': '161.0.8209.0/mac-x64/chrome-mac-x64.zip',
-        'sha256sum': 'bcad1eea7c808cc32d5ea3a3888e2fa80f31be6f839bfcd1a15d712aae06257c',
-        'size_bytes': 215676528,
-        'generation': 1796752485119163,
+        'object_name': '161.0.8219.4/mac-x64/chrome-mac-x64.zip',
+        'sha256sum': '4409170ff479014c6404d35de9bb9cee90406d3b3454dfadb5a367981fc27c5b',
+        'size_bytes': 216682386,
+        'generation': 1797349871601434,
       },
     ],
   },
@@ -384,10 +384,10 @@ deps = {
     'bucket': 'chrome-for-testing-public',
     'objects': [
       {
-        'object_name': '161.0.8209.0/mac-arm64/chrome-mac-arm64.zip',
-        'sha256sum': '76b5d691d61e819da52ff6a812026917ded426456e2d37a429d9ade251ff2c06',
-        'size_bytes': 202691117,
-        'generation': 1796748431033696,
+        'object_name': '161.0.8219.4/mac-arm64/chrome-mac-arm64.zip',
+        'sha256sum': '8a19ebf4f00a0c1a45565d5bdba8d256dcdca26c1abc467515b01e0ad95a85bf',
+        'size_bytes': 203772932,
+        'generation': 1797347292575921,
       },
     ],
   },
@@ -397,10 +397,10 @@ deps = {
     'bucket': 'chrome-for-testing-public',
     'objects': [
       {
-        'object_name': '161.0.8209.0/linux64/chrome-linux64.zip',
-        'sha256sum': 'bba3627e70f4f3550dfa61186eb5874d4ba9c738d3d2393c3940ff812b9a9309',
-        'size_bytes': 217288698,
-        'generation': 1796749368805367,
+        'object_name': '161.0.8219.4/linux64/chrome-linux64.zip',
+        'sha256sum': 'bab3d35844e4db61a3393fef2347fb6c8f41d2e8a5eaafb2aa87e4696684d859',
+        'size_bytes': 218035902,
+        'generation': 1797344723030379,
       },
     ],
   },

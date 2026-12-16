@@ -1,0 +1,37 @@
+# Copyright 2026 The Chromium Authors
+# Use of this source code is governed by a BSD-style license that can be
+# found in the LICENSE file.
+
+import("../../for_agents.gni")
+
+for_agents_module("daemon") {
+  sources = [
+    "chrome-devtools-cli.ts",
+    "client.ts",
+    "daemon.ts",
+    "types.ts",
+  ]
+
+  ts_deps = [
+    ":utils",
+    "..:core",
+    "..:mcp_lib",
+    "..:types",
+    "../config",
+    "../config:cli_commands",
+    "../config:cli_options",
+    "../telemetry",
+    "../third_party",
+    "../utils",
+    "../utils:disclaimers",
+  ]
+}
+
+for_agents_module("utils") {
+  sources = [ "utils.ts" ]
+
+  ts_deps = [
+    "../third_party",
+    "../utils",
+  ]
+}

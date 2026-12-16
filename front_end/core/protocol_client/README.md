@@ -4,7 +4,7 @@
 
 This module is the low-level client for the Chrome DevTools Protocol (CDP). It sends typed
 commands, matches replies, routes events to targets by session ID, and registers generated
-protocol metadata.
+protocol commands, events, and enums.
 
 Concrete transports and domain models belong in [core/sdk](../sdk/README.md). Embedder bindings
 belong in [core/host](../host/README.md), and protocol UI belongs in `panels/protocol_monitor`.
@@ -60,7 +60,8 @@ const child = new ProtocolClient.InspectorBackend.TargetBase(parentTarget, sessi
 
 Keep `getAgent()`, `registerDispatcher()`, and `unregisterDispatcher()` private on `TargetBase`.
 Each call must bind `Domain` to one domain name, because a union makes the map types unsound. Add
-alphabetically sorted `<domain>Agent()` and `register<Domain>Dispatcher()` methods for new domains.
+alphabetically sorted `<domain>Agent()` and `register<Domain>Dispatcher()` methods for new domains,
+and add the domain to `includedDomains` in `scripts/protocol_typescript/protocol_dts_generator.ts`.
 Generated dispatcher methods are optional and `DispatcherManager` skips missing ones silently, so
 check handler spelling carefully.
 

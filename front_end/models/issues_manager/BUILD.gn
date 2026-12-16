@@ -326,9 +326,13 @@ devtools_issue_description_files = [
   "unencodedDigestMalformedDictionary.md",
   "unencodedDigestUnknownAlgorithm.md",
   "viewportFitCoverMissingSafeAreaInsetTop.md",
+  "webInstallManifestInvalidContentType.md",
   "webInstallManifestMissingId.md",
   "webInstallManifestMissingNameOrShortName.md",
+  "webInstallManifestNetworkError.md",
+  "webInstallManifestParsingError.md",
   "webInstallManifestParsingOrNetworkError.md",
+  "webInstallManifestRedirectNotAllowed.md",
   "webInstallNoManifest.md",
   "webInstallStartUrlInvalid.md",
 ]
@@ -351,7 +355,7 @@ devtools_pre_built("descriptions") {
   public_deps = [ ":description_list" ]
 }
 
-devtools_entrypoint("bundle") {
+devtools_foundation_entrypoint("bundle") {
   entrypoint = "issues_manager.ts"
 
   ts_deps = [ ":issues_manager" ]

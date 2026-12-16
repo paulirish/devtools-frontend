@@ -1,12 +1,9 @@
-/**
- * @license
- * Copyright 2026 Google LLC
- * SPDX-License-Identifier: Apache-2.0
- */
+// Copyright 2026 The Chromium Authors
+// Use of this source code is governed by a BSD-style license that can be
+// found in the LICENSE file.
 
 import assert from 'node:assert';
 import {describe, it} from 'node:test';
-
 import sinon from 'sinon';
 
 import type {McpPage} from '../../src/McpPage.js';
@@ -147,18 +144,24 @@ describe('webmcp', () => {
         output: {ok: true},
       });
       page.getWebMcpTools.returns([tool]);
+      const controller = new AbortController();
 
       await executeWebMcpTool(args).handler(
         {
           params: {toolName: 'my_tool', input: {key: 'val'}},
           page,
+          signal: controller.signal,
         },
         response,
         context,
       );
 
       sinon.assert.calledOnceWithExactly(page.getWebMcpTools);
-      sinon.assert.calledOnceWithExactly(tool.execute, {key: 'val'});
+      sinon.assert.calledOnceWithExactly(
+        tool.execute,
+        {key: 'val'},
+        {signal: controller.signal},
+      );
       sinon.assert.calledOnceWithExactly(
         response.appendResponseLine,
         JSON.stringify(
@@ -196,7 +199,7 @@ describe('webmcp', () => {
         context,
       );
 
-      sinon.assert.calledOnceWithExactly(tool.execute, {});
+      sinon.assert.calledOnceWithExactly(tool.execute, {}, {signal: undefined});
       sinon.assert.calledOnceWithExactly(
         response.appendResponseLine,
         JSON.stringify(
@@ -228,7 +231,7 @@ describe('webmcp', () => {
         context,
       );
 
-      sinon.assert.calledOnceWithExactly(tool.execute, {});
+      sinon.assert.calledOnceWithExactly(tool.execute, {}, {signal: undefined});
       sinon.assert.calledOnceWithExactly(
         response.appendResponseLine,
         JSON.stringify(

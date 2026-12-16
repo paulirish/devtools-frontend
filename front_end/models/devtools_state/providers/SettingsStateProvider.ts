@@ -15,6 +15,11 @@ import {
 const TRACKED_SETTINGS = new Map<StateKind, Common.Settings.SettingDescriptor<unknown>>([
   [StateKind.CACHE_DISABLED, SDK.SDKSettings.cacheDisabledSettingDescriptor],
   [StateKind.JAVASCRIPT_DISABLED, SDK.SDKSettings.javaScriptDisabledSettingDescriptor],
+  [StateKind.AUTO_DARK_MODE, SDK.SDKSettings.emulateAutoDarkModeSettingDescriptor],
+  [StateKind.PREFERS_COLOR_SCHEME, SDK.SDKSettings.emulatedCSSMediaFeaturePrefersColorSchemeSettingDescriptor],
+  [StateKind.FORCED_COLORS, SDK.SDKSettings.emulatedCSSMediaFeatureForcedColorsSettingDescriptor],
+  [StateKind.PREFERS_CONTRAST, SDK.SDKSettings.emulatedCSSMediaFeaturePrefersContrastSettingDescriptor],
+  [StateKind.PREFERS_REDUCED_MOTION, SDK.SDKSettings.emulatedCSSMediaFeaturePrefersReducedMotionSettingDescriptor],
 ]);
 
 const SETTING_NAME_TO_KIND = new Map<string, StateKind>(

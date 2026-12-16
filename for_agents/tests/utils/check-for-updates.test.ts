@@ -1,8 +1,6 @@
-/**
- * @license
- * Copyright 2026 Google LLC
- * SPDX-License-Identifier: Apache-2.0
- */
+// Copyright 2026 The Chromium Authors
+// Use of this source code is governed by a BSD-style license that can be
+// found in the LICENSE file.
 
 import assert from 'node:assert';
 import child_process from 'node:child_process';
@@ -10,7 +8,6 @@ import type {Stats} from 'node:fs';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import {afterEach, beforeEach, describe, it} from 'node:test';
-
 import sinon from 'sinon';
 
 import {

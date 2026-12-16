@@ -1,12 +1,9 @@
-/**
- * @license
- * Copyright 2026 Google LLC
- * SPDX-License-Identifier: Apache-2.0
- */
+// Copyright 2026 The Chromium Authors
+// Use of this source code is governed by a BSD-style license that can be
+// found in the LICENSE file.
 
 import assert from 'node:assert';
 import {describe, it} from 'node:test';
-
 import sinon from 'sinon';
 
 import type {ParsedArguments} from '../../src/config/mcp-options.js';
@@ -338,6 +335,8 @@ describe('thirdPartyDeveloperTools', () => {
         },
       ]);
 
+      const controller = new AbortController();
+
       await executeThirdPartyDeveloperTool(args).handler(
         {
           params: {
@@ -345,6 +344,7 @@ describe('thirdPartyDeveloperTools', () => {
             params: {arg: 'value'},
           },
           page,
+          signal: controller.signal,
         },
         response,
         context,
@@ -356,6 +356,7 @@ describe('thirdPartyDeveloperTools', () => {
         'test-tool',
         {arg: 'value'},
         response,
+        {signal: controller.signal},
       );
       sinon.assert.callOrder(
         page.discoverThirdPartyDeveloperTools,

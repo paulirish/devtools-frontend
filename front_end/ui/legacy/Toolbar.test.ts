@@ -3,16 +3,16 @@
 // found in the LICENSE file.
 
 import {assert} from 'chai';
-import {describe, it} from 'mocha';
+import {afterEach, beforeEach, describe, it} from 'mocha';
 import sinon from 'sinon';
 
 import * as Common from '../../core/common/common.js';
+import * as i18n from '../../core/i18n/i18n.js';
 import {dispatchClickEvent, renderElementIntoDOM} from '../../testing/DOMHelpers.js';
 import {expectCall} from '../../testing/ExpectStubCall.js';
 import {setupGlobalTestUniverseHooks} from '../../testing/GlobalUniverseHelpers.js';
 import {setupLocaleHooks} from '../../testing/LocaleHelpers.js';
 import * as Buttons from '../components/buttons/buttons.js';
-import * as RenderCoordinator from '../components/render_coordinator/render_coordinator.js';
 
 import * as UI from './legacy.js';
 
@@ -117,7 +117,6 @@ describe('Toolbar', () => {
       renderElementIntoDOM(input.element);
       input.setValue('test value');
       const clearButton = input.element.querySelector('.toolbar-input-clear-button');
-      await RenderCoordinator.done();
       const innerButton = clearButton?.shadowRoot?.querySelector('button');
       assert.instanceOf(innerButton, HTMLElement);
       assert.strictEqual(innerButton.title, 'Clear');
@@ -364,5 +363,55 @@ describe('Toolbar', () => {
       assert.isTrue(widget.element.classList.contains('hidden'));
       widget.detach();
     });
+  });
+
+  describe('createActionButton', () => {
+    setupGlobalTestUniverseHooks();
+
+    beforeEach(() => {
+      const actionRegistry = UI.ActionRegistry.ActionRegistry.instance({forceNew: true});
+      UI.ShortcutRegistry.ShortcutRegistry.instance({forceNew: true, actionRegistry});
+    });
+
+    afterEach(() => {
+      UI.ShortcutRegistry.ShortcutRegistry.removeInstance();
+      UI.ActionRegistry.ActionRegistry.reset();
+    });
+
+    it('uses custom tooltip option on a toggleable action button while keeping aria-label as the action title', () => {
+      const toggleAction = new UI.ActionRegistration.Action({
+        actionId: 'test.toggle-action',
+        category: UI.ActionRegistration.ActionCategory.ELEMENTS,
+        title: () => i18n.i18n.lockedString('Action title'),
+        toggleable: true,
+      });
+
+      const toggleButton = UI.Toolbar.Toolbar.createActionButton(toggleAction, {
+        tooltip: () => i18n.i18n.lockedString('Action title (Alt+Click hint)'),
+      });
+
+      assert.strictEqual(toggleButton.element.getAttribute('aria-label'), 'Action title');
+      assert.strictEqual(toggleButton.element.title, 'Action title (Alt+Click hint)');
+
+      toggleAction.setToggled(true);
+      assert.strictEqual(toggleButton.element.getAttribute('aria-label'), 'Action title');
+      assert.strictEqual(toggleButton.element.title, 'Action title (Alt+Click hint)');
+    });
+
+    it('uses custom tooltip option on a non-toggleable action button while keeping aria-label as the action title',
+       () => {
+         const plainAction = new UI.ActionRegistration.Action({
+           actionId: 'test.plain-action',
+           category: UI.ActionRegistration.ActionCategory.ELEMENTS,
+           title: () => i18n.i18n.lockedString('Plain title'),
+         });
+
+         const plainButton = UI.Toolbar.Toolbar.createActionButton(plainAction, {
+           tooltip: () => i18n.i18n.lockedString('Plain tooltip'),
+         });
+
+         assert.strictEqual(plainButton.element.getAttribute('aria-label'), 'Plain title');
+         assert.strictEqual(plainButton.element.title, 'Plain tooltip');
+       });
   });
 });

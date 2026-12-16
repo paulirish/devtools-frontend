@@ -1,11 +1,9 @@
-/**
- * @license
- * Copyright 2025 Google LLC
- * SPDX-License-Identifier: Apache-2.0
- */
+// Copyright 2025 The Chromium Authors
+// Use of this source code is governed by a BSD-style license that can be
+// found in the LICENSE file.
 
-import {loadBrowser, zod} from '../third_party/index.js';
 import type {ElementHandle, KeyInput} from '../third_party/browser.js';
+import {loadBrowser, zod} from '../third_party/index.js';
 import type {TextSnapshotNode} from '../types.js';
 import {parseKey, throwIfInvalidKey} from '../utils/keyboard.js';
 import {logger} from '../utils/logger.js';
@@ -532,7 +530,7 @@ export const fillForm: PageToolFactory = definePageTool(() => ({
   schema: {
     elements: zod
       .array(
-        /* eslint-disable @local/enforce-zod-schema */
+        /* eslint-disable @devtools/enforce-zod-schema */
         zod
           .object({
             uid: zod.string().describe('The uid of the element to fill out'),
@@ -543,7 +541,7 @@ export const fillForm: PageToolFactory = definePageTool(() => ({
               ),
           })
           .describe('An element to fill out'),
-        /* eslint-enable @local/enforce-zod-schema */
+        /* eslint-enable @devtools/enforce-zod-schema */
       )
       .describe('Elements from snapshot to fill out.'),
     includeSnapshot: includeSnapshotSchema,

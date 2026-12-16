@@ -13,6 +13,7 @@ import * as SDK from '../../../core/sdk/sdk.js';
 import * as TextUtils from '../../../core/text_utils/text_utils.js';
 import type * as Protocol from '../../../generated/protocol.js';
 import * as AIAssistanceModel from '../../../models/ai_assistance/ai_assistance.js';
+import * as LighthouseModel from '../../../models/lighthouse/lighthouse.js';
 import * as Workspace from '../../../models/workspace/workspace.js';
 import {
   assertScreenshot,
@@ -43,7 +44,6 @@ import {
 import * as Snackbars from '../../../ui/components/snackbars/snackbars.js';
 import * as UI from '../../../ui/legacy/legacy.js';
 import * as Lit from '../../../ui/lit/lit.js';
-import * as Lighthouse from '../../lighthouse/lighthouse.js';
 import * as AiAssistance from '../ai_assistance.js';
 
 const {urlString} = Platform.DevToolsPath;
@@ -1934,6 +1934,92 @@ describe('ChatMessage', () => {
       );
     });
 
+    it('renders the slice range in the NETWORK_REQUESTS_LIST widget header when paginated', async () => {
+      const requests = [
+        createNetworkRequest({requestId: 'req101', url: 'https://example.com/101'}),
+        createNetworkRequest({requestId: 'req102', url: 'https://example.com/102'}),
+      ];
+      const widget: AIAssistanceModel.AiAgent.NetworkRequestsListAiWidget = {
+        name: 'NETWORK_REQUESTS_LIST',
+        data: {
+          requests,
+          pagination: {startIndex: 100, totalCount: 136},
+        },
+      };
+      const message: AiAssistance.ChatMessage.ModelChatMessage = {
+        entity: AiAssistance.ChatMessage.ChatMessageEntity.MODEL,
+        parts: [{type: 'widget', widgets: [widget]}],
+        rpcId: 99,
+        id: '1',
+      };
+
+      const targetElement = renderView({message});
+      const widgetHeader = await waitFor('.widget-header', targetElement);
+      assert.isNotNull(widgetHeader);
+      assert.strictEqual(
+          widgetHeader.querySelector('.widget-name')?.textContent,
+          'Network requests (101\u2013102 of 136)',
+      );
+    });
+
+    it('labels the expand button with the remaining count when NETWORK_REQUESTS_LIST is paginated', async () => {
+      const requests = Array.from(
+          {length: 17},
+          (_, i) => createNetworkRequest({requestId: `req${i + 1}`, url: `https://example.com/${i + 1}`}),
+      );
+      const widget: AIAssistanceModel.AiAgent.NetworkRequestsListAiWidget = {
+        name: 'NETWORK_REQUESTS_LIST',
+        data: {
+          requests,
+          pagination: {startIndex: 100, totalCount: 117},
+        },
+      };
+      const message: AiAssistance.ChatMessage.ModelChatMessage = {
+        entity: AiAssistance.ChatMessage.ChatMessageEntity.MODEL,
+        parts: [{type: 'widget', widgets: [widget]}],
+        rpcId: 99,
+        id: '1',
+      };
+
+      const targetElement = renderView({message});
+      const widgetContainer = await waitFor('.network-requests-widget', targetElement);
+      assert.instanceOf(widgetContainer, HTMLElement);
+      const expandButton = querySelectorErrorOnMissing(
+          widgetContainer,
+          'button.show-all-widget-requests-button',
+      );
+      assert.strictEqual(expandButton.textContent?.trim(), 'Show 2 more requests');
+    });
+
+    it('uses singular wording when 1 paginated request remains hidden', async () => {
+      const requests = Array.from(
+          {length: 16},
+          (_, i) => createNetworkRequest({requestId: `req${i + 1}`, url: `https://example.com/${i + 1}`}),
+      );
+      const widget: AIAssistanceModel.AiAgent.NetworkRequestsListAiWidget = {
+        name: 'NETWORK_REQUESTS_LIST',
+        data: {
+          requests,
+          pagination: {startIndex: 100, totalCount: 116},
+        },
+      };
+      const message: AiAssistance.ChatMessage.ModelChatMessage = {
+        entity: AiAssistance.ChatMessage.ChatMessageEntity.MODEL,
+        parts: [{type: 'widget', widgets: [widget]}],
+        rpcId: 99,
+        id: '1',
+      };
+
+      const targetElement = renderView({message});
+      const widgetContainer = await waitFor('.network-requests-widget', targetElement);
+      assert.instanceOf(widgetContainer, HTMLElement);
+      const expandButton = querySelectorErrorOnMissing(
+          widgetContainer,
+          'button.show-all-widget-requests-button',
+      );
+      assert.strictEqual(expandButton.textContent?.trim(), 'Show 1 more request');
+    });
+
     it('renders pending and unknown durations in the NETWORK_REQUESTS_LIST widget time column', async () => {
       const inflight = createNetworkRequest({
         requestId: 'req1',
@@ -2134,7 +2220,7 @@ describe('ChatMessage', () => {
         configSettings: {
           gatherMode: 'snapshot',
         },
-      } as unknown as Lighthouse.LighthousePanel.ActiveLighthouseReport['report'];
+      } as unknown as LighthouseModel.ReporterTypes.ActiveLighthouseReport['report'];
 
       const message: AiAssistance.ChatMessage.ModelChatMessage = {
         entity: AiAssistance.ChatMessage.ChatMessageEntity.MODEL,
@@ -2172,8 +2258,8 @@ describe('ChatMessage', () => {
       revealBtn.click();
       sinon.assert.calledOnce(revealStub);
       const [revealedObject] = revealStub.getCall(0).args;
-      assert.instanceOf(revealedObject, Lighthouse.LighthousePanel.ActiveLighthouseReport);
-      assert.strictEqual((revealedObject as Lighthouse.LighthousePanel.ActiveLighthouseReport).report, mockReport);
+      assert.instanceOf(revealedObject, LighthouseModel.ReporterTypes.ActiveLighthouseReport);
+      assert.strictEqual((revealedObject as LighthouseModel.ReporterTypes.ActiveLighthouseReport).report, mockReport);
     });
 
     it('does not render empty step-widgets-wrapper when step widgets return nothing', () => {

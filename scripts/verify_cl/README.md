@@ -1,6 +1,8 @@
 # `verify_cl`
 
-Verification checks for DevTools CLs, executed directly by Node.js. By default, checks are static and require no Ninja build; pass `--run-tests` to also execute changed or specified tests across unit, node-unit, and script runners.
+Verification checks for DevTools CLs, executed directly by Node.js. By default, checks are static and require no Ninja
+build; pass `--run-tests` to also execute changed or specified tests across unit, node-unit, and script runners, or
+`--coverage` to report Karma diff coverage from an existing `coverage-final.json`.
 
 ## Usage
 
@@ -16,6 +18,11 @@ Options:
 - `--repeat <count>`: Number of repetitions per test when `--run-tests` is set (integer `>= 1`, default `3`).
 - `--shuffle-seed <seed>`: Deterministic uint32 shuffle seed in `[0, 0xffffffff]` when `--run-tests` is set (passes `--shuffle` if omitted).
 - `--skip-ninja`: Pass `--skip-ninja` to the test runner when `--run-tests` is set.
+- `--coverage`: Report Karma diff and whole-file coverage from
+  `out/<target>/artifacts/karma-coverage/coverage-final.json` (forwards `--coverage` to the test runner when combined
+  with `--run-tests`; otherwise reads existing on-disk coverage without running Karma).
+- `--mutate`: Run advisory diff-scoped mutation testing against matching Node foundation unit tests (requires an
+  unbundled build with `devtools_bundle = false` in `out/<target>/args.gn`).
 - `[files...]`: Explicit test files or directories to run instead of git changed-file discovery (requires `--run-tests`).
 
 ## Output Schema and Exit Codes
@@ -43,7 +50,11 @@ JSON output (`--json`; entries in `warnings` use the same `{code, file, message,
 }
 ```
 
-When `--run-tests` is passed, `--json` also includes `executedTestFiles` (the deduplicated list of test files executed by the runner).
+When `--run-tests` is passed, `--json` also includes `executedTestFiles` (the deduplicated list of test files executed
+by the runner). When `--coverage` is passed, `--json` also includes `coverage` (the `DiffCoverageReport` object with
+`coverageFile`, `stale`, `summary`, and `files`). When `--mutate` is passed, `--json` also includes `mutation` (a
+`MutationReport` with `status: "ok"` and `{tested, killed, survived, capped, survivors}`, or `status: "skipped"` with
+`reason`; omitted if a runtime error triggers a `mutation-error` warning).
 
 ## Modules
 
@@ -51,6 +62,11 @@ When `--run-tests` is passed, `--json` also includes `executedTestFiles` (the de
 - `checks/build_gn_boundary.ts`: Diffs changed and untracked `BUILD.gn` files against git merge-base to warn on newly added boundary-crossing compile dependencies and unrestricted `"*"` `visibility` widening on non-`testonly` targets.
 - `checks/orphan_test_manifest.ts`: Verifies test files on disk are wired into their GN test manifest roots.
 - `checks/run_tests.ts`: Delegates changed or explicit test execution to `scripts/run_on_target.mjs gen/test/run.js --summary-json=...` and maps suite failures and skipped slow suites into `verify-cl` findings and warnings.
+- `checks/diff_coverage.ts`: Intersects git diff lines against Karma's Istanbul `coverage-final.json` and detects when
+  the coverage artifact is older than touched source or test files on disk.
+- `mutation/mutator.ts`: Generates Tier 1 logical AST mutants scoped to changed lines in a TypeScript file.
+- `mutation/runner.ts` and `mutation/load_hook.mjs`: Runs diff-scoped mutants against Node foundation unit tests via a
+  Node `registerHooks({load})` hook without mutating `out/<target>/gen/` on disk.
 - `cli.ts`: CLI entrypoint for `./dt verify-cl`.
 
 ## orphan-test-manifest
@@ -59,7 +75,8 @@ Verifies that test files on disk are reachable from their GN test manifest roots
 
 | Directory | Suffix | Manifest root |
 | --- | --- | --- |
-| `front_end` | `.test.ts` | `//front_end:test_inputs` |
+| `front_end` | `.test.ts` (excluding `.property.test.ts`) | `//front_end:test_inputs` |
+| `front_end` | `.property.test.ts` | `//front_end:foundation_test_inputs` (excluded from `//front_end:test_inputs`) |
 | `front_end` | `.test.api.ts` | `//front_end:api_test_inputs` |
 | `inspector_overlay` | `.test.ts` | `//inspector_overlay:test_inputs` |
 | `test/e2e` | `.test.ts` | `//test/e2e:test_inputs` |
@@ -77,7 +94,7 @@ Files under `/fixtures/`, `/node_modules/`, `front_end/third_party/*/package/`, 
 Blocking errors (reported in `findings`, exit code `1`):
 
 - `missing-manifest-root`: A configured manifest root target could not be found in its `BUILD.gn`. Restore the target or update `MANIFEST_DOMAINS` (or `FRONT_END_FOUNDATION_ROOT` for `//front_end:foundation_test_inputs`) in `scripts/verify_cl/checks/orphan_test_manifest.ts`.
-- `unwired-test-file`: Add the test file to `sources` of a `testonly = true` `ts_library`-based target in its owning `BUILD.gn`, and ensure that target is listed in `deps` (directly or via an intermediate group) of the reported manifest root.
+- `unwired-test-file`: Add the test file to `sources` of a `testonly = true` `ts_library`-based target in its owning `BUILD.gn`, and ensure that target is listed in `deps` (directly or via an intermediate group) of the reported manifest root. If a `.property.test.ts` file is flagged against `//front_end:test_inputs`, move it out of Karma-reachable targets into a `devtools_property_test_module("property_unittests")` target reachable only from `//front_end:foundation_test_inputs`.
 - `unreachable-foundation-test-target`: Add the reported `devtools_foundation_module` test target to `deps` of `//front_end:foundation_test_inputs` (typically via `front_end/BUILD.gn`).
 
 Non-blocking warnings (reported in `warnings`, exit code `0` when no blocking errors exist):
@@ -95,23 +112,23 @@ Non-blocking warnings (reported in `warnings`, exit code `0` when no blocking er
 
 Rules enforced:
 
-1. **Cross-directory non-entrypoint target**: Cross-directory compile dependencies must target `:bundle`, `:meta`, `//front_end/generated:{generated,aria_properties,deprecation,supported_css_properties}`, `//front_end/Images:{Images,optimize_images}`, `//extension-api:extension-api`, or `front_end/third_party/*`.
-2. **Cross-panel dependency**: Targets under `front_end/panels/<a>` must not depend on `front_end/panels/<b>` when `a !== b` and `b !== "common"`.
+1. **Cross-directory non-entrypoint target**: Cross-directory compile dependencies must target `:bundle`, `:meta`, `//front_end/generated:{generated,aria_properties,deprecation,inspector_backend_metadata,supported_css_properties}`, `//front_end/Images:{Images,optimize_images}`, `//extension-api:extension-api`, or `front_end/third_party/*`.
+2. **Cross-panel dependency**: Targets under `front_end/panels/<a>` must not depend on `front_end/panels/<b>` when `a !== b` and `b` is not `"common"` or `"utils"`.
 3. **Upward layer dependency**: Lower layers must not depend on higher layers (`core` < `models` < `ui` < `panels`).
-4. **`foundation/` or `mcp/` dependency on non-`core` layer**: Targets under `front_end/foundation/` or `mcp/` must not add dependencies on `front_end/models/`, `front_end/ui/`, or `front_end/panels/`.
+4. **`foundation/` dependency on non-`core` layer**: Targets under `front_end/foundation/` must not add dependencies on `front_end/models/`, `front_end/ui/`, or `front_end/panels/`.
 5. **Unrestricted `visibility`**: Adding an explicit unrestricted repo-root wildcard (`"*"`, `"//*"`, or relative equivalent) to `visibility` when the base target did not already include one.
 
 Scope and exclusions:
 
-- Checked files: `BUILD.gn` files under `front_end/<subdir>/...` (excluding `front_end/testing/`) and `mcp/` (excluding any `/fixtures/` directory). Root `BUILD.gn`, `front_end/BUILD.gn`, `scripts/`, and `test/` are outside scope.
+- Checked files: `BUILD.gn` files under `front_end/<subdir>/...` (excluding `front_end/testing/` and any `/fixtures/` directory). Root `BUILD.gn`, `front_end/BUILD.gn`, `scripts/`, and `test/` are outside scope.
 - Global exclusions: `testonly` targets (explicit or template-default), `data_deps`, `sources`-only edits, dependency removals, targets whose base `visibility` already included an unrestricted wildcard, and same-directory dependencies are ignored.
-- Cross-panel exemptions (Rule 2 only): `panels/common` targets and intra-panel subdirectories targeting public entrypoints (`:bundle`, `:meta`) are exempt from cross-panel checks, while still subject to Rule 1 (non-entrypoint targets) and layer rules.
+- Cross-panel exemptions (Rule 2 only): `panels/common`, legacy shared-helper `panels/utils` (new shared panel code belongs in `panels/common`), and intra-panel subdirectories targeting public entrypoints (`:bundle`, `:meta`) are exempt from cross-panel checks, while still subject to Rule 1 (non-entrypoint targets) and layer rules.
 
 ## run-tests
 
 Enabled by passing `--run-tests`. After running `orphan-test-manifest`, `./dt verify-cl` invokes `scripts/run_on_target.mjs gen/test/run.js` with `--repeat` (default `3`), `--shuffle` (or `--shuffle-seed=<seed>`), and `--summary-json=<tmp>`.
 
-- When no positional `[files...]` are passed, `test/run.ts --changed` discovers changed test files via git (against upstream or `origin/main`) and routes them across Karma (`unit`), Node foundation (`node-unit`), and script (`scripts`) runners under one shared shuffle seed. In Cog or non-git checkouts, git discovery fails with exit code `2` and callers should pass explicit `[files...]` instead.
+- When no positional `[files...]` are passed, `test/run.ts --changed` discovers modified test files and existing exact sibling `*.test.ts` / `*.test.js` files for modified `.ts` / `.js` production files via git (against upstream or `origin/main`), and routes them across Karma (`unit`), Node foundation (`node-unit`), and script (`scripts`) runners under one shared shuffle seed. Pass explicit `[files...]` when a modified production file has no exact sibling test, when you want broader directory coverage, or in Cog/non-git checkouts (where git discovery fails with exit code `2`).
 
 Blocking errors (reported in `findings`, exit code `1`):
 
@@ -120,7 +137,57 @@ Blocking errors (reported in `findings`, exit code `1`):
 Non-blocking warnings (reported in `warnings`, exit code `0` when no blocking errors exist):
 
 - `skipped-test-file`: A changed test file belongs to a slower suite skipped by `test/run.ts --changed` (such as `e2e` or `perf`). Run it directly with `./dt test <file>`.
-- `no-tests-run`: `--run-tests` succeeded without executing any unit, node-unit, or script test files (for example, a docs-only or production-only CL under `--changed`).
+- `no-tests-run`: `--run-tests` succeeded without executing any unit, node-unit, or script test files (for example, a docs-only CL or a production-only CL whose modified files have no exact sibling tests under `--changed`).
+
+## coverage
+
+Enabled by passing `--coverage`. Reads Karma's existing on-disk
+`out/<target>/artifacts/karma-coverage/coverage-final.json` (where `<target>` comes from `DEVTOOLS_TARGET`, defaulting
+to `Default`, and falls back to the Chromium checkout's `out/<target>` in full-checkout mode) and intersects added
+lines in the current git diff (against upstream or `origin/main`, plus untracked production files) with Istanbul
+statement coverage.
+
+- When combined with `--run-tests`, `--coverage` is forwarded to `test/run.js` so Karma generates fresh coverage before
+  the diff analysis runs (skipped if `--run-tests` reports test or build failures so those findings are not masked).
+  Pass explicit Karma test paths or a module directory if `--run-tests` discovery (see `#run-tests`) would not run any
+  Karma test suite.
+- Without `--run-tests`, `--coverage` reads the existing on-disk `coverage-final.json` without invoking Karma (run
+  `./dt test --coverage` beforehand to generate it).
+- Coverage reporting is advisory: it never sets `ok` to `false` or exits `1`. Missing `coverage-final.json` or a
+  failed git diff exits `2`.
+- Non-unit-tested files (`front_end/legacy_test_runner/`, `*.docs.ts`, `*-meta.ts`,
+  `front_end/ui/visual_logging/KnownContextValues.ts`, `front_end/core/host/UserMetricsEnums.ts`) and zero-statement
+  barrel or type-only files are omitted from coverage reports.
+
+Non-blocking warnings (reported in `warnings`, exit code `0` when no blocking errors exist):
+
+- `no-karma-coverage`: `--run-tests --coverage` completed without running any Karma `unit` test suite (for example, a
+  script-test-only CL or a production-only CL with no exact sibling Karma tests under `--changed`), so diff coverage
+  was skipped rather than failing or reading an unrelated `coverage-final.json`. Pass explicit unit test paths or a
+  module directory, or run `./dt test --coverage`.
+- `stale-coverage`: `coverage-final.json` has a modification time older than one or more touched `.ts`, `.js`, or `.mjs`
+  files under `front_end/` or `inspector_overlay/` (including tests and `testing/` helpers). Re-run
+  `./dt test --coverage` to refresh the coverage report.
+
+## mutate
+
+Enabled by passing `--mutate`. Runs diff-scoped logical mutants for changed TypeScript production files under
+`front_end/` against matching Node `foundation_unittests` (co-located `<Stem>.test.ts` plus same-directory
+foundation tests modified in the CL) without writing mutated files into `out/<target>/gen/`.
+
+- **Preconditions**: Requires an unbundled build (`devtools_bundle = false` as the last assignment in
+  `out/<target>/args.gn`) and built Node foundation tests (`autoninja -C out/<target> test/unit:devtools_node_unit_tests`,
+  providing `foundation_tests.txt` and `test/unit/run-mocha.js`). When combined with `--run-tests`, mutation testing is
+  skipped if `--run-tests` reports build or test failures.
+- **Advisory and fail-open**: Mutation testing never adds blocking `findings` or changes the exit code. Precondition
+  gaps return `{status: "skipped", reason}` with a `mutation-skipped` warning; runtime errors emit a `mutation-error`
+  warning and omit `mutation` from `--json`.
+
+Non-blocking warnings (reported in `warnings`, exit code `0` when no blocking errors exist):
+
+- `mutation-skipped`: Build preconditions were not met (missing or bundled `args.gn`, or missing `foundation_tests.txt`
+  or `test/unit/run-mocha.js` from `test/unit:devtools_node_unit_tests`).
+- `mutation-error`: Mutation testing failed at runtime (for example, git diff computation failed in a non-git checkout).
 
 ## Presubmit Integration
 

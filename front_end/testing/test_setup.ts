@@ -9,7 +9,7 @@
 
 import '../third_party/chromium/ahem/ahem.js';
 
-import {afterEach, before, beforeEach} from 'mocha';
+import {after, afterEach, before, beforeEach} from 'mocha';
 import sinon from 'sinon';
 
 import * as Common from '../core/common/common.js';
@@ -19,6 +19,8 @@ import * as TraceSourceMapsResolver from '../models/trace_source_maps_resolver/t
 import * as UI from '../ui/legacy/legacy.js';
 import * as ThemeSupport from '../ui/legacy/theme_support/theme_support.js';
 
+import {isA11yAuditEnabled, takeRequestedA11yAudit} from './AxeHelpers.js';
+import {assertTestDOMIsAccessible} from './DOMHelpers.js';
 import {cleanTestDOM, setupTestDOM} from './DOMHooks.js';
 import {createFakeSetting, resetHostConfig} from './EnvironmentHelpers.js';
 import {hasPendingTestTeardowns, runTestTeardowns, setRootTeardownRunnerRegistered} from './TestTeardown.js';
@@ -31,6 +33,14 @@ import {
 } from './TrackAsyncOperations.js';
 import {checkForUnexpectedConsoleLogs, startTrackingConsoleLogs, stopTrackingConsoleLogs} from './TrackConsoleLogs.js';
 
+declare global {
+  interface Window {
+    // Injected from karma when --css-coverage is enabled.
+    collectCssCoverage?: () => Promise<void>;
+    stopAndSaveCssCoverage?: () => Promise<void>;
+  }
+}
+
 /**
  * `hasOnly` is not part of Mocha's public API.
  */
@@ -42,6 +52,9 @@ interface TestWithExclusiveTests extends Mocha.Test {
   // Custom extension: attached in beforeEach to signal to Karma that exclusive tests (e.g. it.only) are being run.
   hasExclusiveTests?: boolean;
 }
+
+/** Hook timeout while auditing; axe can take several seconds on large widgets. */
+const A11Y_AUDIT_TIMEOUT_MS = 20_000;
 
 async function setupTestFont() {
   document.documentElement.classList.add('platform-screenshot-test');
@@ -121,9 +134,35 @@ afterEach(async function() {
     }
   };
 
+  // Opt-in axe audit of the rendered test DOM (`./dt test --audit-a11y` or
+  // `renderElementIntoDOM(el, {auditA11y: true})`), only for passing tests and before teardown.
+  // axe-core schedules real timers, so settle and restore Sinon fake timers first.
+  const requestedAudit = takeRequestedA11yAudit();
+  if (this.currentTest?.state === 'passed' && (requestedAudit || isA11yAuditEnabled())) {
+    // Raise the shared hook timeout only while auditing, and never re-enable it in debug mode (0).
+    const previousTimeout = this.timeout();
+    if (previousTimeout > 0 && previousTimeout < A11Y_AUDIT_TIMEOUT_MS) {
+      this.timeout(A11Y_AUDIT_TIMEOUT_MS);
+    }
+    try {
+      await run(() => sinon.clock?.runToLast());
+      await run(() => sinon.clock?.restore());
+      await run(() => assertTestDOMIsAccessible(requestedAudit ?? {}));
+    } finally {
+      this.timeout(previousTimeout);
+    }
+  }
+
   // Invariant: everything that can still render (fake timers, DOM cleanup, pending async work)
   // must run while the per-test environment (locale, settings, target manager, actions) is still
   // intact.
+  if (window.collectCssCoverage) {
+    await run(async () => {
+      // Force pending style recalculation before cleanTestDOM() removes test stylesheets.
+      void document.documentElement.offsetHeight;
+      await window.collectCssCoverage?.();
+    });
+  }
   await run(() => cleanTestDOM(title));
   await run(() => sinon.clock?.runToLast());
   await run(() => sinon.clock?.restore());
@@ -161,4 +200,9 @@ afterEach(async function() {
     return;
   }
   throw errors[0];
+});
+
+after(async function() {
+  this.timeout(0);
+  await window.stopAndSaveCssCoverage?.();
 });

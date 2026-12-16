@@ -1,8 +1,6 @@
-/**
- * @license
- * Copyright 2025 Google LLC
- * SPDX-License-Identifier: Apache-2.0
- */
+// Copyright 2025 The Chromium Authors
+// Use of this source code is governed by a BSD-style license that can be
+// found in the LICENSE file.
 
 import assert from 'node:assert';
 import {readFile} from 'node:fs/promises';
@@ -10,7 +8,6 @@ import os from 'node:os';
 import path from 'node:path';
 import {describe, it} from 'node:test';
 import {pathToFileURL} from 'node:url';
-
 import sinon from 'sinon';
 
 import {TextSnapshot} from '../../src/TextSnapshot.js';
@@ -50,7 +47,7 @@ describe('script', () => {
           response,
           context,
         );
-        const lineEvaluation = response.responseLines.at(2)!;
+        const lineEvaluation = response.responseLines[2];
         assert.strictEqual(JSON.parse(lineEvaluation), 10);
       });
     });
@@ -502,7 +499,7 @@ describe('script', () => {
           context,
         );
 
-        let lineEvaluation = response.responseLines.at(2)!;
+        let lineEvaluation = response.responseLines[2];
         assert.strictEqual(JSON.parse(lineEvaluation), '');
 
         const page = await context.newPage();
@@ -521,7 +518,7 @@ describe('script', () => {
           context,
         );
 
-        lineEvaluation = response.responseLines.at(2)!;
+        lineEvaluation = response.responseLines[2];
         assert.strictEqual(JSON.parse(lineEvaluation), 'New Page');
       });
     });
@@ -547,7 +544,7 @@ describe('script', () => {
           response,
           context,
         );
-        const lineEvaluation = response.responseLines.at(2)!;
+        const lineEvaluation = response.responseLines[2];
         assert.deepEqual(JSON.parse(lineEvaluation), {
           scripts: [],
         });
@@ -572,7 +569,7 @@ describe('script', () => {
           response,
           context,
         );
-        const lineEvaluation = response.responseLines.at(2)!;
+        const lineEvaluation = response.responseLines[2];
         assert.strictEqual(JSON.parse(lineEvaluation), 'Works');
       });
     });
@@ -595,7 +592,7 @@ describe('script', () => {
           response,
           context,
         );
-        const lineEvaluation = response.responseLines.at(2)!;
+        const lineEvaluation = response.responseLines[2];
         assert.strictEqual(JSON.parse(lineEvaluation), false);
       });
     });
@@ -618,7 +615,7 @@ describe('script', () => {
           response,
           context,
         );
-        const lineEvaluation = response.responseLines.at(2)!;
+        const lineEvaluation = response.responseLines[2];
         assert.strictEqual(JSON.parse(lineEvaluation), 'John Doe');
       });
     });
@@ -641,7 +638,7 @@ describe('script', () => {
           response,
           context,
         );
-        const lineEvaluation = response.responseLines.at(2)!;
+        const lineEvaluation = response.responseLines[2];
         assert.strictEqual(JSON.parse(lineEvaluation), 'Works');
       });
     });
@@ -668,7 +665,7 @@ describe('script', () => {
           response,
           context,
         );
-        const lineEvaluation = response.responseLines.at(2)!;
+        const lineEvaluation = response.responseLines[2];
         assert.strictEqual(JSON.parse(lineEvaluation), 'test');
       });
     });
@@ -695,7 +692,7 @@ describe('script', () => {
           response,
           context,
         );
-        const lineEvaluation = response.responseLines.at(2)!;
+        const lineEvaluation = response.responseLines[2];
         assert.strictEqual(JSON.parse(lineEvaluation), true);
       });
     });
@@ -725,7 +722,7 @@ describe('script', () => {
           response,
           context,
         );
-        const lineEvaluation = response.responseLines.at(2)!;
+        const lineEvaluation = response.responseLines[2];
         assert.strictEqual(JSON.parse(lineEvaluation), 'I am iframe button');
       });
     });
@@ -796,7 +793,7 @@ describe('script', () => {
             context,
           );
 
-          const lineEvaluation = response.responseLines.at(2)!;
+          const lineEvaluation = response.responseLines[2];
           assert.strictEqual(JSON.parse(lineEvaluation), 'has-chrome');
 
           response.resetResponseLineForTesting();

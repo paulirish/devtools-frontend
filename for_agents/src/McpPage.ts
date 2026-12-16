@@ -1,38 +1,28 @@
-/**
- * @license
- * Copyright 2025 Google LLC
- * SPDX-License-Identifier: Apache-2.0
- */
+// Copyright 2025 The Chromium Authors
+// Use of this source code is governed by a BSD-style license that can be
+// found in the LICENSE file.
 
-import type {ReadonlyServerConfig} from './config/ServerConfig.js';
-import {DevToolsCommentBridge} from './devtools/DevToolsCommentBridge.js';
-import {
-  createTargetUniverse,
-  type TargetUniverse,
-} from './devtools/DevtoolsUtils.js';
 import {
   ConsoleCollector,
   NetworkCollector,
   type ListenerMap,
   type UncaughtError,
 } from './collectors/PageCollector.js';
+import type {ReadonlyServerConfig} from './config/ServerConfig.js';
+import {DevToolsCommentBridge} from './devtools/DevToolsCommentBridge.js';
+import {
+  createTargetUniverse,
+  type TargetUniverse,
+} from './devtools/DevtoolsUtils.js';
+import type {ElementCssStyles} from './formatters/CssFormatter.js';
 import {LogpointManager} from './LogpointManager.js';
-import type {Logpoint, LogpointOptions} from './utils/logpoint.js';
-import {TextSnapshot} from './TextSnapshot.js';
 import {
   NetworkOverrideManager,
   type NetworkOverride,
   type NetworkMockFilter,
   type NetworkMockInput,
 } from './NetworkOverrideManager.js';
-import {
-  type Flags,
-  type JSONSchema7Definition,
-  lighthouseNavigation,
-  lighthouseSnapshot,
-  PredefinedNetworkConditions,
-  type RunnerResult,
-} from './third_party/index.js';
+import {TextSnapshot} from './TextSnapshot.js';
 import {
   type Locator,
   type Dialog,
@@ -47,7 +37,14 @@ import {
   type HTTPRequest,
   DevTools,
 } from './third_party/browser.js';
-import type {ElementCssStyles} from './formatters/CssFormatter.js';
+import {
+  type Flags,
+  type JSONSchema7Definition,
+  lighthouseNavigation,
+  lighthouseSnapshot,
+  PredefinedNetworkConditions,
+  type RunnerResult,
+} from './third_party/index.js';
 import type {ToolGroups} from './tools/thirdPartyDeveloper.js';
 import type {
   ContextPage,
@@ -67,6 +64,7 @@ import type {
 } from './types.js';
 import {getErrorMessage} from './utils/errorHandling.js';
 import {logger} from './utils/logger.js';
+import type {Logpoint, LogpointOptions} from './utils/logpoint.js';
 import {
   getNetworkMultiplierFromString,
   WaitForHelper,
@@ -992,13 +990,16 @@ export class McpPage implements ContextPage {
     toolName: string,
     params: Record<string, unknown>,
     response: Response,
+    options?: {signal?: AbortSignal},
   ): Promise<void> {
     const webmcpTool = this.pptrPage.webmcp
       .tools()
       .find(t => t.name === toolName && isDebuggingWebMcpTool(t));
     if (webmcpTool) {
-      const {status, output, errorText, exception} =
-        await webmcpTool.execute(params);
+      const {status, output, errorText, exception} = await webmcpTool.execute(
+        params,
+        {signal: options?.signal},
+      );
       if (status !== 'Completed') {
         const error = exception?.description ?? exception?.value ?? errorText;
         throw new Error(

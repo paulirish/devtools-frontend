@@ -137,6 +137,8 @@ export interface AxeFailedNode {
   target: string[];
   html: string;
   failureSummary?: string;
+  /** The failing element itself. */
+  element?: Element;
 }
 
 export interface AxeViolation {
@@ -150,6 +152,7 @@ interface AxeNodeResult {
   target: string[];
   html: string;
   failureSummary?: string;
+  element?: Element;
 }
 
 interface AxeRuleResult {
@@ -199,7 +202,7 @@ export async function getAxeViolations(
   axeInstance.configure({...DEFAULT_CONFIG});
 
   const target = element instanceof ShadowRoot ? element.host : element;
-  const results = await axeInstance.run(target, {rules: {...DISABLED_RULES, ...rules}});
+  const results = await axeInstance.run(target, {elementRef: true, rules: {...DISABLED_RULES, ...rules}});
 
   return results.violations.map(violation => ({
                                   ruleId: violation.id,
@@ -209,6 +212,148 @@ export async function getAxeViolations(
                                                                      target: node.target,
                                                                      html: node.html,
                                                                      failureSummary: node.failureSummary,
+                                                                     element: node.element,
                                                                    })),
                                 }));
+}
+
+/**
+ * `DISABLED_RULES` entries that the opt-in `--audit-a11y` mode re-enables.
+ *
+ * Measured with `--audit-a11y` on ~2.1k audited tests in 10 panel/ui directories (b/592168006):
+ * - `aria-toggle-field-name`: no violations and negligible cost, so it is enabled.
+ * - `aria-input-field-name`: ~135 tests flag unnamed text prompts, suggest boxes and
+ *   CodeMirror editors. These are real issues, but too many to enable by default. Opt in per
+ *   test with `{auditA11y: {rules: {'aria-input-field-name': {enabled: true}}}}`.
+ * - `aria-required-children`: ~70 tests fail because the bundled axe-core 3.3.2 does not see
+ *   owned children rendered through slots or across shadow roots, so it stays disabled.
+ * - `color-contrast`, `scrollable-region-focusable`, `aria-hidden-focus` and
+ *   `aria-allowed-role` each flag dozens to hundreds of tests and stay disabled.
+ */
+export const A11Y_AUDIT_RULE_OVERRIDES: Readonly<Record<string, {enabled: boolean}>> = {
+  'aria-toggle-field-name': {enabled: true},
+};
+
+export interface A11yAuditOptions {
+  /** Extra axe rule overrides, applied after `DISABLED_RULES` and `A11Y_AUDIT_RULE_OVERRIDES`. */
+  rules?: Record<string, {enabled: boolean}>;
+}
+
+let requestedAudit: A11yAuditOptions|null = null;
+
+/** Returns whether `./dt test --audit-a11y` enabled auditing for every unit test. */
+export function isA11yAuditEnabled(): boolean {
+  // eslint-disable-next-line @typescript-eslint/naming-convention
+  const karma = (globalThis as {__karma__?: {config?: {auditA11y?: unknown}}}).__karma__;
+  return karma?.config?.auditA11y === true;
+}
+
+/**
+ * Asks the root `afterEach` hook to audit the test DOM of the current test before teardown,
+ * even without `--audit-a11y`. Called by `renderElementIntoDOM(el, {auditA11y: true})`.
+ */
+export function requestA11yAudit(options: A11yAuditOptions = {}): void {
+  requestedAudit = {rules: {...requestedAudit?.rules, ...options.rules}};
+}
+
+/** Returns and clears the audit requested for the current test, if any. */
+export function takeRequestedA11yAudit(): A11yAuditOptions|null {
+  const audit = requestedAudit;
+  requestedAudit = null;
+  return audit;
+}
+
+const MAX_HTML_LENGTH = 200;
+
+/** Formats axe violations as a readable, stable multi-line message. */
+export function formatAxeViolations(violations: readonly AxeViolation[]): string {
+  const nodeCount = violations.reduce((sum, violation) => sum + violation.failedNodes.length, 0);
+  const lines = [`axe found ${violations.length} accessibility violation(s) on ${nodeCount} node(s):`];
+  for (const violation of violations) {
+    lines.push(`  [${violation.impact ?? 'unknown'}] ${violation.ruleId}: ${violation.ruleDescription}`);
+    for (const node of violation.failedNodes) {
+      const html = node.html.length > MAX_HTML_LENGTH ? `${node.html.slice(0, MAX_HTML_LENGTH)}…` : node.html;
+      lines.push(`    ${node.target.join(' >>> ')}: ${html}`);
+      if (node.failureSummary) {
+        lines.push(...node.failureSummary.split('\n').map(line => `      ${line.trim()}`));
+      }
+    }
+  }
+  return lines.join('\n');
+}
+
+/**
+ * Runs axe with the `--audit-a11y` rule set on each element and throws an `Error` listing every
+ * violation. Disconnected elements are skipped.
+ */
+export async function assertNoAxeViolations(elements: Element|ShadowRoot|ReadonlyArray<Element|ShadowRoot>,
+                                            options: A11yAuditOptions = {}): Promise<void> {
+  const violations: AxeViolation[] = [];
+  const list = elements instanceof Element || elements instanceof ShadowRoot ? [elements] : elements;
+  for (const element of list) {
+    const root = element instanceof ShadowRoot ? element.host : element;
+    if (!root.isConnected) {
+      continue;
+    }
+    const found = await getAxeViolations(element, {...A11Y_AUDIT_RULE_OVERRIDES, ...options.rules});
+    violations.push(...filterKnownAxeFalsePositives(found, root));
+  }
+  if (violations.length > 0) {
+    throw new Error(formatAxeViolations(violations));
+  }
+}
+
+function composedParent(element: Element): Element|null {
+  if (element.assignedSlot) {
+    return element.assignedSlot;
+  }
+  if (element.parentElement) {
+    return element.parentElement;
+  }
+  const root = element.getRootNode();
+  return root instanceof ShadowRoot ? root.host : null;
+}
+
+const SEMANTIC_CONTAINERS = new Set(['UL', 'OL', 'MENU', 'TABLE', 'SELECT', 'DATALIST']);
+
+/** Whether `element` has a role-bearing ancestor up to and including `auditedRoot`. */
+function hasSemanticAncestor(element: Element, auditedRoot: Element): boolean {
+  if (element === auditedRoot) {
+    return false;
+  }
+  for (let node = composedParent(element); node; node = composedParent(node)) {
+    if (node.hasAttribute('role') || SEMANTIC_CONTAINERS.has(node.tagName)) {
+      return true;
+    }
+    if (node === auditedRoot) {
+      break;
+    }
+  }
+  return false;
+}
+
+/**
+ * Drops violations that only appear because unit tests render components in isolation:
+ * `aria-required-parent` on an item without any role-bearing ancestor inside the audited root
+ * (for example a tree element or styles section tested on its own). Items with a wrong parent
+ * role, such as `role=option` inside `role=menu`, are still reported.
+ */
+export function filterKnownAxeFalsePositives(violations: readonly AxeViolation[],
+                                             auditedRoot: Element): AxeViolation[] {
+  const isFalsePositive = (ruleId: string, node: AxeFailedNode): boolean => {
+    const element = node.element;
+    if (!element) {
+      return false;
+    }
+    if (ruleId === 'aria-required-parent') {
+      return !hasSemanticAncestor(element, auditedRoot);
+    }
+    return false;
+  };
+  return violations
+      .map(violation => ({
+             ...violation,
+             failedNodes: violation.failedNodes.filter(node => !isFalsePositive(violation.ruleId, node)),
+           }))
+      .filter(violation => violation.failedNodes.length > 0);
 }

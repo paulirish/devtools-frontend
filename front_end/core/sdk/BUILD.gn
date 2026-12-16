@@ -150,7 +150,7 @@ ts_library("connections") {
   ]
 }
 
-devtools_entrypoint("bundle") {
+devtools_foundation_entrypoint("bundle") {
   entrypoint = "sdk.ts"
 
   ts_deps = [
@@ -209,6 +209,7 @@ devtools_foundation_module("foundation_unittests") {
     "CookieModel.test.ts",
     "CookieParser.test.ts",
     "CrashReportContextModel.test.ts",
+    "DOMDebuggerModel.test.ts",
     "DOMModel.test.ts",
     "DOMStorageModel.test.ts",
     "DebuggerModel.test.ts",

@@ -1,8 +1,6 @@
-/**
- * @license
- * Copyright 2025 Google LLC
- * SPDX-License-Identifier: Apache-2.0
- */
+// Copyright 2025 The Chromium Authors
+// Use of this source code is governed by a BSD-style license that can be
+// found in the LICENSE file.
 
 import type {
   Target,
@@ -13,6 +11,7 @@ import type {
   Frame,
 } from '../third_party/browser.js';
 import type {PredefinedNetworkConditions} from '../third_party/index.js';
+
 import {logger} from './logger.js';
 
 export type DialogAction = 'accept' | 'dismiss' | string;

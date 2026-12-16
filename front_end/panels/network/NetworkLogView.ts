@@ -52,7 +52,6 @@ import * as Workspace from '../../models/workspace/workspace.js';
 import * as NetworkForward from '../../panels/network/forward/forward.js';
 import * as Sources from '../../panels/sources/sources.js';
 import * as Buttons from '../../ui/components/buttons/buttons.js';
-import * as RenderCoordinator from '../../ui/components/render_coordinator/render_coordinator.js';
 import * as DataGrid from '../../ui/legacy/components/data_grid/data_grid.js';
 import dataGridAiButtonStyles from '../../ui/legacy/components/data_grid/dataGridAiButton.css.js';
 import * as PerfUI from '../../ui/legacy/components/perf_ui/perf_ui.js';
@@ -486,20 +485,21 @@ const UIStrings = {
    */
   resendableCopyOfRequest: 'Resendable copy of {PH1} request to {PH2}',
   /**
-   * @description Comment added before a generated fetch command, indicating which execution
-   * context the original request was sent from.
+   * @description Text of comment added before a generated fetch command, indicating which
+   * executioncontext the original request was sent from.
    * @example {top} PH1
    */
-  originallyCalledFromContext: '// Originally called from {PH1} context',
+  originallyCalledFromContext: 'Originally called from {PH1} context',
   /**
-   * @description Comment added before a generated fetch command, advising the user to select
-   * the execution context in the Console toolbar to resend from the same context.
+   * @description Text of comment added before a generated fetch command, advising the user
+   * to select the execution context in the Console toolbar to resend from the same context.
    */
-  selectExecutionContextInConsole: '// To resend from the same execution context, select it in the Console’s toolbar',
+  selectExecutionContextInConsole: 'To resend from the same execution context, select it in the Console’s toolbar',
   /**
-   * @description Comment added after a generated fetch command, inviting the user to edit before resending.
+   * @description Text of comment added after a generated fetch command, inviting the user
+   * to edit before resending.
    */
-  editAndEnterToResend: '// Make any edits, then ENTER to resend',
+  editAndEnterToResend: 'Make any edits, then ENTER to resend',
   /**
    * @description Text in Network Log View of the Network panel
    */
@@ -723,7 +723,7 @@ export class NetworkLogView extends NetworkLogViewBase implements
   readonly #networkOnlyThirdPartySetting: Common.Settings.Setting<boolean>;
   readonly #networkResourceTypeFiltersSetting: Common.Settings.Setting<Record<string, boolean>>;
   readonly #networkShowOptionsToGenerateHarWithSensitiveData: Common.Settings.Setting<boolean>;
-  readonly #createProgressIndicator: () => Common.Progress.Progress;
+  #createProgressIndicator: () => Common.Progress.Progress;
   readonly #networkLogLargeRowsSetting: Common.Settings.Setting<boolean>;
   #rowHeight: number;
   readonly #timeCalculator: NetworkTimeCalculator.NetworkTransferTimeCalculator;
@@ -769,13 +769,18 @@ export class NetworkLogView extends NetworkLogViewBase implements
   // Accessed in web_tests / legacy_test_runner.
   // eslint-disable-next-line @devtools/prefer-private-class-members
   private dataGrid: DataGrid.SortableDataGrid.SortableDataGrid<NetworkNode>;
-  readonly #filterBar: UI.FilterBar.FilterBar;
+  #filterBar: UI.FilterBar.FilterBar|null = null;
   readonly #textFilterSetting: Common.Settings.Setting<string>;
   #networkRequestToNode: WeakMap<SDK.NetworkRequest.NetworkRequest, NetworkRequestNode>;
+  #compactMode?: boolean;
 
+  constructor(element?: HTMLElement);
   constructor(filterBar: UI.FilterBar.FilterBar, createProgressIndicator: () => Common.Progress.Progress,
-              networkLogLargeRowsSetting: Common.Settings.Setting<boolean>, view: View = DEFAULT_VIEW) {
-    super();
+              networkLogLargeRowsSetting: Common.Settings.Setting<boolean>, view?: View);
+  constructor(filterBarOrElement?: UI.FilterBar.FilterBar|HTMLElement,
+              createProgressIndicator?: () => Common.Progress.Progress,
+              networkLogLargeRowsSetting?: Common.Settings.Setting<boolean>, view: View = DEFAULT_VIEW) {
+    super(filterBarOrElement instanceof HTMLElement ? filterBarOrElement : undefined);
     this.#view = view;
     this.setMinimumSize(50, 64);
 
@@ -797,8 +802,9 @@ export class NetworkLogView extends NetworkLogViewBase implements
     this.#networkShowOptionsToGenerateHarWithSensitiveData = Common.Settings.Settings.instance().resolve(
         Settings.NetworkSettings.showOptionsToGenerateHarWithSensitiveDataSettingDescriptor);
 
-    this.#createProgressIndicator = createProgressIndicator;
-    this.#networkLogLargeRowsSetting = networkLogLargeRowsSetting;
+    this.#createProgressIndicator = createProgressIndicator ?? (() => new Common.Progress.Progress());
+    this.#networkLogLargeRowsSetting = networkLogLargeRowsSetting ??
+        Common.Settings.Settings.instance().createSetting('network-log-large-rows', false);
     this.#networkLogLargeRowsSetting.addChangeListener(updateRowHeight.bind(this), this);
 
     function updateRowHeight(this: NetworkLogView): void {
@@ -811,8 +817,8 @@ export class NetworkLogView extends NetworkLogViewBase implements
     this.#durationCalculator = new NetworkTimeCalculator.NetworkTransferDurationCalculator();
     this.#calculator = this.#timeCalculator;
 
-    this.#columns =
-        new NetworkLogViewColumns(this, this.#timeCalculator, this.#durationCalculator, networkLogLargeRowsSetting);
+    this.#columns = new NetworkLogViewColumns(this, this.#timeCalculator, this.#durationCalculator,
+                                              this.#networkLogLargeRowsSetting);
 
     this.staleRequests = new Set();
     this.#mainRequestLoadTime = -1;
@@ -848,15 +854,12 @@ export class NetworkLogView extends NetworkLogViewBase implements
 
     this.#textFilterUI = new UI.FilterBar.TextFilterUI();
     this.#textFilterUI.addEventListener(UI.FilterBar.FilterUIEvents.FILTER_CHANGED, this.#filterChanged, this);
-    filterBar.addFilter(this.#textFilterUI);
 
     this.#invertFilterUI = new UI.FilterBar.CheckboxFilterUI(i18nString(UIStrings.invertFilter), true,
                                                              this.#networkInvertFilterSetting, 'invert-filter');
     this.#invertFilterUI.addEventListener(UI.FilterBar.FilterUIEvents.FILTER_CHANGED, this.#filterChanged.bind(this),
                                           this);
     UI.Tooltip.Tooltip.install(this.#invertFilterUI.element(), i18nString(UIStrings.invertsFilter));
-    filterBar.addFilter(this.#invertFilterUI);
-    filterBar.addDivider();
 
     const filterItems =
         Object.entries(Common.ResourceType.resourceCategories).map(([key, category]) => ({
@@ -868,14 +871,12 @@ export class NetworkLogView extends NetworkLogViewBase implements
                                                                    }));
     this.#moreFiltersDropDownUI = new MoreFiltersDropDownUI();
     this.#moreFiltersDropDownUI.addEventListener(UI.FilterBar.FilterUIEvents.FILTER_CHANGED, this.#filterChanged, this);
-    filterBar.addFilter(this.#moreFiltersDropDownUI);
 
     this.resourceCategoryFilterUI =
         new UI.FilterBar.NamedBitSetFilterUI(filterItems, this.#networkResourceTypeFiltersSetting);
     UI.ARIAUtils.setLabel(this.resourceCategoryFilterUI.element(), i18nString(UIStrings.requestTypesToInclude));
     this.resourceCategoryFilterUI.addEventListener(UI.FilterBar.FilterUIEvents.FILTER_CHANGED,
                                                    this.#filterChanged.bind(this), this);
-    filterBar.addFilter(this.resourceCategoryFilterUI);
 
     this.#filterParser = new TextUtils.TextUtils.FilterParser(searchKeys);
     this.#suggestionBuilder =
@@ -885,8 +886,9 @@ export class NetworkLogView extends NetworkLogViewBase implements
     this.dataGrid = this.#columns.dataGrid();
     this.#setupDataGrid();
     this.#columns.sortByCurrentColumn();
-    filterBar.filterButton().addEventListener(
-        UI.Toolbar.ToolbarButton.Events.CLICK, this.dataGrid.scheduleUpdate.bind(this.dataGrid, true /* isFromUser */));
+    if (filterBarOrElement instanceof UI.FilterBar.FilterBar) {
+      this.filterBar = filterBarOrElement;
+    }
 
     new UI.DropTarget.DropTarget(this.element, [UI.DropTarget.Type.File], i18nString(UIStrings.dropHarFilesHere),
                                  this.#handleDrop.bind(this));
@@ -908,8 +910,6 @@ export class NetworkLogView extends NetworkLogViewBase implements
     Common.Settings.Settings.instance()
         .resolve(Settings.NetworkSettings.groupByFrameSettingDescriptor)
         .addChangeListener(() => this.#updateGroupByFrame());
-
-    this.#filterBar = filterBar;
 
     this.#textFilterSetting = Common.Settings.Settings.instance().createSetting('network-text-filter', '');
     if (this.#textFilterSetting.get()) {
@@ -953,6 +953,41 @@ export class NetworkLogView extends NetworkLogViewBase implements
         this.contentElement,
     );
     this.#columns.updateWaterfallScroller();
+  }
+
+  set filterBar(filterBar: UI.FilterBar.FilterBar|undefined) {
+    if (!filterBar || this.#filterBar === filterBar) {
+      return;
+    }
+    this.#filterBar = filterBar;
+    filterBar.clear();
+    filterBar.addFilter(this.#textFilterUI);
+    filterBar.addFilter(this.#invertFilterUI);
+    filterBar.addDivider();
+    if (this.#moreFiltersDropDownUI) {
+      filterBar.addFilter(this.#moreFiltersDropDownUI);
+    }
+    filterBar.addFilter(this.resourceCategoryFilterUI);
+    filterBar.filterButton().addEventListener(UI.Toolbar.ToolbarButton.Events.CLICK,
+                                              this.dataGrid.scheduleUpdate.bind(this.dataGrid, true /* isFromUser */));
+  }
+
+  set createProgressIndicator(createProgressIndicator: () => Common.Progress.Progress) {
+    this.#createProgressIndicator = createProgressIndicator;
+  }
+
+  set recordingState(recording: boolean) {
+    if (this.recording !== recording) {
+      this.setRecording(recording);
+    }
+  }
+
+  set compactMode(compact: boolean) {
+    if (this.#compactMode === compact) {
+      return;
+    }
+    this.#compactMode = compact;
+    this.switchViewMode(!compact);
   }
 
   #updateGroupByFrame(): void {
@@ -1105,7 +1140,7 @@ export class NetworkLogView extends NetworkLogViewBase implements
   }
 
   static #requestSizeLargerThanFilter(value: number, request: SDK.NetworkRequest.NetworkRequest): boolean {
-    return request.transferSize >= value;
+    return request.transferSize > value;
   }
 
   static #statusCodeFilter(value: string, request: SDK.NetworkRequest.NetworkRequest): boolean {
@@ -1491,6 +1526,8 @@ export class NetworkLogView extends NetworkLogViewBase implements
     this.requestUpdate();
   }
 
+  #refreshFrameId: number|null = null;
+
   scheduleRefresh(): void {
     if (this.#needsRefresh) {
       return;
@@ -1498,8 +1535,11 @@ export class NetworkLogView extends NetworkLogViewBase implements
 
     this.#needsRefresh = true;
 
-    if (this.isShowing()) {
-      void RenderCoordinator.write('NetworkLogView.render', this.refresh.bind(this));
+    if (this.isShowing() && this.#refreshFrameId === null) {
+      this.#refreshFrameId = window.requestAnimationFrame(() => {
+        this.#refreshFrameId = null;
+        this.refresh();
+      });
     }
   }
 
@@ -1591,6 +1631,10 @@ export class NetworkLogView extends NetworkLogViewBase implements
 
   override willHide(): void {
     super.willHide();
+    if (this.#refreshFrameId !== null) {
+      window.cancelAnimationFrame(this.#refreshFrameId);
+      this.#refreshFrameId = null;
+    }
     this.#columns.willHide();
   }
 
@@ -1651,6 +1695,10 @@ export class NetworkLogView extends NetworkLogViewBase implements
   // Accessed in web_tests / legacy_test_runner.
   // eslint-disable-next-line @devtools/prefer-private-class-members
   private refresh(): void {
+    if (this.#refreshFrameId !== null) {
+      window.cancelAnimationFrame(this.#refreshFrameId);
+      this.#refreshFrameId = null;
+    }
     this.#needsRefresh = false;
 
     this.removeAllNodeHighlights();
@@ -1900,7 +1948,7 @@ export class NetworkLogView extends NetworkLogViewBase implements
   handleContextMenuForRequest(contextMenu: UI.ContextMenu.ContextMenu, request: SDK.NetworkRequest.NetworkRequest):
       void {
     contextMenu.appendApplicableItems(request);
-    const filtered = this.#filterBar.hasActiveFilter();
+    const filtered = this.#filterBar?.hasActiveFilter() ?? false;
     const copyMenu = contextMenu.clipboardSection().appendSubMenuItem(i18nString(UIStrings.copy), false, 'copy');
     if (request) {
       const openAiAssistanceId = 'drjones.network-panel-context';
@@ -2224,13 +2272,13 @@ export class NetworkLogView extends NetworkLogViewBase implements
     // Prepend execution context guidance comments
     const contextDescription = NetworkRequestNode.getExecutionContextDescription(request);
     if (contextDescription) {
-      const contextComments = i18nString(UIStrings.originallyCalledFromContext, {PH1: contextDescription}) + '\n' +
-          i18nString(UIStrings.selectExecutionContextInConsole) + '\n';
+      const contextComments = '// ' + i18nString(UIStrings.originallyCalledFromContext, {PH1: contextDescription}) +
+          '\n// ' + i18nString(UIStrings.selectExecutionContextInConsole) + '\n';
       fetchCommand = contextComments + fetchCommand;
     }
 
     // Append invitation to edit before resending
-    fetchCommand += '\n' + i18nString(UIStrings.editAndEnterToResend);
+    fetchCommand += '\n// ' + i18nString(UIStrings.editAndEnterToResend);
 
     // Step 3: Show the console drawer (without switching away from network panel)
     UI.InspectorView.InspectorView.instance().showDrawer({focus: false, hasTargetDrawer: true});

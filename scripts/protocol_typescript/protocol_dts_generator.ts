@@ -9,9 +9,10 @@
  * Usage:
  *   node protocol_dts_generator.ts --output-dir <dir> <protocol.json>...
  *
- * Writes protocol.ts, protocol-mapping.d.ts and protocol-proxy-api.d.ts into
- * <dir> from the domains of the given PDL-derived protocol JSON files. The
- * command line matches the copy of this script in Chromium
+ * Writes protocol.ts, protocol-mapping.d.ts, protocol-proxy-api.d.ts,
+ * InspectorBackendCommands.ts and InspectorBackendMetadata.ts into <dir> from
+ * the domains of the given PDL-derived protocol JSON files. The command line
+ * matches the copy of this script in Chromium
  * (third_party/blink/public/devtools_protocol/scripts).
  */
 import * as fs from 'node:fs';
@@ -20,7 +21,34 @@ import {parseArgs} from 'node:util';
 
 import type {Protocol, ProtocolSchema} from './protocol_schema.js';
 
-const removedDomains = new Set(['Console']);
+// Allowlist of CDP domains generated for DevTools. Only domains actively used
+// by DevTools are included so that unused or deprecated domains (e.g. Console)
+// are not emitted. Keep sorted.
+const includedDomains = new Set([
+  'Accessibility', 'Ads',
+  'Animation',     'Audits',
+  'Autofill',      'BackgroundService',
+  'Browser',       'CSS',
+  'CacheStorage',  'CrashReportContext',
+  'DOM',           'DOMDebugger',
+  'DOMSnapshot',   'DOMStorage',
+  'Debugger',      'DeviceOrientation',
+  'Emulation',     'EventBreakpoints',
+  'Extensions',    'Fetch',
+  'HeapProfiler',  'IO',
+  'IndexedDB',     'Input',
+  'Inspector',     'LayerTree',
+  'Log',           'Media',
+  'Memory',        'Network',
+  'Overlay',       'Page',
+  'Performance',   'Preload',
+  'Profiler',      'Runtime',
+  'Security',      'ServiceWorker',
+  'Storage',       'SystemInfo',
+  'Target',        'Tracing',
+  'WebAudio',      'WebAuthn',
+  'WebMCP',
+]);
 
 let numIndents = 0;
 let emitStr = '';
@@ -186,7 +214,6 @@ const emitEnum = (enumName: string, enumValues: string[]) => {
   emitCloseBlock();
 };
 
-// This is straight-up adopted from fix_camel_case in code_generator_frontend.py.
 const fixCamelCase = (name: string): string => {
   let prefix = '';
   let result = name;
@@ -450,6 +477,237 @@ const emitApi = (moduleName: string, protocolModuleName: string, domains: Protoc
   emitLine('export = ProtocolProxyApi;');
 };
 
+const toRawJsType = (jsonType: string): string => {
+  switch (jsonType) {
+    case 'boolean':
+      return 'boolean';
+    case 'string':
+    case 'binary':
+      return 'string';
+    case 'array':
+      return 'array';
+    case 'object':
+      return 'object';
+    case 'integer':
+    case 'number':
+      return 'number';
+    case 'any':
+      return 'any';
+    default:
+      throw new Error(`Unknown protocol type: ${jsonType}`);
+  }
+};
+
+const buildRawTypeMap = (domains: Protocol.Domain[]): Map<string, Map<string, string>> => {
+  const typeMap = new Map<string, Map<string, string>>();
+  for (const domain of domains) {
+    const domainTypes = new Map<string, string>();
+    typeMap.set(domain.domain, domainTypes);
+    for (const type of domain.types ?? []) {
+      domainTypes.set(type.id, toRawJsType(type.type));
+    }
+  }
+  return typeMap;
+};
+
+const resolveRawJsType = (
+    param: Protocol.ProtocolType,
+    scopeDomain: string,
+    typeMap: Map<string, Map<string, string>>,
+    ): string => {
+  if ('$ref' in param) {
+    const dotIndex = param.$ref.indexOf('.');
+    const domainName = dotIndex === -1 ? scopeDomain : param.$ref.slice(0, dotIndex);
+    const typeName = dotIndex === -1 ? param.$ref : param.$ref.slice(dotIndex + 1);
+    const rawType = typeMap.get(domainName)?.get(typeName);
+    if (!rawType) {
+      throw new Error(`Unknown protocol $ref: ${domainName}.${typeName}`);
+    }
+    return rawType;
+  }
+  return toRawJsType(param.type);
+};
+
+const formatBackendDescription = (description = ''): string => {
+  return description.replace(/\r\n|\r|\n/g, ' ');
+};
+
+const qualifyTypeRef = (ref: string, domainName: string): string => {
+  return ref.includes('.') ? ref : `${domainName}.${ref}`;
+};
+
+const emitBackendEnum = (enumName: string, values: string[]) => {
+  const members = values.map(value => `${fixCamelCase(value)}: ${JSON.stringify(value)}`).join(', ');
+  emitLine(`inspectorBackend.registerEnum(${JSON.stringify(enumName)}, {${members}});`);
+};
+
+const convertBackendParameter = (
+    param: Protocol.PropertyType|Protocol.DomainType,
+    domainName: string,
+    enumName: string|null,
+    typeMap: Map<string, Map<string, string>>,
+    ): string => {
+  const name = 'name' in param ? param.name : param.id;
+  const description = formatBackendDescription(param.description);
+  const jsBindType = resolveRawJsType(param, domainName, typeMap);
+
+  let typeRef: string|null = '$ref' in param ? qualifyTypeRef(param.$ref, domainName) : null;
+  if (jsBindType === 'array' && 'items' in param && param.items) {
+    if ('$ref' in param.items) {
+      typeRef = qualifyTypeRef(param.items.$ref, domainName);
+    } else if ('type' in param.items) {
+      typeRef = param.items.type;
+    }
+  }
+  if (isPropertyInlineEnum(param) && enumName) {
+    typeRef = enumName;
+  }
+
+  return JSON.stringify({
+    name,
+    type: jsBindType,
+    optional: Boolean('optional' in param && param.optional),
+    description,
+    typeRef,
+  });
+};
+
+const emitInspectorBackendCommands = (domains: Protocol.Domain[]) => {
+  emitLine('// Copyright 2020 The Chromium Authors');
+  emitLine('// Use of this source code is governed by a BSD-style license that can be');
+  emitLine('// found in the LICENSE file.');
+  emitLine('// File is generated by scripts/protocol_typescript/protocol_dts_generator.ts');
+  emitLine();
+  emitLine();
+  emitLine('export interface InspectorBackendAPI {');
+  emitLine('  registerCommand(command: string): void;');
+  emitLine('  registerEnum(type: string, values: Record<string, string>): void;');
+  emitLine('  registerEvent(event: string, params: string[]): void;');
+  emitLine('}');
+  emitLine();
+  emitLine('export function registerCommands(inspectorBackend: InspectorBackendAPI): void {');
+  emitLine();
+  emitLine();
+
+  for (const domain of domains) {
+    const domainName = domain.domain;
+    emitLine(`// ${domainName}.`);
+
+    for (const type of domain.types ?? []) {
+      if (type.type === 'string' && type.enum) {
+        emitBackendEnum(`${domainName}.${type.id}`, type.enum);
+      } else if (type.type === 'object') {
+        for (const prop of type.properties ?? []) {
+          if (isPropertyInlineEnum(prop)) {
+            emitBackendEnum(
+                `${domainName}.${type.id}${toTitleCase(prop.name)}`,
+                (prop as Protocol.StringType).enum ?? [],
+            );
+          }
+        }
+      }
+    }
+
+    for (const event of domain.events ?? []) {
+      for (const param of event.parameters ?? []) {
+        if (isPropertyInlineEnum(param)) {
+          emitBackendEnum(
+              `${domainName}.${toTitleCase(event.name)}Event${toTitleCase(param.name)}`,
+              (param as Protocol.StringType).enum ?? [],
+          );
+        }
+      }
+      const eventParams = JSON.stringify((event.parameters ?? []).map(param => param.name));
+      emitLine(`inspectorBackend.registerEvent(${JSON.stringify(`${domainName}.${event.name}`)}, ${eventParams});`);
+    }
+
+    for (const command of domain.commands ?? []) {
+      for (const param of command.parameters ?? []) {
+        if (isPropertyInlineEnum(param)) {
+          const enumName = `${domainName}.${toTitleCase(command.name)}Request${toTitleCase(param.name)}`;
+          emitBackendEnum(enumName, (param as Protocol.StringType).enum ?? []);
+        }
+      }
+      emitLine(`inspectorBackend.registerCommand(${JSON.stringify(`${domainName}.${command.name}`)});`);
+    }
+
+    emitLine();
+  }
+
+  emitLine('}');
+};
+
+const emitInspectorBackendMetadata = (domains: Protocol.Domain[], allDomains: Protocol.Domain[]) => {
+  const typeMap = buildRawTypeMap(allDomains);
+
+  emitLine('// Copyright 2026 The Chromium Authors');
+  emitLine('// Use of this source code is governed by a BSD-style license that can be');
+  emitLine('// found in the LICENSE file.');
+  emitLine('// File is generated by scripts/protocol_typescript/protocol_dts_generator.ts');
+  emitLine();
+  emitLine();
+  emitLine('export interface CommandParameter {');
+  emitLine('  name: string;');
+  emitLine('  type: string;');
+  emitLine('  optional: boolean;');
+  emitLine('  description: string;');
+  emitLine('  typeRef: string|null;');
+  emitLine('}');
+  emitLine();
+  emitLine('export interface CommandMetadata {');
+  emitLine('  parameters: CommandParameter[];');
+  emitLine('  description: string;');
+  emitLine('  replyArgs: string[];');
+  emitLine('}');
+  emitLine();
+  emitLine('export interface ProtocolMetadata {');
+  emitLine('  commands: Map<string, CommandMetadata>;');
+  emitLine('  types: Map<string, CommandParameter[]>;');
+  emitLine('}');
+  emitLine();
+  emitOpenBlock('export function getProtocolMetadata(): ProtocolMetadata');
+  emitLine('const commands = new Map<string, CommandMetadata>();');
+  emitLine('const types = new Map<string, CommandParameter[]>();');
+  emitLine();
+
+  for (const domain of domains) {
+    const domainName = domain.domain;
+    emitLine(`// ${domainName}.`);
+
+    for (const command of domain.commands ?? []) {
+      const cmdParams: string[] = [];
+      for (const param of command.parameters ?? []) {
+        let enumName: string|null = null;
+        if (isPropertyInlineEnum(param)) {
+          enumName = `${domainName}.${toTitleCase(command.name)}Request${toTitleCase(param.name)}`;
+        }
+        cmdParams.push(convertBackendParameter(param, domainName, enumName, typeMap));
+      }
+      const replyArgs = JSON.stringify((command.returns ?? []).map(ret => ret.name));
+      const description = JSON.stringify(formatBackendDescription(command.description));
+      emitLine(
+          `commands.set(${JSON.stringify(`${domainName}.${command.name}`)}, {parameters: [${
+              cmdParams.join(', ')}], replyArgs: ${replyArgs}, description: ${description}});`,
+      );
+    }
+
+    for (const type of domain.types ?? []) {
+      if (type.type === 'object' && type.properties) {
+        const props = type.properties.map(prop => convertBackendParameter(prop, domainName, null, typeMap));
+        emitLine(`types.set(${JSON.stringify(`${domainName}.${type.id}`)}, [${props.join(', ')}]);`);
+      } else if (type.type === 'array') {
+        const param = convertBackendParameter(type, domainName, null, typeMap);
+        emitLine(`types.set(${JSON.stringify(`${domainName}.${type.id}`)}, [${param}]);`);
+      }
+    }
+
+    emitLine();
+  }
+
+  emitLine('return {commands, types};');
+  emitCloseBlock();
+};
+
 const flushEmitToFile = (path: string) => {
   fs.writeFileSync(path, emitStr, {encoding: 'utf-8'});
   numIndents = 0;
@@ -480,10 +738,12 @@ const parseCliArgs = (argv: string[]) => {
 const main = () => {
   const {outputDir, protocolFiles} = parseCliArgs(process.argv.slice(2));
 
+  const allDomains: Protocol.Domain[] = [];
   const protocolDomains: Protocol.Domain[] = [];
   for (const file of protocolFiles) {
     const protocol = JSON.parse(fs.readFileSync(file, 'utf-8')) as ProtocolSchema;
-    protocolDomains.push(...protocol.domains.filter(({domain}) => !removedDomains.has(domain)));
+    allDomains.push(...protocol.domains);
+    protocolDomains.push(...protocol.domains.filter(({domain}) => includedDomains.has(domain)));
   }
 
   fs.mkdirSync(outputDir, {recursive: true});
@@ -502,6 +762,14 @@ const main = () => {
   const apiModuleName = 'ProtocolProxyApi';
   emitApi(apiModuleName, protocolModuleName, protocolDomains);
   flushEmitToFile(destApiFilePath);
+
+  const destBackendCommandsFilePath = path.join(outputDir, 'InspectorBackendCommands.ts');
+  emitInspectorBackendCommands(protocolDomains);
+  flushEmitToFile(destBackendCommandsFilePath);
+
+  const destBackendMetadataFilePath = path.join(outputDir, 'InspectorBackendMetadata.ts');
+  emitInspectorBackendMetadata(protocolDomains, allDomains);
+  flushEmitToFile(destBackendMetadataFilePath);
 };
 
 main();

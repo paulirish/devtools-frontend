@@ -12,6 +12,7 @@ devtools_foundation_module("elements") {
     "ChangeTrackingUtils.ts",
     "DOMChanges.ts",
     "ElementUpdateRecord.ts",
+    "NodeComputedStyles.ts",
     "StyleChanges.ts",
   ]
 
@@ -23,7 +24,7 @@ devtools_foundation_module("elements") {
   ]
 }
 
-devtools_entrypoint("bundle") {
+devtools_foundation_entrypoint("bundle") {
   entrypoint = "elements.ts"
 
   ts_deps = [ ":elements" ]
@@ -32,6 +33,7 @@ devtools_entrypoint("bundle") {
     ":*",
     "../*",
     "../../foundation/*",
+    "../../panels/ai_assistance/*",
     "../../panels/elements/*",
     "../../testing/*",
   ]

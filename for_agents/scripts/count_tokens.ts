@@ -1,13 +1,10 @@
-/**
- * @license
- * Copyright 2026 Google LLC
- * SPDX-License-Identifier: Apache-2.0
- */
-
-import {readFileSync} from 'node:fs';
-import {parseArgs} from 'node:util';
+// Copyright 2026 The Chromium Authors
+// Use of this source code is governed by a BSD-style license that can be
+// found in the LICENSE file.
 
 import {GoogleGenAI} from '@google/genai';
+import {readFileSync} from 'node:fs';
+import {parseArgs} from 'node:util';
 
 // Keep v1beta so preview and -latest models passed via --model work on v3.
 const ai = new GoogleGenAI({

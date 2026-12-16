@@ -3,6 +3,8 @@
 // found in the LICENSE file.
 
 import * as childProcess from 'node:child_process';
+import * as fs from 'node:fs';
+import * as path from 'node:path';
 import {stripVTControlCharacters} from 'node:util';
 
 export type SuiteName = 'api'|'unit'|'node-unit'|'e2e'|'for-agents'|'ai-evals'|'perf'|'scripts';
@@ -49,6 +51,34 @@ export function shouldIncludeFrontendInNode(options: FrontendNodeRoutingOptions)
 }
 
 /**
+ * Returns the default repository-relative test paths when `./dt test` runs
+ * without explicit positional arguments or `--changed`.
+ *
+ * Under `--node-unit-tests`, omits `test/e2e` so bare invocations do not start
+ * the E2E suite.
+ */
+export function defaultTestPaths(options: {nodeUnitTests: boolean}): readonly string[] {
+  return options.nodeUnitTests ? ['front_end'] : ['front_end', 'test/e2e'];
+}
+
+/**
+ * Returns whether a test suite is active for the given runner flags.
+ *
+ * `--node-unit-tests` disables browser-backed `front_end` suites (`unit` and
+ * `api`) while keeping `node-unit` (and `scripts` under `--changed`) active.
+ * `--changed` restricts execution to `FAST_CHANGED_SUITES`.
+ */
+export function isSuiteActive(suiteName: SuiteName, options: {nodeUnitTests: boolean, changed: boolean}): boolean {
+  if (options.nodeUnitTests && (suiteName === 'unit' || suiteName === 'api')) {
+    return false;
+  }
+  if (options.changed && !FAST_CHANGED_SUITES.has(suiteName)) {
+    return false;
+  }
+  return true;
+}
+
+/**
  * Controls how `test/run.ts` handles a test file (passed on the CLI or discovered by
  * `--changed`, as opposed to a glob expansion like `front_end/**\/*.test.ts`) that does not
  * belong to any active suite.
@@ -88,6 +118,13 @@ export function isHarnessFixturePath(repoRelPath: string): boolean {
 }
 
 /**
+ * Returns whether a repository-relative POSIX path is a Node-only `front_end/` property test.
+ */
+export function isFrontendPropertyTestPath(repoRelPath: string): boolean {
+  return repoRelPath.startsWith('front_end/') && repoRelPath.endsWith('.property.test.ts');
+}
+
+/**
  * Builds the unmatched-test handling policy for a test runner invocation based on
  * `--changed` discovery mode and the LUCI CI environment.
  */
@@ -108,12 +145,13 @@ export function buildUnmatchedTestPolicy(options: {changed: boolean, isLuci: boo
 export function classifyUnmatchedTest(input: {
   repoRelPath: string,
   matchesExcludedSuite: boolean,
+  nodeUnitEnabled: boolean,
   policy: UnmatchedTestPolicy,
 }): {kind: 'skip'}|{
   kind: 'warn'|'error', message: string,
 }
 {
-  const {repoRelPath, matchesExcludedSuite, policy} = input;
+  const {repoRelPath, matchesExcludedSuite, nodeUnitEnabled, policy} = input;
   if (isHarnessFixturePath(repoRelPath)) {
     return {
       kind: 'error',
@@ -121,13 +159,15 @@ export function classifyUnmatchedTest(input: {
           repoRelPath}' is a test harness fixture driven by scripts/test_harness.py and is not run by ./dt test.`,
     };
   }
-  if (matchesExcludedSuite) {
+  const isExcluded = matchesExcludedSuite || (!nodeUnitEnabled && isFrontendPropertyTestPath(repoRelPath));
+  if (isExcluded) {
     if (policy.excludedSuite === 'skip') {
       return {kind: 'skip'};
     }
     return {
       kind: 'error',
-      message: `Test '${repoRelPath}' belongs to a suite not enabled under --node-unit-tests.`,
+      message: `Test '${
+          repoRelPath}' belongs to a suite not enabled by the current flags (use --node-unit-tests for Node-only tests, or omit it for Karma tests).`,
     };
   }
   if (policy.unwiredTest === 'warn') {
@@ -196,6 +236,57 @@ export function discoverChangedFiles(rootDir: string, baseRef?: string): string[
  */
 export function isCandidateTestFile(repoRelPath: string): boolean {
   return repoRelPath.endsWith('.test.ts') || repoRelPath.endsWith('.test.js') || repoRelPath.endsWith('.test.api.ts');
+}
+
+function siblingTestPaths(repoRelPath: string): string[] {
+  if (repoRelPath.endsWith('.ts') && !repoRelPath.endsWith('.d.ts')) {
+    return [`${repoRelPath.slice(0, -3)}.test.ts`];
+  }
+  if (repoRelPath.endsWith('.js') && !repoRelPath.endsWith('.css.js')) {
+    const stem = repoRelPath.slice(0, -3);
+    return [`${stem}.test.ts`, `${stem}.test.js`];
+  }
+  return [];
+}
+
+function readDirEntries(dir: string, cache: Map<string, Set<string>>): Set<string> {
+  let entries = cache.get(dir);
+  if (!entries) {
+    try {
+      entries = new Set(fs.readdirSync(dir));
+    } catch (error: unknown) {
+      if (error instanceof Error && 'code' in error && (error.code === 'ENOENT' || error.code === 'ENOTDIR')) {
+        entries = new Set();
+      } else {
+        throw error;
+      }
+    }
+    cache.set(dir, entries);
+  }
+  return entries;
+}
+
+/**
+ * Resolves repo-relative changed file paths to candidate test files, including
+ * changed test files directly and existing exact-case sibling `*.test.ts` /
+ * `*.test.js` files for modified `.ts` and `.js` production files.
+ */
+export function resolveChangedTestFiles(rootDir: string, changedFiles: readonly string[]): string[] {
+  const resolved = new Set<string>();
+  const dirCache = new Map<string, Set<string>>();
+  for (const relPath of changedFiles) {
+    if (isCandidateTestFile(relPath)) {
+      resolved.add(relPath);
+      continue;
+    }
+    for (const sibling of siblingTestPaths(relPath)) {
+      const siblingPath = path.join(rootDir, sibling);
+      if (readDirEntries(path.dirname(siblingPath), dirCache).has(path.basename(siblingPath))) {
+        resolved.add(sibling);
+      }
+    }
+  }
+  return Array.from(resolved).sort();
 }
 
 /**

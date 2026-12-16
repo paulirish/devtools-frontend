@@ -1,0 +1,33 @@
+# Copyright 2026 The Chromium Authors
+# Use of this source code is governed by a BSD-style license that can be
+# found in the LICENSE file.
+
+import("../../for_agents.gni")
+
+for_agents_module("telemetry") {
+  sources = [
+    "ClearcutLogger.ts",
+    "WatchdogClient.ts",
+    "flagUtils.ts",
+    "metricsRegistry.ts",
+    "persistence.ts",
+    "transformation.ts",
+  ]
+
+  ts_deps = [
+    ":types",
+    "../config",
+    "../daemon:utils",
+    "../third_party",
+    "../tools:definition",
+    "../utils",
+    "watchdog",
+  ]
+}
+
+for_agents_module("types") {
+  sources = [
+    "errors.ts",
+    "types.ts",
+  ]
+}

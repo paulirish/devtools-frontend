@@ -4428,3 +4428,319 @@ describe('ExtensionServer.removeInstance', () => {
     assert.notStrictEqual(server2, server1);
   });
 });
+
+describe('network HAR, onRequestFinished, and getContent', () => {
+  const context = setupDevtoolsExtensionHooks();
+  const baseUrl = 'http://example.com/devtools/extensions/resources';
+  const requestToManager = new Map<SDK.NetworkRequest.NetworkRequest, SDK.NetworkManager.NetworkManager>();
+
+  let target: SDK.Target.Target;
+  let networkManager: SDK.NetworkManager.NetworkManager;
+  const frameId = 'frame-id' as Protocol.Page.FrameId;
+
+  function emitFinishedRequest(options: {
+    id: string,
+    url: string,
+    resourceType: Common.ResourceType.ResourceType,
+    mimeType: string,
+    statusCode: number,
+    failed?: boolean,
+    contentData?: TextUtils.ContentData.ContentData|(() => Promise<TextUtils.ContentData.ContentDataOrError>),
+  }): SDK.NetworkRequest.NetworkRequest {
+    const request = createNetworkRequest({
+      requestId: options.id as Protocol.Network.RequestId,
+      url: urlString`${options.url}`,
+      documentURL: urlString`${baseUrl}/extensions-network.html`,
+      frameId,
+      resourceType: options.resourceType,
+      mimeType: options.mimeType,
+      statusCode: options.statusCode,
+      failed: options.failed,
+      finished: true,
+      contentData: options.contentData,
+    });
+    requestToManager.set(request, networkManager);
+    networkManager.dispatchEventToListeners(SDK.NetworkManager.Events.RequestStarted, {request, originalRequest: null});
+    networkManager.dispatchEventToListeners(SDK.NetworkManager.Events.RequestFinished, request);
+    return request;
+  }
+
+  beforeEach(() => {
+    requestToManager.clear();
+    sinon.stub(SDK.NetworkManager.NetworkManager, 'forRequest')
+        .callsFake(request => requestToManager.get(request) || null);
+
+    target = getBackend(context).createTarget({id: 'target' as Protocol.Target.TargetID});
+    target.setInspectedURL(urlString`${baseUrl}/extensions-network.html`);
+    const manager = target.model(SDK.NetworkManager.NetworkManager);
+    assert.exists(manager);
+    networkManager = manager;
+  });
+
+  it('returns HAR entries across resource types without leaking internal _requestId', async () => {
+    emitFinishedRequest({
+      id: 'req-doc',
+      url: `${baseUrl}/extensions-network.html`,
+      resourceType: Common.ResourceType.resourceTypes.Document,
+      mimeType: 'text/html',
+      statusCode: 200,
+    });
+    emitFinishedRequest({
+      id: 'req-css',
+      url: `${baseUrl}/audits-style1.css`,
+      resourceType: Common.ResourceType.resourceTypes.Stylesheet,
+      mimeType: 'text/css',
+      statusCode: 200,
+    });
+    emitFinishedRequest({
+      id: 'req-font',
+      url: `${baseUrl}/Ahem.ttf`,
+      resourceType: Common.ResourceType.resourceTypes.Font,
+      mimeType: 'font/ttf',
+      statusCode: 200,
+    });
+    emitFinishedRequest({
+      id: 'req-img',
+      url: `${baseUrl}/abe.png`,
+      resourceType: Common.ResourceType.resourceTypes.Image,
+      mimeType: 'image/png',
+      statusCode: 200,
+    });
+    emitFinishedRequest({
+      id: 'req-missing',
+      url: `${baseUrl}/missing-image.png`,
+      resourceType: Common.ResourceType.resourceTypes.Image,
+      mimeType: 'image/png',
+      statusCode: 404,
+      failed: true,
+    });
+    emitFinishedRequest({
+      id: 'req-xhr',
+      url: `${baseUrl}/extensions-network.html`,
+      resourceType: Common.ResourceType.resourceTypes.Fetch,
+      mimeType: 'text/html',
+      statusCode: 200,
+    });
+
+    const harLog = await context.chrome.devtools!.network.getHAR() as HAR.Log.LogDTO;
+    const urls = harLog.entries.map(entry => entry.request.url).sort();
+    assert.deepEqual(urls, [
+      `${baseUrl}/Ahem.ttf`,
+      `${baseUrl}/abe.png`,
+      `${baseUrl}/audits-style1.css`,
+      `${baseUrl}/extensions-network.html`,
+      `${baseUrl}/extensions-network.html`,
+      `${baseUrl}/missing-image.png`,
+    ]);
+    assert.strictEqual(
+        harLog.entries.find(entry => entry.request.url === `${baseUrl}/missing-image.png`)?.response.status, 404);
+    for (const entry of harLog.entries) {
+      assert.notProperty(entry, '_requestId');
+    }
+  });
+
+  it('delivers onRequestFinished with HAR payload and working getContent() for text, base64, and errors', async () => {
+    const finishedRequests: Array<HAR.Log.EntryDTO&Chrome.DevTools.Request> = [];
+    context.chrome.devtools!.network.onRequestFinished.addListener(
+        request => finishedRequests.push(request as unknown as HAR.Log.EntryDTO & Chrome.DevTools.Request));
+    await waitForFunction(() => PanelCommon.ExtensionServer.ExtensionServer.instance().hasSubscribers(
+                              Extensions.ExtensionAPI.PrivateAPI.Events.NetworkRequestFinished));
+
+    const cssText = '.some-style {\n    vertical-align: middle;\n}';
+    const pngBase64 =
+        'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
+
+    emitFinishedRequest({
+      id: 'req-css',
+      url: `${baseUrl}/audits-style1.css`,
+      resourceType: Common.ResourceType.resourceTypes.Stylesheet,
+      mimeType: 'text/css',
+      statusCode: 200,
+      contentData: new TextUtils.ContentData.ContentData(cssText, false, 'text/css'),
+    });
+    emitFinishedRequest({
+      id: 'req-png',
+      url: `${baseUrl}/abe.png`,
+      resourceType: Common.ResourceType.resourceTypes.Image,
+      mimeType: 'image/png',
+      statusCode: 200,
+      contentData: new TextUtils.ContentData.ContentData(pngBase64, true, 'image/png'),
+    });
+    emitFinishedRequest({
+      id: 'req-err',
+      url: `${baseUrl}/missing.txt`,
+      resourceType: Common.ResourceType.resourceTypes.XHR,
+      mimeType: 'text/plain',
+      statusCode: 404,
+      contentData: () => Promise.resolve({error: 'Load error'}),
+    });
+
+    await waitForFunction(() => finishedRequests.length === 3);
+
+    assert.deepEqual(finishedRequests.map(entry => entry.request.url),
+                     [`${baseUrl}/audits-style1.css`, `${baseUrl}/abe.png`, `${baseUrl}/missing.txt`]);
+    for (const entry of finishedRequests) {
+      assert.notProperty(entry, '_requestId');
+    }
+
+    assert.deepEqual(await finishedRequests[0].getContent(), {content: cssText, encoding: ''});
+    assert.deepEqual(await finishedRequests[1].getContent(), {content: pngBase64, encoding: 'base64'});
+    const pngCallback = await new Promise<[string, string]>(resolve => {
+      finishedRequests[1].getContent((content, encoding) => resolve([content, encoding]));
+    });
+    assert.deepEqual(pngCallback, [pngBase64, 'base64']);
+    const errorContent: unknown = await finishedRequests[2].getContent();
+    assert.deepEqual(errorContent, {content: null, encoding: ''});
+  });
+});
+
+describe('inspectedWindow.eval content script context', () => {
+  const context = setupDevtoolsExtensionHooks();
+  const inspectedUrl = urlString`http://example.com/index.html`;
+  const evaluatedCalls: Array<
+      Pick<Protocol.Runtime.EvaluateRequest, 'expression'|'uniqueContextId'|'returnByValue'|'includeCommandLineAPI'>> =
+      [];
+  let frame: SDK.ResourceTreeModel.ResourceTreeFrame;
+  let runtimeModel: SDK.RuntimeModel.RuntimeModel;
+
+  beforeEach(() => {
+    evaluatedCalls.length = 0;
+    const backend = getBackend(context);
+    const target = backend.createTarget({type: SDK.Target.Type.FRAME});
+    frame = getMainFrame(target, {url: inspectedUrl});
+    target.setInspectedURL(inspectedUrl);
+
+    const model = target.model(SDK.RuntimeModel.RuntimeModel);
+    assert.exists(model);
+    runtimeModel = model;
+
+    backend.cdpConnection.setSuccessHandler('Runtime.evaluate', params => {
+      evaluatedCalls.push({
+        expression: params.expression,
+        uniqueContextId: params.uniqueContextId,
+        returnByValue: params.returnByValue,
+        includeCommandLineAPI: params.includeCommandLineAPI,
+      });
+      if (params.expression === 'whereAmI' && params.uniqueContextId === 'main-world-context') {
+        return {result: {type: Protocol.Runtime.RemoteObjectType.String, value: 'main world'}};
+      }
+      if (params.expression === 'whereAmI' && params.uniqueContextId === 'content-script-context') {
+        return {result: {type: Protocol.Runtime.RemoteObjectType.String, value: 'brave new world'}};
+      }
+      return {result: {type: Protocol.Runtime.RemoteObjectType.Undefined}};
+    });
+  });
+
+  function evalInInspectedWindow(options?: {useContentScriptContext?: boolean}):
+      Promise<{value: unknown, isException: unknown}> {
+    return new Promise(resolve => {
+      const callback = (value: unknown, isException: unknown): void => resolve({value, isException});
+      if (options === undefined) {
+        context.chrome.devtools!.inspectedWindow.eval('whereAmI', callback);
+      } else {
+        context.chrome.devtools!.inspectedWindow.eval('whereAmI', options, callback);
+      }
+    });
+  }
+
+  describe('with content script context', () => {
+    beforeEach(() => {
+      runtimeModel.executionContextCreated({
+        id: 1 as Protocol.Runtime.ExecutionContextId,
+        origin: 'http://example.com',
+        name: '',
+        uniqueId: 'main-world-context',
+        auxData: {frameId: frame.id, isDefault: true},
+      });
+      runtimeModel.executionContextCreated({
+        id: 2 as Protocol.Runtime.ExecutionContextId,
+        origin: getExtensionOrigin(),
+        name: 'Content Script',
+        uniqueId: 'content-script-context',
+        auxData: {frameId: frame.id, isDefault: false},
+      });
+    });
+
+    it('evaluates in main world when options are omitted', async () => {
+      const result = await evalInInspectedWindow();
+      assert.deepEqual(result, {value: 'main world', isException: undefined});
+      assert.deepEqual(evaluatedCalls, [{
+                         expression: 'whereAmI',
+                         uniqueContextId: 'main-world-context',
+                         returnByValue: true,
+                         includeCommandLineAPI: true,
+                       }]);
+    });
+
+    it('evaluates in main world when useContentScriptContext is false', async () => {
+      const result = await evalInInspectedWindow({useContentScriptContext: false});
+      assert.deepEqual(result, {value: 'main world', isException: undefined});
+      assert.deepEqual(evaluatedCalls, [{
+                         expression: 'whereAmI',
+                         uniqueContextId: 'main-world-context',
+                         returnByValue: true,
+                         includeCommandLineAPI: true,
+                       }]);
+    });
+
+    it('evaluates in content script isolated world when useContentScriptContext is true', async () => {
+      const result = await evalInInspectedWindow({useContentScriptContext: true});
+      assert.deepEqual(result, {value: 'brave new world', isException: undefined});
+      assert.deepEqual(evaluatedCalls, [{
+                         expression: 'whereAmI',
+                         uniqueContextId: 'content-script-context',
+                         returnByValue: true,
+                         includeCommandLineAPI: true,
+                       }]);
+    });
+  });
+
+  describe('without matching content script context', () => {
+    const extensionOrigin = getExtensionOrigin();
+    expectConsoleLogs({
+      warn: [`The JavaScript context ${extensionOrigin} was not found in the frame ${inspectedUrl}`],
+      error: [`Extension server error: Object not found: ${extensionOrigin}`],
+    });
+
+    it('returns E_NOTFOUND when useContentScriptContext is true', async () => {
+      runtimeModel.executionContextCreated({
+        id: 1 as Protocol.Runtime.ExecutionContextId,
+        origin: extensionOrigin,
+        name: '',
+        uniqueId: 'default-extension-context',
+        auxData: {frameId: frame.id, isDefault: true},
+      });
+      runtimeModel.executionContextCreated({
+        id: 2 as Protocol.Runtime.ExecutionContextId,
+        origin: 'http://example.com',
+        name: 'Other Isolated Context',
+        uniqueId: 'other-origin-isolated-context',
+        auxData: {frameId: frame.id, isDefault: false},
+      });
+      runtimeModel.executionContextCreated({
+        id: 3 as Protocol.Runtime.ExecutionContextId,
+        origin: extensionOrigin,
+        name: 'Other Frame Isolated Context',
+        uniqueId: 'other-frame-isolated-context',
+        auxData: {frameId: 'other-frame' as Protocol.Page.FrameId, isDefault: false},
+      });
+      const warnSpy = sinon.spy(console, 'warn');
+      const errorSpy = sinon.spy(console, 'error');
+
+      const result = await evalInInspectedWindow({useContentScriptContext: true});
+      assert.deepEqual(evaluatedCalls, []);
+      assert.deepEqual(result, {
+        value: undefined,
+        isException: {
+          code: 'E_NOTFOUND',
+          description: 'Object not found: %s',
+          details: [extensionOrigin],
+          isError: true,
+        },
+      });
+      sinon.assert.calledOnceWithExactly(
+          warnSpy, `The JavaScript context ${extensionOrigin} was not found in the frame ${inspectedUrl}`);
+      sinon.assert.calledOnceWithExactly(errorSpy, `Extension server error: Object not found: ${extensionOrigin}`);
+    });
+  });
+});

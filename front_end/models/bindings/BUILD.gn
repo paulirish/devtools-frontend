@@ -45,7 +45,7 @@ devtools_foundation_module("bindings") {
   ]
 }
 
-devtools_entrypoint("bundle") {
+devtools_foundation_entrypoint("bundle") {
   entrypoint = "bindings.ts"
 
   ts_deps = [ ":bindings" ]
@@ -151,6 +151,7 @@ devtools_api_test_module("api_tests") {
   sources = [
     "CSSWorkspaceBinding.test.api.ts",
     "ResourceMapping.test.api.ts",
+    "ResourceScriptMapping.test.api.ts",
   ]
 
   ts_deps = [

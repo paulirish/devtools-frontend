@@ -1,9 +1,8 @@
-/**
- * @license
- * Copyright 2025 Google LLC
- * SPDX-License-Identifier: Apache-2.0
- */
+// Copyright 2025 The Chromium Authors
+// Use of this source code is governed by a BSD-style license that can be
+// found in the LICENSE file.
 
+import {UncaughtError} from './collectors/PageCollector.js';
 import type {ReadonlyServerConfig} from './config/ServerConfig.js';
 import {
   CommentFormatter,
@@ -31,6 +30,8 @@ import {IssueFormatter} from './formatters/IssueFormatter.js';
 import {NetworkFormatter} from './formatters/NetworkFormatter.js';
 import {SnapshotFormatter} from './formatters/SnapshotFormatter.js';
 import {WebAuthnFormatter} from './formatters/WebAuthnFormatter.js';
+import type {McpContext} from './McpContext.js';
+import type {McpPage} from './McpPage.js';
 import type {
   HeapSnapshotAggregateData,
   HeapSnapshotClassDiff,
@@ -39,16 +40,15 @@ import type {
   HeapSnapshotDiff,
   DuplicateStringGroup,
 } from './processors/HeapSnapshotManager.js';
-import type {McpContext} from './McpContext.js';
-import type {McpPage} from './McpPage.js';
-import {UncaughtError} from './collectors/PageCollector.js';
-import {TextSnapshot} from './TextSnapshot.js';
 import {
-  getToonEncode,
-  getGcfEncode,
-  type ImageContent,
-  type TextContent,
-} from './third_party/index.js';
+  type CustomTrackQueryOptions,
+  type InsightName,
+  type TraceResult,
+  getCustomTrackOutput,
+  getInsightOutput,
+  getTraceSummary,
+} from './processors/PerformanceTrace.js';
+import {TextSnapshot} from './TextSnapshot.js';
 import {
   DevTools,
   type ConsoleMessage,
@@ -58,6 +58,12 @@ import {
   type Protocol,
   type WebMCPTool,
 } from './third_party/browser.js';
+import {
+  getToonEncode,
+  getGcfEncode,
+  type ImageContent,
+  type TextContent,
+} from './third_party/index.js';
 import {handleDialog, listPages} from './tools/pages.js';
 import type {ToolGroups} from './tools/thirdPartyDeveloper.js';
 import type {
@@ -69,12 +75,6 @@ import type {
   WebAuthnAuthenticatorState,
 } from './tools/ToolDefinition.js';
 import {LIST_CONSOLE_MESSAGES_TOOL_NAME} from './tools/toolNames.js';
-import {
-  type InsightName,
-  type TraceResult,
-  getInsightOutput,
-  getTraceSummary,
-} from './processors/PerformanceTrace.js';
 import type {CD4ACommentThread, PaginationOptions} from './types.js';
 import {stableIdSymbol, type WithSymbolId} from './utils/id.js';
 import {paginate} from './utils/pagination.js';
@@ -95,6 +95,11 @@ interface TraceInsightData {
   insightName: InsightName;
 }
 
+interface TraceCustomTrackData {
+  trace: TraceResult;
+  options: CustomTrackQueryOptions;
+}
+
 interface ContextAnalysisOptions
   extends PaginationOptions, ContextFilterOptions, HeapSnapshotFormatOptions {}
 
@@ -113,6 +118,7 @@ export class McpResponse implements Response {
   #attachedConsoleMessageServiceWorkerId?: string;
   #attachedTraceSummary?: TraceResult;
   #attachedTraceInsight?: TraceInsightData;
+  #attachedTraceCustomTrack?: TraceCustomTrackData;
   #attachedLighthouseResult?: LighthouseData;
   #textResponseLines: string[] = [];
   #images: ImageContentData[] = [];
@@ -348,6 +354,16 @@ export class McpResponse implements Response {
       trace,
       insightSetId,
       insightName,
+    };
+  }
+
+  attachTraceCustomTrack(
+    trace: TraceResult,
+    options: CustomTrackQueryOptions,
+  ): void {
+    this.#attachedTraceCustomTrack = {
+      trace,
+      options,
     };
   }
 
@@ -928,6 +944,7 @@ export class McpResponse implements Response {
         detailedNetworkRequest,
         networkRequests,
         traceInsight: this.#attachedTraceInsight,
+        traceCustomTrack: this.#attachedTraceCustomTrack,
         traceSummary: this.#attachedTraceSummary,
         extensions,
         lighthouseResult: this.#attachedLighthouseResult,
@@ -963,6 +980,7 @@ export class McpResponse implements Response {
       networkRequests?: NetworkFormatter[];
       traceSummary?: TraceResult;
       traceInsight?: TraceInsightData;
+      traceCustomTrack?: TraceCustomTrackData;
       extensions?: Map<string, Extension>;
       lighthouseResult?: LighthouseData;
       thirdPartyDeveloperTools?: ToolGroups;
@@ -991,6 +1009,7 @@ export class McpResponse implements Response {
         insightKey: string | undefined;
       }>;
       traceInsight?: string;
+      traceCustomTrack?: string;
       error?: string;
       lighthouseResult?: object;
       extensions?: Array<{
@@ -1347,6 +1366,21 @@ Call ${handleDialog(this.#config.resolved).name} to handle it before continuing.
       } else {
         response.push(insightOutput.output);
         structuredContent.traceInsight = insightOutput.output;
+      }
+    }
+
+    if (data.traceCustomTrack) {
+      const customTrackOutput = getCustomTrackOutput(
+        data.traceCustomTrack.trace,
+        data.traceCustomTrack.options,
+        this.#deviceScope,
+      );
+      if ('error' in customTrackOutput) {
+        response.push(customTrackOutput.error);
+        structuredContent.error = customTrackOutput.error;
+      } else {
+        response.push(customTrackOutput.output);
+        structuredContent.traceCustomTrack = customTrackOutput.output;
       }
     }
 

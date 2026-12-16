@@ -34,13 +34,11 @@ devtools_ui_module("dialogs") {
     "../../lit:bundle",
     "../../visual_logging:bundle",
     "../buttons:bundle",
-    "../helpers:bundle",
-    "../render_coordinator:bundle",
   ]
   deps = [ ":css_files" ]
 }
 
-devtools_entrypoint("bundle") {
+devtools_ui_entrypoint("bundle") {
   entrypoint = "dialogs.ts"
 
   ts_deps = [ ":dialogs" ]
@@ -67,6 +65,5 @@ devtools_ui_module("unittests") {
     "../../legacy:bundle",
     "../../lit:bundle",
     "../buttons:bundle",
-    "../render_coordinator:bundle",
   ]
 }

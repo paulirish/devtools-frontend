@@ -737,6 +737,9 @@ export class TimelineTreeView extends TimelineTreeViewBase implements UI.Searcha
     this.#compactMode = v;
     if (this.#compactMode && this.dataGrid) {
       this.dataGrid.renderInline();
+    } else {
+      this.lastSelectedNodeInternal = undefined;
+      this.updateDetailsForSelection();
     }
     this.requestUpdate();
   }
@@ -900,11 +903,14 @@ export class TimelineTreeView extends TimelineTreeViewBase implements UI.Searcha
 
   override wasShown(): void {
     super.wasShown();
+    this.lastSelectedNodeInternal = undefined;
     // Only refresh if data or configuration changed while detached,
     // avoiding rebuilding the DataGrid which resets expanded nodes and
     // selection.
     if (this.#dirty) {
       this.refreshTree();
+    } else {
+      this.updateDetailsForSelection();
     }
     this.dataGrid.addEventListener(DataGrid.DataGrid.Events.SELECTED_NODE, this.#onDataGridSelectionChange, this);
     this.dataGrid.addEventListener(DataGrid.DataGrid.Events.DESELECTED_NODE, this.#onDataGridDeselection, this);
@@ -1024,11 +1030,12 @@ export class TimelineTreeView extends TimelineTreeViewBase implements UI.Searcha
    * Refreshes the tree. By default, it will only do this
    * if the tree view is currently showing - as in the UI we
    * have multiple trees and we only want to refresh the
-   * active one. Pass `true` into this function to force a
-   * refresh regardless.
+   * active one. Clearing (`!this.#parsedTrace`) always runs
+   * even when hidden so background tabs release trace references.
+   * Pass `true` into this function to force a refresh regardless.
    */
   refreshTree(forceRefresh = false): void {
-    if (this.isHidden() && !forceRefresh) {
+    if (this.#parsedTrace && this.isHidden() && !forceRefresh) {
       // This function can be called in different views (Bottom-Up and
       // Call Tree) by the same single event whenever the group-by
       // dropdown changes value. Thus, we bail out whenever the view is
@@ -1040,9 +1047,19 @@ export class TimelineTreeView extends TimelineTreeViewBase implements UI.Searcha
     this.#dirty = false;
     this.linkifier.reset();
     this.dataGrid.rootNode().removeChildren();
-    // Do not build the tree until bounds are configured by an active selection.
+    this.root = undefined;
+    this.lastSelectedNodeInternal = undefined;
+    this.lastHoveredProfileNode = null;
+    this.#lastHighlightedNode?.setHighlighted(false);
+    this.#lastHighlightedNode = null;
+    this.searchResults = [];
+    this.currentResult = undefined;
+    if (this.#details !== null) {
+      this.#details = null;
+      this.requestUpdate();
+    }
+    // Do not build the tree until a trace is loaded and bounds are configured by an active selection.
     if (!this.#parsedTrace || this.startTimeInternal === undefined || this.endTimeInternal === undefined) {
-      this.updateDetailsForSelection();
       return;
     }
     this.root = this.buildTree();
@@ -1270,7 +1287,6 @@ export class TimelineTreeView extends TimelineTreeViewBase implements UI.Searcha
   }
 
   override willHide(): void {
-    this.element.classList.remove('timeline-tree-view');
     this.dataGrid.removeEventListener(DataGrid.DataGrid.Events.SELECTED_NODE, this.#onDataGridSelectionChange, this);
     this.dataGrid.removeEventListener(DataGrid.DataGrid.Events.DESELECTED_NODE, this.#onDataGridDeselection, this);
     this.requestUpdate();
@@ -1552,7 +1568,7 @@ export class AggregatedTimelineTreeView extends TimelineTreeView {
       this.#builtGroupBy = this.groupBySetting.get();
     }
     super.refreshTree(forceRefresh);
-    if (this.element.parentElement || forceRefresh) {
+    if (this.parsedTrace && (this.element.parentElement || forceRefresh)) {
       this.updateDetailsForSelection();
     }
   }

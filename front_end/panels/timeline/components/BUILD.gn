@@ -79,9 +79,7 @@ devtools_ui_module("components") {
     "../../../services/trace_bounds:bundle",
     "../../../ui/components/buttons:bundle",
     "../../../ui/components/dialogs:bundle",
-    "../../../ui/components/helpers:bundle",
     "../../../ui/components/input:bundle",
-    "../../../ui/components/render_coordinator:bundle",
     "../../../ui/components/request_link_icon:bundle",
     "../../../ui/components/settings:bundle",
     "../../../ui/components/tooltips:bundle",
@@ -104,7 +102,7 @@ devtools_ui_module("components") {
   deps = [ ":css_files" ]
 }
 
-devtools_entrypoint("bundle") {
+devtools_ui_entrypoint("bundle") {
   entrypoint = "components.ts"
 
   ts_deps = [ ":components" ]
@@ -117,7 +115,6 @@ devtools_entrypoint("bundle") {
     # only for use in tests
     "../../../models/trace/handlers/*",
     "../../../ui/components/docs/*",
-    "../track_appenders/*",
   ]
 }
 
@@ -125,13 +122,14 @@ devtools_ui_module("unittests") {
   testonly = true
 
   sources = [
+    "Breadcrumbs.test.ts",
     "BreadcrumbsUI.test.ts",
     "CWVMetrics.test.ts",
+    "DetailsView.test.ts",
     "ExportTraceOptions.test.ts",
     "FieldSettingsDialog.test.ts",
     "IgnoreListSetting.test.ts",
     "InteractionBreakdown.test.ts",
-    "Invalidations.test.ts",
     "LayoutShiftDetails.test.ts",
     "LiveMetricsView.test.ts",
     "MetricCard.test.ts",
@@ -162,13 +160,14 @@ devtools_ui_module("unittests") {
     "../../../models/live-metrics:bundle",
     "../../../models/trace:bundle",
     "../../../models/workspace:bundle",
+    "../../../services/trace_bounds:bundle",
     "../../../testing",
     "../../../ui/components/dialogs:bundle",
-    "../../../ui/components/render_coordinator:bundle",
     "../../../ui/legacy:bundle",
     "../../../ui/legacy/components/perf_ui:bundle",
     "../../../ui/legacy/components/utils:bundle",
     "../../../ui/legacy/theme_support:bundle",
+    "../../../ui/lit:bundle",
     "insights:bundle",
   ]
 }

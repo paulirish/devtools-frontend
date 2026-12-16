@@ -80,10 +80,24 @@ function validateDiffBehaviors(args?: string|string[]) {
   return asArray(args);
 }
 
+function parseTimeout(value?: string|string[]): number|undefined {
+  if (value === undefined) {
+    return undefined;
+  }
+  // Yargs collects repeated --timeout flags into an array; the last value wins.
+  const raw = Array.isArray(value) ? value[value.length - 1] : value;
+  const parsed = /^\d+$/.test(raw) ? Number(raw) : Number.NaN;
+  if (!Number.isSafeInteger(parsed)) {
+    throw new Error(`Invalid value for --timeout: ${raw}. Expected a non-negative integer.`);
+  }
+  return parsed;
+}
+
 export interface CommandLineOptions {
   debug: boolean;
   headless?: boolean;
   coverage: boolean;
+  'css-coverage': boolean;
   'artifacts-dir'?: string;
   'chrome-binary'?: string;
   'enable-features'?: string|string[];
@@ -104,6 +118,7 @@ export interface CommandLineOptions {
   'shard-bias': number;
   'expectations-file'?: string;
   'force-screenshots': boolean;
+  'audit-a11y': boolean;
   'ota-username'?: string;
   'ota-password'?: string;
   'isolated-script-test-output'?: string;
@@ -112,6 +127,7 @@ export interface CommandLineOptions {
   'isolated-script-test-filter-file'?: string|string[];
   'dry-run': boolean;
   jobs?: number;
+  timeout?: number;
 }
 
 export function commandLineArgs<T = Record<string, unknown>>(yargs: Yargs.Argv<T>): Yargs.Argv<T&CommandLineOptions> {
@@ -134,6 +150,12 @@ export function commandLineArgs<T = Record<string, unknown>>(yargs: Yargs.Argv<T
         type: 'boolean',
         default: false,
         desc: 'Enable coverage reporting',
+      })
+      .option('css-coverage', {
+        type: 'boolean',
+        default: false,
+        desc:
+            'Enable CSS rule usage coverage reporting (saves css-coverage-unit.json / css-coverage-e2e.json to artifacts-dir)',
       })
       .option('artifacts-dir', {
         type: 'string',
@@ -239,6 +261,12 @@ export function commandLineArgs<T = Record<string, unknown>>(yargs: Yargs.Argv<T
         default: false,
         desc: 'Force running screenshot tests on non-Linux platforms',
       })
+      .option('audit-a11y', {
+        type: 'boolean',
+        default: false,
+        desc: 'Unit tests only: run axe accessibility checks on the rendered test DOM after each passing test ' +
+            'and fail the test on violations',
+      })
       .option('ota-username', {
         type: 'string',
         desc: 'Test account username used for Ai authentication logic in testing.',
@@ -271,5 +299,11 @@ export function commandLineArgs<T = Record<string, unknown>>(yargs: Yargs.Argv<T
       .option('jobs', {
         type: 'number',
         desc: 'Number of parallel worker processes to use when supported by the suite',
+      })
+      .option('timeout', {
+        type: 'string',
+        requiresArg: true,
+        coerce: parseTimeout,
+        desc: 'Per-test timeout in milliseconds (0 disables timeouts)',
       });
 }

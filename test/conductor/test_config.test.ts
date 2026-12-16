@@ -45,15 +45,16 @@ describe('conductor CLI configuration', () => {
     interface EvaluatedTestConfig {
       mochaGrep: {fgrep?: string, invert?: boolean};
       artifactsDir: string;
+      cssCoverage: boolean;
       jobs?: number;
+      timeout?: number;
       shuffleSeed?: number;
       shuffledTests: string[];
+      auditA11y: boolean;
     }
 
-    function runTestConfigProcess(
-        cliArgs: string[],
-        shuffleInput: string[] = [],
-        ): childProcess.SpawnSyncReturns<string> {
+    function runTestConfigProcess(cliArgs: string[],
+                                  shuffleInput: string[] = []): childProcess.SpawnSyncReturns<string> {
       const testConfigUrl = pathToFileURL(path.join(DEVTOOLS_SOURCE_ROOT, 'test', 'conductor', 'test_config.ts')).href;
       const script = [
         `import {register} from 'node:module';`,
@@ -63,9 +64,12 @@ describe('conductor CLI configuration', () => {
         `process.stdout.write(JSON.stringify({`,
         `  mochaGrep: TestConfig.mochaGrep,`,
         `  artifactsDir: TestConfig.artifactsDir,`,
+        `  cssCoverage: TestConfig.cssCoverage,`,
         `  jobs: TestConfig.jobs,`,
+        `  timeout: TestConfig.timeout,`,
         `  shuffleSeed: TestConfig.shuffleSeed,`,
         `  shuffledTests,`,
+        `  auditA11y: TestConfig.auditA11y,`,
         `}));`,
       ].join('\n');
 
@@ -95,9 +99,64 @@ describe('conductor CLI configuration', () => {
       assert.strictEqual(parsed.artifactsDir, path.resolve(SOURCE_ROOT, 'relative-artifacts-dir'));
     });
 
+    it('leaves auditA11y off unless --audit-a11y is passed', () => {
+      assert.isFalse(evaluateTestConfig([]).auditA11y);
+      assert.isTrue(evaluateTestConfig(['--audit-a11y']).auditA11y);
+    });
+
+    it('parses --css-coverage into TestConfig.cssCoverage', () => {
+      assert.isFalse(evaluateTestConfig([]).cssCoverage);
+      assert.isTrue(evaluateTestConfig(['--css-coverage']).cssCoverage);
+    });
+
     it('parses --jobs into TestConfig.jobs', () => {
       const parsed = evaluateTestConfig(['--jobs=4']);
       assert.strictEqual(parsed.jobs, 4);
+    });
+
+    it('leaves timeout undefined when --timeout is omitted', () => {
+      const parsed = evaluateTestConfig([]);
+      assert.isUndefined(parsed.timeout);
+    });
+
+    it('parses non-negative integer --timeout values', () => {
+      const withPositive = evaluateTestConfig(['--timeout=2000']);
+      assert.strictEqual(withPositive.timeout, 2000);
+
+      const withZero = evaluateTestConfig(['--timeout=0']);
+      assert.strictEqual(withZero.timeout, 0);
+
+      const withRepeat = evaluateTestConfig(['--timeout=2000', '--timeout=500']);
+      assert.strictEqual(withRepeat.timeout, 500);
+    });
+
+    it('disables timeout under --debug even when --timeout is set', () => {
+      assert.strictEqual(evaluateTestConfig(['--debug']).timeout, 0);
+      assert.strictEqual(evaluateTestConfig(['--timeout=40', '--debug']).timeout, 0);
+    });
+
+    it('rejects non-numeric, negative, and fractional --timeout values', () => {
+      const nonNumeric = runTestConfigProcess(['--timeout=abc']);
+      assert.notStrictEqual(nonNumeric.status, 0);
+      assert.include(nonNumeric.stderr, 'Invalid value for --timeout');
+
+      const negative = runTestConfigProcess(['--timeout=-1']);
+      assert.notStrictEqual(negative.status, 0);
+      assert.include(negative.stderr, 'Invalid value for --timeout');
+
+      const fractional = runTestConfigProcess(['--timeout=1.5']);
+      assert.notStrictEqual(fractional.status, 0);
+      assert.include(fractional.stderr, 'Invalid value for --timeout');
+    });
+
+    it('rejects empty or missing --timeout values', () => {
+      const empty = runTestConfigProcess(['--timeout=']);
+      assert.notStrictEqual(empty.status, 0);
+      assert.include(empty.stderr, 'Invalid value for --timeout');
+
+      const missing = runTestConfigProcess(['--timeout']);
+      assert.notStrictEqual(missing.status, 0);
+      assert.include(missing.stderr, 'Not enough arguments following: timeout');
     });
 
     it('leaves shuffleSeed undefined when --shuffle and --shuffle-seed are omitted', () => {

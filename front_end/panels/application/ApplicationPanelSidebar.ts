@@ -44,6 +44,7 @@ import {createIcon} from '../../ui/kit/kit.js';
 import * as SourceFrame from '../../ui/legacy/components/source_frame/source_frame.js';
 import * as UI from '../../ui/legacy/legacy.js';
 import {Directives, html, render} from '../../ui/lit/lit.js';
+import * as PanelsCommon from '../common/common.js';
 
 import {ApplicationPanelTreeElement, ExpandableApplicationPanelTreeElement} from './ApplicationPanelTreeElement.js';
 import {AppManifestView, Events as AppManifestViewEvents} from './AppManifestView.js';
@@ -437,6 +438,7 @@ export class ApplicationPanelSidebar extends UI.Widget.VBox implements SDK.Targe
   preloadingSummaryTreeElement: PreloadingSummaryTreeElement|undefined;
   private readonly resourcesSection: ResourcesSection;
   private domStorageTreeElements: Map<SDK.DOMStorageModel.DOMStorage, DOMStorageTreeElement>;
+  #reselectRemovedDOMStorage: {storageKey: string, isLocalStorage: boolean}|null = null;
   private extensionIdToStorageTreeParentElement: Map<string, ExtensionStorageTreeParentElement>;
   private extensionStorageModels: ExtensionStorageModel[];
   private extensionStorageTreeElements: Map<string, ExtensionStorageTreeElement>;
@@ -944,6 +946,13 @@ export class ApplicationPanelSidebar extends UI.Widget.VBox implements SDK.Targe
     } else {
       this.sessionStorageListTreeElement.appendChild(domStorageTreeElement, comparator);
     }
+    if (this.#reselectRemovedDOMStorage && this.#reselectRemovedDOMStorage.storageKey === domStorage.storageKey &&
+        this.#reselectRemovedDOMStorage.isLocalStorage === domStorage.isLocalStorage) {
+      this.#reselectRemovedDOMStorage = null;
+      if (!domStorageTreeElement.selected) {
+        domStorageTreeElement.select();
+      }
+    }
 
     function comparator(a: UI.TreeOutline.TreeElement, b: UI.TreeOutline.TreeElement): number {
       const aTitle = a.titleAsText().toLocaleLowerCase();
@@ -967,6 +976,15 @@ export class ApplicationPanelSidebar extends UI.Widget.VBox implements SDK.Targe
     if (parentListTreeElement) {
       parentListTreeElement.removeChild(treeElement);
       if (wasSelected) {
+        if (domStorage.storageKey) {
+          const pendingReselect = {storageKey: domStorage.storageKey, isLocalStorage: domStorage.isLocalStorage};
+          this.#reselectRemovedDOMStorage = pendingReselect;
+          queueMicrotask(() => {
+            if (this.#reselectRemovedDOMStorage === pendingReselect) {
+              this.#reselectRemovedDOMStorage = null;
+            }
+          });
+        }
         parentListTreeElement.select();
       }
     }
@@ -2594,7 +2612,7 @@ export class FrameResourceTreeElement extends ApplicationPanelTreeElement {
     if (this.previewPromise) {
       return this.previewPromise;
     }
-    const viewPromise = SourceFrame.PreviewFactory.PreviewFactory.createPreview(this.resource, this.resource.mimeType);
+    const viewPromise = PanelsCommon.PreviewFactory.PreviewFactory.createPreview(this.resource, this.resource.mimeType);
     this.previewPromise = viewPromise.then(view => view ?? new UI.EmptyWidget.EmptyWidget('', this.resource.url));
     return this.previewPromise;
   }

@@ -2,6 +2,7 @@
 # Use of this source code is governed by a BSD-style license that can be
 # found in the LICENSE file.
 
+import("../build/ninja/vars.gni")
 import("../build/typescript/typescript.gni")
 
 # Node.js runs verify_cl and its tests straight from the source tree, so the
@@ -13,21 +14,35 @@ ts_type_check("verify_cl") {
   es_target = "esnext"
   es_libs = []
 
+  # cli.ts imports ../devtools_paths.js and ../env-utils.mjs.
+  allow_js = true
   rootdir = ".."
 
   sources = [
     "checks/build_gn_boundary.ts",
+    "checks/diff_coverage.ts",
     "checks/orphan_test_manifest.ts",
     "checks/run_tests.ts",
+    "checks/visual_coverage/diff.ts",
+    "checks/visual_coverage/ts_scanner.ts",
     "cli.ts",
     "gn_reader.ts",
+    "mutation/mutator.ts",
+    "mutation/runner.ts",
     "tests/build_gn_boundary.test.ts",
+    "tests/diff_coverage.test.ts",
     "tests/gn_reader.test.ts",
+    "tests/mutation_runner.test.ts",
+    "tests/mutator.test.ts",
     "tests/orphan_test_manifest.test.ts",
     "tests/run_tests.test.ts",
+    "tests/visual_coverage/diff.test.ts",
+    "tests/visual_coverage/ts_scanner.test.ts",
   ]
 
-  inputs = typescript_yargs_types_inputs + [
+  inputs = typescript_diff_types_inputs + typescript_yargs_types_inputs + [
+             "../devtools_paths.js",
+             "../env-utils.mjs",
              "../gn_deps_verifier/gn_ast/gn_ast.ts",
              "../gn_deps_verifier/gn_ast/gn_ast_factory.ts",
              "../gn_deps_verifier/gn_ast/gn_ast_types.ts",
@@ -35,5 +50,9 @@ ts_type_check("verify_cl") {
              "../gn_deps_verifier/utils/error.ts",
              "../gn_deps_verifier/utils/gn_label.ts",
              "../package.json",
+             "mutation/load_hook.mjs",
+             devtools_location_prepend +
+                 "node_modules/typescript/lib/typescript.d.ts",
+             devtools_location_prepend + "node_modules/typescript/package.json",
            ]
 }

@@ -1,13 +1,10 @@
-/**
- * @license
- * Copyright 2026 Google LLC
- * SPDX-License-Identifier: Apache-2.0
- */
+// Copyright 2026 The Chromium Authors
+// Use of this source code is governed by a BSD-style license that can be
+// found in the LICENSE file.
 
 import fs from 'node:fs';
 import path from 'node:path';
 import {describe, it} from 'node:test';
-
 import sinon from 'sinon';
 
 import {ConfigWatcher} from '../../src/config/ConfigWatcher.js';

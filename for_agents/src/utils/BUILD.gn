@@ -1,0 +1,43 @@
+# Copyright 2026 The Chromium Authors
+# Use of this source code is governed by a BSD-style license that can be
+# found in the LICENSE file.
+
+import("../../for_agents.gni")
+
+for_agents_module("disclaimers") {
+  sources = [ "disclaimers.ts" ]
+
+  ts_deps = [ "../config" ]
+}
+
+for_agents_module("utils") {
+  sources = [
+    "IdleTimer.ts",
+    "TaskRunner.ts",
+    "WaitForHelper.ts",
+    "bytes.ts",
+    "check-for-updates.ts",
+    "duration.ts",
+    "errorHandling.ts",
+    "files.ts",
+    "id.ts",
+    "keyboard.ts",
+    "logger.ts",
+    "logpoint.ts",
+    "network.ts",
+    "pagination.ts",
+    "polyfill.ts",
+    "raceWithSignal.ts",
+    "raceWithTimeout.ts",
+    "resourceType.ts",
+    "text.ts",
+    "timeout.ts",
+    "url.ts",
+    "zod.ts",
+  ]
+
+  ts_deps = [
+    "..:types",
+    "../third_party",
+  ]
+}

@@ -37,6 +37,7 @@ interface WindowWithPendingEvents extends Window {
 let heapSnapshotCounter = 0;
 export class DevToolsPage extends PageWrapper {
   screenshotLog: Record<string, string> = {};
+  onBeforeReload?: () => Promise<void>;
   #currentHighlightedElement?: HighlightedElement;
   #cdpSession?: puppeteer.CDPSession;
 
@@ -72,6 +73,7 @@ export class DevToolsPage extends PageWrapper {
   }
 
   override async reload(options?: puppeteer.WaitForOptions): Promise<void> {
+    await this.onBeforeReload?.();
     await super.reload(options);
     await this.ensureReadyForTesting();
   }
@@ -291,19 +293,6 @@ export class DevToolsPage extends PageWrapper {
       pendingEvents.set(eventType, []);
       return events;
     }, eventType);
-  }
-
-  async renderCoordinatorQueueEmpty(): Promise<void> {
-    await this.page.evaluate(() => {
-      return new Promise<void>(resolve => {
-        const pendingFrames = globalThis.__getRenderCoordinatorPendingFrames();
-        if (pendingFrames < 1) {
-          resolve();
-          return;
-        }
-        globalThis.addEventListener('renderqueueempty', resolve, {once: true});
-      });
-    });
   }
 
   async summonSearchBox(): Promise<void> {

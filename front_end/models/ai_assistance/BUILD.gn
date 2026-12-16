@@ -4,6 +4,7 @@
 
 import("../../../scripts/build/ninja/devtools_entrypoint.gni")
 import("../../../scripts/build/ninja/devtools_module.gni")
+import("../../../scripts/build/ninja/vars.gni")
 import("../../../scripts/build/typescript/typescript.gni")
 import("../visibility.gni")
 
@@ -79,11 +80,13 @@ devtools_foundation_module("ai_assistance") {
     "tools/GetTraceMainThreadSummary.ts",
     "tools/GetTraceNetworkSummary.ts",
     "tools/GetTraceResourceContent.ts",
+    "tools/GetWebMcpToolDetails.ts",
     "tools/ListCookies.ts",
     "tools/ListNetworkRequests.ts",
     "tools/ListPageOrigins.ts",
     "tools/ListSources.ts",
     "tools/ListStorageKeys.ts",
+    "tools/ListWebMcpTools.ts",
     "tools/RecordPerformanceTrace.ts",
     "tools/ResolveDevtoolsNodePath.ts",
     "tools/RunLighthouse.ts",
@@ -92,7 +95,11 @@ devtools_foundation_module("ai_assistance") {
     "tools/SetElementStyles.ts",
     "tools/Tool.ts",
     "tools/ToolRegistry.ts",
+    "tools/WebMcpUtils.ts",
   ]
+
+  inputs = [ devtools_location_prepend +
+             "node_modules/@types/json-schema/index.d.ts" ]
 
   # Generated skills emit *.skill.js and *.skill.d.ts without a tsconfig.
   # Using public_deps ensures type-checking (_checked / _node_typecheck) waits
@@ -122,11 +129,12 @@ devtools_foundation_module("ai_assistance") {
     "../source_map_scopes:bundle",
     "../trace:bundle",
     "../trace_source_maps_resolver:bundle",
+    "../web_mcp:bundle",
     "../workspace:bundle",
   ]
 }
 
-devtools_entrypoint("bundle") {
+devtools_foundation_entrypoint("bundle") {
   entrypoint = "ai_assistance.ts"
 
   ts_deps = [
@@ -172,7 +180,6 @@ devtools_foundation_module("foundation_unittests") {
   sources = [
     "AiAgent2.test.ts",
     "AiConversation.test.ts",
-    "AiHistoryStorage.test.ts",
     "AlwaysAllowedTools.test.ts",
     "ChangeManager.test.ts",
     "ConversationSummary.test.ts",
@@ -219,11 +226,13 @@ devtools_foundation_module("foundation_unittests") {
     "tools/GetTraceMainThreadSummary.test.ts",
     "tools/GetTraceNetworkSummary.test.ts",
     "tools/GetTraceResourceContent.test.ts",
+    "tools/GetWebMcpToolDetails.test.ts",
     "tools/ListCookies.test.ts",
     "tools/ListNetworkRequests.test.ts",
     "tools/ListPageOrigins.test.ts",
     "tools/ListSources.test.ts",
     "tools/ListStorageKeys.test.ts",
+    "tools/ListWebMcpTools.test.ts",
     "tools/RecordPerformanceTrace.test.ts",
     "tools/ResolveDevtoolsNodePath.test.ts",
     "tools/RunLighthouse.test.ts",
@@ -234,8 +243,11 @@ devtools_foundation_module("foundation_unittests") {
     "tools/ToolRegistry.test.ts",
   ]
 
+  inputs = [ devtools_location_prepend +
+             "node_modules/@types/json-schema/index.d.ts" ]
+
   data = [
-    "AiHistoryStorage.snapshot.txt",
+    "AiConversation.snapshot.txt",
     "agents/ContextSelectionAgent.snapshot.txt",
     "agents/NetworkAgent.snapshot.txt",
     "agents/PerformanceAgent.snapshot.txt",
@@ -269,6 +281,7 @@ devtools_foundation_module("foundation_unittests") {
     "../network_time_calculator:bundle",
     "../source_map_scopes:bundle",
     "../trace:bundle",
+    "../web_mcp:bundle",
     "../workspace:bundle",
   ]
 }

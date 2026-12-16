@@ -15,6 +15,42 @@ import typescriptEslint from 'typescript-eslint';
 
 import devToolsPlugin from './scripts/eslint_rules/plugin.mjs';
 
+const FOR_AGENTS_RESTRICTED_IMPORT_DEVTOOLS_MCP = {
+  regex: '(.*devtools-frontend/.*|^(?:\\.\\./)+front_end/.*)',
+  message:
+    'Import devtools-frontend code via src/third_party/browser.js (add new re-exports to src/third_party/devtools/devtools.ts if needed).',
+};
+const FOR_AGENTS_RESTRICTED_IMPORT_MCP_CLIENT = {
+  group: ['@modelcontextprotocol/client', '@modelcontextprotocol/client/*'],
+  message:
+    'Do not import @modelcontextprotocol/client in src/; it is only for tests and scripts.',
+};
+const FOR_AGENTS_RESTRICTED_IMPORT_BROWSER_BUNDLE = {
+  regex: '(^|/)third_party/browser\\.js$',
+  allowTypeImports: true,
+  message:
+    'Do not import values from third_party/browser.js here; use loadBrowser() or a dynamic import() inside the handler.',
+};
+const FOR_AGENTS_RESTRICTED_IMPORT_MCP_CONTEXT = {
+  regex: '(^|/)McpContext\\.js$',
+  allowTypeImports: true,
+  message:
+    'Do not import values from ./McpContext.js in src/index.ts; load it dynamically in #ensureContext().',
+};
+
+const FOUNDATION_LAYER_PATTERNS = [
+  {
+    group: ['**/ui/**', '**/panels/**'],
+    message:
+        'Foundation modules (front_end/core/ and front_end/models/) must not import from front_end/ui/ or front_end/panels/.',
+  },
+];
+
+const FAST_CHECK_RESTRICTION = {
+  name: 'fast-check',
+  message:
+      'fast-check is only allowed in Node-only *.property.test.ts files under front_end/core/, front_end/models/, or front_end/services/.',
+};
 export default defineConfig([
   globalIgnores([
     // Git submodules that are not in third_party
@@ -25,7 +61,8 @@ export default defineConfig([
     'out/',
     // Don't include third party code
     'third_party/',
-    'for_agents/',
+    'for_agents/tests/tools/fixtures/',
+    'for_agents/tests/fixtures/',
 
     'front_end/diff/diff_match_patch.js',
     'front_end/models/javascript_metadata/NativeFunctions.ts',
@@ -601,7 +638,7 @@ export default defineConfig([
   },
   {
     name: 'Scripts files',
-    files: ['scripts/**/*'],
+    files: ['scripts/**/*', 'for_agents/scripts/**/*'],
     rules: {
       'no-console': 'off',
       '@devtools/es-modules-import': 'off',
@@ -706,18 +743,34 @@ export default defineConfig([
       '@devtools/no-instance-of-migrated-singletons': 'error',
       // Foundation modules (core/ and models/) must never depend on the UI
       // layers. See .agents/rules/models-and-core/core-gn-build-and-module-layering.md.
-      'no-restricted-imports': [
-        'error',
-        {
-          patterns: [
-            {
-              group: ['**/ui/**', '**/panels/**'],
-              message:
-                  'Foundation modules (front_end/core/ and front_end/models/) must not import from front_end/ui/ or front_end/panels/.',
-            },
-          ],
-        },
-      ],
+      'no-restricted-imports': ['error', {patterns: FOUNDATION_LAYER_PATTERNS, paths: [FAST_CHECK_RESTRICTION]}],
+    },
+  },
+  {
+    name: 'Front-end core and models property tests',
+    files: ['front_end/core/**/*.property.test.ts', 'front_end/models/**/*.property.test.ts'],
+    rules: {
+      'no-restricted-imports': ['error', {patterns: FOUNDATION_LAYER_PATTERNS}],
+    },
+  },
+  {
+    name: 'Ban fast-check outside Node-only property tests',
+    files: ['**/*.ts'],
+    ignores: [
+      'front_end/core/**',
+      'front_end/models/**',
+      'front_end/services/**/*.property.test.ts',
+      'test/unit/mocha-hooks.ts',
+    ],
+    rules: {
+      'no-restricted-imports': ['error', {paths: [FAST_CHECK_RESTRICTION]}],
+    },
+  },
+  {
+    name: 'Enforce fast-check runner configuration in property tests',
+    files: ['**/*.property.test.ts'],
+    rules: {
+      '@devtools/fast-check-runner-config': 'error',
     },
   },
   {
@@ -963,14 +1016,14 @@ export default defineConfig([
       'front_end/panels/network/NetworkLogView.test.ts',
       'front_end/panels/network/NetworkSearchScope.test.ts',
       'front_end/panels/sources/NavigatorView.test.ts',
+      'front_end/panels/timeline/AnimationsTrackAppender.test.ts',
+      'front_end/panels/timeline/ExtensionTrackAppender.test.ts',
+      'front_end/panels/timeline/GPUTrackAppender.test.ts',
+      'front_end/panels/timeline/NetworkTrackAppender.test.ts',
       'front_end/panels/timeline/TimelineHistoryManager.test.ts',
       'front_end/panels/timeline/TimelinePanel.test.ts',
       'front_end/panels/timeline/TimelineUIUtils.test.ts',
-      'front_end/panels/timeline/track_appenders/AnimationsTrackAppender.test.ts',
-      'front_end/panels/timeline/track_appenders/ExtensionTrackAppender.test.ts',
-      'front_end/panels/timeline/track_appenders/GPUTrackAppender.test.ts',
-      'front_end/panels/timeline/track_appenders/NetworkTrackAppender.test.ts',
-      'front_end/panels/timeline/track_appenders/TimingsTrackAppender.test.ts',
+      'front_end/panels/timeline/TimingsTrackAppender.test.ts',
       'front_end/panels/webauthn/WebauthnPane.test.ts',
       'front_end/ui/legacy/components/data_grid/DataGrid.test.ts',
       'front_end/ui/legacy/components/data_grid/DataGridElement.test.ts',
@@ -1024,7 +1077,6 @@ export default defineConfig([
       'front_end/panels/timeline/components/TimelineSummary.ts',
       'front_end/ui/components/icon_button/IconButton.ts',
       'front_end/ui/components/srgb_overlay/SrgbOverlay.ts',
-      'front_end/ui/legacy/components/inline_editor/ColorMixSwatch.ts',
       'front_end/ui/legacy/components/inline_editor/ColorSwatch.ts',
       'front_end/ui/legacy/components/perf_ui/PieChart.ts',
       'front_end/ui/legacy/components/source_frame/FontView.ts',
@@ -1115,28 +1167,11 @@ export default defineConfig([
             'front_end/models/workspace/FileManager.ts',
             'front_end/panels/ai_assistance/AiAssistancePanel.ts',
             'front_end/panels/animation/AnimationTimeline.ts',
-            'front_end/panels/application/AppManifestView.ts',
             'front_end/panels/application/ApplicationPanelSidebar.ts',
-            'front_end/panels/application/BackForwardCacheTreeElement.ts',
-            'front_end/panels/application/BackgroundServiceModel.ts',
-            'front_end/panels/application/BackgroundServiceView.ts',
-            'front_end/panels/application/BounceTrackingMitigationsTreeElement.ts',
-            'front_end/panels/application/CookieItemsView.ts',
-            'front_end/panels/application/CrashReportContextView.ts',
-            'front_end/panels/application/DOMStorageItemsView.ts',
             'front_end/panels/application/IndexedDBModel.ts',
-            'front_end/panels/application/IndexedDBViews.ts',
-            'front_end/panels/application/OpenedWindowDetailsView.ts',
-            'front_end/panels/application/ReportingApiTreeElement.ts',
             'front_end/panels/application/ResourcesPanel.ts',
             'front_end/panels/application/ServiceWorkerCacheTreeElement.ts',
             'front_end/panels/application/ServiceWorkerCacheViews.ts',
-            'front_end/panels/application/ServiceWorkerUpdateCycleView.ts',
-            'front_end/panels/application/ServiceWorkersView.ts',
-            'front_end/panels/application/StorageBucketsTreeElement.ts',
-            'front_end/panels/application/StorageView.ts',
-            'front_end/panels/application/TrustTokensTreeElement.ts',
-            'front_end/panels/application/preloading/PreloadingView.ts',
             'front_end/panels/browser_debugger/CategorizedBreakpointsSidebarPane.ts',
             'front_end/panels/common/ExtensionServer.ts',
             'front_end/panels/console/ConsoleContextSelector.ts',
@@ -1145,74 +1180,26 @@ export default defineConfig([
             'front_end/panels/console/ConsoleViewMessage.ts',
             'front_end/panels/console/ConsoleViewport.ts',
             'front_end/panels/coverage/CoverageModel.ts',
-            'front_end/panels/elements/AccessibilityTreeView.ts',
-            'front_end/panels/elements/ClassesPaneWidget.ts',
-            'front_end/panels/elements/ColorSwatchPopoverIcon.ts',
             'front_end/panels/elements/ComputedStyleWidget.ts',
             'front_end/panels/elements/DOMTreeElementWidget.ts',
-            'front_end/panels/elements/ElementStatePaneWidget.ts',
             'front_end/panels/elements/ElementsPanel.ts',
-            'front_end/panels/elements/EventListenersWidget.ts',
-            'front_end/panels/elements/ImagePreviewPopover.ts',
-            'front_end/panels/elements/InspectElementModeController.ts',
-            'front_end/panels/elements/LayersWidget.ts',
-            'front_end/panels/elements/MarkerDecorator.ts',
-            'front_end/panels/elements/MetricsSidebarPane.ts',
-            'front_end/panels/elements/PropertiesWidget.ts',
             'front_end/panels/elements/StylePropertiesSection.ts',
-            'front_end/panels/elements/StylePropertyHighlighter.ts',
             'front_end/panels/elements/StylePropertyTreeElement.ts',
             'front_end/panels/elements/StylesSidebarPane.ts',
             'front_end/panels/emulation/DeviceModeView.ts',
-            'front_end/panels/layer_viewer/LayerDetailsView.ts',
-            'front_end/panels/layer_viewer/LayerTreeOutline.ts',
-            'front_end/panels/layer_viewer/LayerViewHost.ts',
-            'front_end/panels/layer_viewer/Layers3DView.ts',
-            'front_end/panels/layer_viewer/PaintProfilerView.ts',
-            'front_end/panels/layer_viewer/TransformController.ts',
-            'front_end/panels/layers/LayerPaintProfilerView.ts',
-            'front_end/panels/layers/LayerTreeModel.ts',
-            'front_end/panels/layers/LayersPanel.ts',
             'front_end/panels/lighthouse/LighthousePanel.ts',
-            'front_end/panels/network/BinaryResourceView.ts',
-            'front_end/panels/network/EventSourceMessagesView.ts',
-            'front_end/panels/network/NetworkFrameGrouper.ts',
             'front_end/panels/network/NetworkLogViewColumns.ts',
-            'front_end/panels/network/NetworkOverview.ts',
-            'front_end/panels/network/NetworkPanel.ts',
-            'front_end/panels/network/NetworkSearchScope.ts',
-            'front_end/panels/network/NetworkWaterfallColumn.ts',
-            'front_end/panels/network/RequestConditionsDrawer.ts',
-            'front_end/panels/network/RequestCookiesView.ts',
-            'front_end/panels/network/ResourceChunkView.ts',
-            'front_end/panels/profiler/ProfileDataGrid.ts',
-            'front_end/panels/snippets/ScriptSnippetFileSystem.ts',
-            'front_end/panels/snippets/SnippetsQuickOpen.ts',
-            'front_end/panels/sources/AddSourceMapURLDialog.ts',
             'front_end/panels/sources/CallStackSidebarPane.ts',
-            'front_end/panels/sources/CoveragePlugin.ts',
-            'front_end/panels/sources/DebuggerPausedMessage.ts',
             'front_end/panels/sources/DebuggerPlugin.ts',
-            'front_end/panels/sources/EditingLocationHistoryManager.ts',
-            'front_end/panels/sources/FilePathScoreFunction.ts',
-            'front_end/panels/sources/FilteredUISourceCodeListProvider.ts',
-            'front_end/panels/sources/OutlineQuickOpen.ts',
             'front_end/panels/sources/SourcesPanel.ts',
             'front_end/panels/sources/SourcesSearchScope.ts',
             'front_end/panels/sources/SourcesView.ts',
             'front_end/panels/sources/UISourceCodeFrame.ts',
-            'front_end/panels/sources/WatchExpressionsSidebarPane.ts',
             'front_end/panels/timeline/EventsTimelineTreeView.ts',
             'front_end/panels/timeline/TimelineController.ts',
             'front_end/panels/timeline/TimelineDetailsView.ts',
-            'front_end/panels/timeline/TimelineEventOverview.ts',
-            'front_end/panels/timeline/TimelineFlameChartDataProvider.ts',
-            'front_end/panels/timeline/TimelineLoader.ts',
-            'front_end/panels/timeline/TimelinePaintProfilerView.ts',
             'front_end/panels/timeline/TimelinePanel.ts',
             'front_end/panels/timeline/TimelineTreeView.ts',
-            'front_end/panels/timeline/TimelineUIUtils.ts',
-            'front_end/panels/timeline/TracingLayerTree.ts',
             'front_end/ui/legacy/ActionRegistration.ts',
             'front_end/ui/legacy/ActionRegistry.ts',
             'front_end/ui/legacy/ContextMenu.ts',
@@ -1229,7 +1216,6 @@ export default defineConfig([
             'front_end/ui/legacy/Panel.ts',
             'front_end/ui/legacy/PopoverHelper.ts',
             'front_end/ui/legacy/ReportView.ts',
-            'front_end/ui/legacy/RootView.ts',
             'front_end/ui/legacy/SearchableView.ts',
             'front_end/ui/legacy/ShortcutRegistry.ts',
             'front_end/ui/legacy/SoftContextMenu.ts',
@@ -1254,12 +1240,7 @@ export default defineConfig([
             'front_end/ui/legacy/components/data_grid/ShowMoreDataGridNode.ts',
             'front_end/ui/legacy/components/data_grid/ViewportDataGrid.ts',
             'front_end/ui/legacy/components/inline_editor/BezierEditor.ts',
-            'front_end/ui/legacy/components/inline_editor/CSSAngle.ts',
-            'front_end/ui/legacy/components/inline_editor/CSSAngleEditor.ts',
-            'front_end/ui/legacy/components/inline_editor/CSSAngleSwatch.ts',
             'front_end/ui/legacy/components/inline_editor/CSSShadowEditor.ts',
-            'front_end/ui/legacy/components/inline_editor/ColorMixSwatch.ts',
-            'front_end/ui/legacy/components/inline_editor/ColorSwatch.ts',
             'front_end/ui/legacy/components/inline_editor/SwatchPopoverHelper.ts',
             'front_end/ui/legacy/components/object_ui/CustomPreviewComponent.ts',
             'front_end/ui/legacy/components/object_ui/ObjectPopoverHelper.ts',
@@ -1311,27 +1292,70 @@ export default defineConfig([
           // New Light DOM widgets must wrap their styles in '@scope' (see docs/ui_engineering.md#styling).
           burndown: [
             'front_end/panels/ai_assistance/AiAssistancePanel.ts',
-            'front_end/panels/ai_assistance/components/ChatInput.ts',
             'front_end/panels/ai_assistance/components/RelevantDataDisclaimer.ts',
             'front_end/panels/application/ResourcesPanel.ts',
-            'front_end/panels/console/ConsolePinPane.ts',
-            'front_end/panels/console/ConsolePrompt.ts',
             'front_end/panels/console/ConsoleView.ts',
             'front_end/panels/elements/ElementsPanel.ts',
-            'front_end/panels/lighthouse/LighthousePanel.ts',
             'front_end/panels/media/PlayerMessagesView.ts',
             'front_end/panels/network/NetworkPanel.ts',
-            'front_end/panels/profiler/HeapProfileView.ts',
-            'front_end/panels/profiler/ProfileLauncherView.ts',
             'front_end/panels/profiler/ProfilesPanel.ts',
             'front_end/panels/timeline/ThirdPartyTreeView.ts',
             'front_end/panels/timeline/TimelinePanel.ts',
             'front_end/panels/timeline/TimelineTreeView.ts',
             'front_end/ui/legacy/FilterBar.ts',
-            'front_end/ui/legacy/RootView.ts',
             'front_end/ui/legacy/components/data_grid/DataGrid.ts',
             'front_end/ui/legacy/components/perf_ui/OverviewGrid.ts',
             'front_end/ui/legacy/components/perf_ui/TimelineGrid.ts',
+          ],
+        },
+      ],
+    },
+  },
+  {
+    name: 'Avoid unstable widget params and Lit property callbacks',
+    files: [
+      'front_end/**/*.ts',
+    ],
+    ignores: [
+      'front_end/**/*.test.ts',
+      'front_end/**/*.test.api.ts',
+      'front_end/**/*.docs.ts',
+      'front_end/testing/**',
+      'front_end/third_party/**',
+      'front_end/legacy_test_runner/**',
+      'front_end/ui/components/docs/**',
+    ],
+
+    rules: {
+      '@devtools/no-unstable-widget-params': [
+        'error',
+        {
+          // Burndown list of files that pass inline closures, `.bind()`, or `new`
+          // in `widget()` params or Lit `.prop` bindings. Do NOT add files to
+          // this list; pass stable methods/fields or module-level constants
+          // instead. Once a listed file has no violations left, the rule reports
+          // `staleBurndownEntry` so it must be removed from this list.
+          burndown: [
+            'front_end/panels/ai_assistance/components/ChatMessage.ts',
+            'front_end/panels/application/CookieItemsView.ts',
+            'front_end/panels/application/KeyValueStorageItemsView.ts',
+            'front_end/panels/application/ServiceWorkerCacheViews.ts',
+            'front_end/panels/console/ConsolePinPane.ts',
+            'front_end/panels/css_overview/CSSOverviewCompletedView.ts',
+            'front_end/panels/elements/ComputedStyleWidget.ts',
+            'front_end/panels/emulation/DeviceModeView.ts',
+            'front_end/panels/network/BinaryResourceView.ts',
+            'front_end/panels/network/NetworkManageCustomHeadersView.ts',
+            'front_end/panels/profiler/ProfilesPanel.ts',
+            'front_end/panels/recorder/RecorderPanel.ts',
+            'front_end/panels/recorder/RecordingView.ts',
+            'front_end/panels/settings/EditFileSystemView.ts',
+            'front_end/panels/sources/NavigatorView.ts',
+            'front_end/panels/sources/SourcesPanel.ts',
+            'front_end/panels/sources/WatchExpressionsSidebarPane.ts',
+            'front_end/panels/timeline/overlays/OverlaysImpl.ts',
+            'front_end/ui/components/dialogs/ButtonDialog.ts',
+            'front_end/ui/components/menus/Menu.ts',
           ],
         },
       ],
@@ -1446,11 +1470,155 @@ export default defineConfig([
       '**/*.rollup.js',
       '**/*/karma.conf.ts',
       '**/*/karma.conf.in.js',
+      'for_agents/prettier.config.js',
+      'for_agents/puppeteer.config.js',
     ],
     rules: {
       // The config operate on the default export
       // So allow it for them
       'no-restricted-syntax': 'off',
+    },
+  },
+  // for_agents/ (chrome-devtools-mcp) specialized configuration.
+  {
+    name: 'for_agents files',
+    files: ['for_agents/**/*.{js,mjs,cjs,ts}'],
+    languageOptions: {
+      globals: {
+        ...globals.node,
+      },
+    },
+    rules: {
+      // Prettier controls member delimiters in for_agents/ (uses semicolons).
+      '@stylistic/member-delimiter-style': 'off',
+      'no-restricted-imports': [
+        'error',
+        {
+          paths: [FAST_CHECK_RESTRICTION],
+          patterns: [FOR_AGENTS_RESTRICTED_IMPORT_DEVTOOLS_MCP],
+        },
+      ],
+    },
+  },
+  {
+    name: 'for_agents source files',
+    files: ['for_agents/src/**/*.ts'],
+    rules: {
+      '@typescript-eslint/explicit-function-return-type': [
+        'error',
+        {
+          allowExpressions: true,
+          allowConciseArrowFunctionExpressionsStartingWithVoid: true,
+          allowIIFEs: true,
+        },
+      ],
+      '@typescript-eslint/explicit-module-boundary-types': 'error',
+      '@devtools/no-direct-third-party-imports': 'error',
+      'no-restricted-imports': [
+        'error',
+        {
+          paths: [FAST_CHECK_RESTRICTION],
+          patterns: [
+            FOR_AGENTS_RESTRICTED_IMPORT_DEVTOOLS_MCP,
+            FOR_AGENTS_RESTRICTED_IMPORT_MCP_CLIENT,
+          ],
+        },
+      ],
+    },
+  },
+  {
+    name: 'for_agents modules that must not load the browser bundle',
+    files: [
+      'for_agents/src/bin/**/*.ts',
+      'for_agents/src/config/**/*.ts',
+      'for_agents/src/daemon/**/*.ts',
+      'for_agents/src/telemetry/**/*.ts',
+      'for_agents/src/tools/**/*.ts',
+      'for_agents/src/BrowserManager.ts',
+      'for_agents/src/processors/HeapSnapshotManager.ts',
+      'for_agents/src/ToolHandler.ts',
+    ],
+    rules: {
+      '@typescript-eslint/no-restricted-imports': [
+        'error',
+        {
+          patterns: [FOR_AGENTS_RESTRICTED_IMPORT_BROWSER_BUNDLE],
+        },
+      ],
+    },
+  },
+  {
+    name: 'for_agents server entrypoint',
+    files: ['for_agents/src/index.ts'],
+    rules: {
+      '@typescript-eslint/no-restricted-imports': [
+        'error',
+        {
+          patterns: [
+            FOR_AGENTS_RESTRICTED_IMPORT_BROWSER_BUNDLE,
+            FOR_AGENTS_RESTRICTED_IMPORT_MCP_CONTEXT,
+          ],
+        },
+      ],
+    },
+  },
+  {
+    name: 'for_agents tools definitions',
+    files: ['for_agents/src/tools/**/*.ts'],
+    rules: {
+      '@devtools/enforce-zod-schema': 'error',
+      '@devtools/max-tool-name-length': 'error',
+      '@devtools/require-parsed-arguments': 'error',
+    },
+  },
+  {
+    name: 'for_agents telemetry',
+    files: ['for_agents/src/telemetry/**/*.ts'],
+    rules: {
+      // Telemetry payloads mirror the snake_case Clearcut schema.
+      '@typescript-eslint/naming-convention': 'off',
+    },
+  },
+  {
+    name: 'for_agents CLI and daemon',
+    files: ['for_agents/src/bin/**/*.ts', 'for_agents/src/daemon/**/*.ts'],
+    rules: {
+      // These intentionally print user-facing output to stdout.
+      'no-console': 'off',
+    },
+  },
+  {
+    name: 'for_agents TypeScript test files',
+    files: ['for_agents/tests/**/*.ts'],
+    rules: {
+      'mocha/no-exclusive-tests': 'error',
+      'mocha/no-async-describe': 'error',
+      'mocha/no-global-tests': 'error',
+      'mocha/no-nested-tests': 'error',
+      '@devtools/require-explicit-fake-timers': 'error',
+      '@devtools/no-manual-sinon-restore': 'error',
+    },
+  },
+  {
+    name: 'for_agents direct DevTools/ResultDB imports',
+    files: [
+      'for_agents/src/third_party/devtools/devtools.ts',
+      'for_agents/tests/resultsink-reporter.ts',
+      'for_agents/tests/resultsink-reporter.test.ts',
+      'for_agents/tests/run-tests.ts',
+    ],
+    rules: {
+      'no-restricted-imports': ['error', {paths: [FAST_CHECK_RESTRICTION]}],
+    },
+  },
+  {
+    name: 'for_agents test files',
+    files: ['for_agents/**/*.test.ts'],
+    rules: {
+      // With the Node.js test runner, `describe` and `it` are technically
+      // promises, but we don't need to await them.
+      '@typescript-eslint/no-floating-promises': 'off',
+      '@devtools/enforce-using': 'error',
     },
   },
   {
@@ -1459,6 +1627,7 @@ export default defineConfig([
       'front_end/testing/test_setup.ts',
       'test/scripts/mocha_hooks.ts',
       'test/unit/mocha-hooks.ts',
+      'for_agents/tests/setup.ts',
     ],
     rules: {
       // Global Mocha test harness restores Sinon stubs and timers after each test.

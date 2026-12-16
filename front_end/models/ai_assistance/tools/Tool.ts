@@ -97,9 +97,11 @@ export interface StyleMutationCapability {
   changeManager: ChangeManager;
 
   /**
-   * Creates an extension scope for applying changes, ensuring they can be uninstalled when done.
+   * Creates an extension scope for applying V1 page-injected style changes,
+   * ensuring it is uninstalled when done. Omitted in V2 where style changes
+   * go through `SetElementStylesTool` directly.
    */
-  createExtensionScope(changes: ChangeManager): {
+  createExtensionScope?: (changes: ChangeManager) => {
     install(): Promise<void>,
     uninstall(): Promise<void>,
   };
@@ -311,6 +313,8 @@ export const enum ToolName {
   GET_INSIGHT_DETAILS = 'getInsightDetails',
   GET_STORAGE_BREAKDOWN = 'getStorageBreakdown',
   SET_ELEMENT_STYLES = 'setElementStyles',
+  LIST_WEBMCP_TOOLS = 'listWebMcpTools',
+  GET_WEBMCP_TOOL_DETAILS = 'getWebMcpToolDetails',
 }
 
 /**

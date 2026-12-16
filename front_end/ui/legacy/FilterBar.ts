@@ -31,7 +31,7 @@ const UIStrings = {
   /**
    * @description Placeholder text for the search input in the filter bar.
    */
-  egSmalldUrlacomb: 'e.g. `/small[\d]+/ url:a.com/b`',
+  egSmalldUrlacomb: 'e.g. `/small[\\d]+/ url:a.com/b`',
   /**
    * @description Tooltip text for the filter buttons in the filter bar.
    * @example {Ctrl + } PH1
@@ -57,8 +57,8 @@ export class FilterBar extends FilterBarBase {
   private alwaysShowFilters?: boolean;
   private showingWidget?: boolean;
 
-  constructor(name: string, visibleByDefault?: boolean) {
-    super();
+  constructor(name: string, visibleByDefault?: boolean, element?: HTMLElement) {
+    super(element);
     this.registerRequiredCSS(filterStyles);
     this.enabled = true;
     this.element.classList.add('filter-bar');
@@ -148,7 +148,14 @@ export class FilterBar extends FilterBarBase {
   }
 
   clear(): void {
-    this.element.removeChildren();
+    for (const child of [...this.element.childNodes]) {
+      if (!(child instanceof HTMLStyleElement)) {
+        child.remove();
+      }
+    }
+    for (const filter of this.filters) {
+      filter.removeEventListener(FilterUIEvents.FILTER_CHANGED, this.filterChanged, this);
+    }
     this.filters = [];
     this.updateFilterButton();
   }
@@ -229,8 +236,8 @@ export class TextFilterUI extends Common.ObjectWrapper.ObjectWrapper<FilterUIEve
     this.#filter.focus();
   }
 
-  setSuggestionProvider(
-      suggestionProvider: (arg0: string, arg1: string, arg2?: boolean|undefined) => Promise<Suggestions>): void {
+  setSuggestionProvider(suggestionProvider: (arg0: string, arg1: string,
+                                             arg2?: boolean|undefined) => Promise<Suggestions>): void {
     this.#filter.clearAutocomplete();
     this.suggestionProvider = suggestionProvider;
   }

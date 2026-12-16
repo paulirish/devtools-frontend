@@ -1,8 +1,6 @@
-/**
- * @license
- * Copyright 2025 Google LLC
- * SPDX-License-Identifier: Apache-2.0
- */
+// Copyright 2025 The Chromium Authors
+// Use of this source code is governed by a BSD-style license that can be
+// found in the LICENSE file.
 
 import fs from 'node:fs/promises';
 import os from 'node:os';
@@ -10,7 +8,13 @@ import path from 'node:path';
 import {fileURLToPath, pathToFileURL} from 'node:url';
 import {isDeepStrictEqual} from 'node:util';
 
+import type {UncaughtError} from './collectors/PageCollector.js';
+import {ServiceWorkerCollector} from './collectors/ServiceWorkerCollector.js';
+import type {ParsedArguments} from './config/mcp-options.js';
+import type {ReadonlyServerConfig} from './config/ServerConfig.js';
 import {overrideDevToolsGlobals} from './devtools/DevtoolsUtils.js';
+import {McpPage} from './McpPage.js';
+import {McpWorker} from './McpWorker.js';
 import type {
   HeapSnapshotManager,
   HeapSnapshotAggregateData,
@@ -20,10 +24,7 @@ import type {
   HeapEdgesQueryOptions,
   HeapQueryOptions,
 } from './processors/HeapSnapshotManager.js';
-import {McpPage} from './McpPage.js';
-import type {UncaughtError} from './collectors/PageCollector.js';
-import {ServiceWorkerCollector} from './collectors/ServiceWorkerCollector.js';
-import {Mutex, type Root} from './third_party/index.js';
+import type {TraceResult} from './processors/PerformanceTrace.js';
 import {
   Locator,
   type Browser,
@@ -42,8 +43,7 @@ import {
   type Extension,
   type DevTools,
 } from './third_party/browser.js';
-import type {ParsedArguments} from './config/mcp-options.js';
-import type {ReadonlyServerConfig} from './config/ServerConfig.js';
+import {Mutex, type Root} from './third_party/index.js';
 import {ToolCategory} from './tools/categories.js';
 import {
   CLOSE_PAGE_ERROR,
@@ -54,9 +54,7 @@ import {
   type DevToolsData,
   type SupportedExtensions,
 } from './tools/ToolDefinition.js';
-import type {TraceResult} from './processors/PerformanceTrace.js';
 import type {Logger} from './types.js';
-import {McpWorker} from './McpWorker.js';
 import {
   fileUrlToPathWithPosixFallback,
   getTempFilePath,
@@ -80,8 +78,9 @@ export interface McpContextOptions {
   // Creates the context queue and the page queues.
   taskRunner: TaskRunner;
   // Returns the browser to use. Called by ensureBrowser(), so the browser
-  // connection is only established once a tool needs it.
-  getBrowser: () => Promise<Browser>;
+  // connection is only established once a tool needs it. The deadline, when
+  // provided, is a performance.now() timestamp.
+  getBrowser: (deadline?: number) => Promise<Browser>;
 }
 
 interface OptionGate {
@@ -391,8 +390,8 @@ export class McpContext implements Context, BrowserlessContext {
    * changed since the last call (e.g. after a reconnect), all
    * browser-dependent state is rebuilt for the new browser.
    */
-  async ensureBrowser(): Promise<Browser> {
-    const browser = await this.#options.getBrowser();
+  async ensureBrowser(deadline?: number): Promise<Browser> {
+    const browser = await this.#options.getBrowser(deadline);
     if (browser === this.#browser && this.#browserReady) {
       // Joins a still pending initialization instead of handing out
       // half-initialized state.

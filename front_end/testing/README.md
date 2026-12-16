@@ -14,6 +14,19 @@ When running a Karma unit test, the DOM that you create during a test is automat
 
 To ensure you render your component into the test DOM, use the `renderElementIntoDOM` helper, which takes any `HTMLElement` and renders it. By using this helper you ensure that it's cleaned up at the end of the test.
 
+### Accessibility audits with axe
+
+`AxeHelpers.ts` bundles axe-core. `getAxeViolations(element)` returns violations for one element. `assertNoAxeViolations(element)` throws with a readable list of violations.
+
+You can also audit the rendered test DOM (the test container and any open glass panes) automatically. The audit runs after a test passes and before its DOM is cleaned up. A violation fails the test.
+
+- For one test, pass `auditA11y` to `renderElementIntoDOM(component, {auditA11y: true})`, or to `assertScreenshot('folder/image.png', {auditA11y: true})` to audit right after the screenshot.
+- For a whole run, pass `--audit-a11y` to `./dt test` (Karma unit tests only), for example `./dt test front_end/panels/elements --audit-a11y`.
+
+Audits use `DISABLED_RULES` plus `A11Y_AUDIT_RULE_OVERRIDES`, which re-enables `aria-toggle-field-name`. `aria-input-field-name` finds real but numerous issues, so it stays opt-in. `aria-required-children` stays disabled because the bundled axe-core 3.3.2 reports false positives for children rendered through slots or across shadow roots. To change rules for one test, pass `{auditA11y: {rules: {'rule-id': {enabled: true}}}}`.
+
+Audits drop `aria-required-parent` for an item rendered without any role-bearing ancestor (for example a tree element tested on its own), because that only happens when a component is tested in isolation. `filterKnownAxeFalsePositives` implements this. Direct `getAxeViolations` calls are not filtered.
+
 ### Asserting presence of variables for TypeScript
 
 When trying to read a component's shadow DOM, TypeScript will ask that you check it's not null first:

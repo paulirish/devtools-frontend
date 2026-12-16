@@ -915,8 +915,8 @@ describe('StylesSidebarPane', () => {
         stylesSidebarPane.setFilter(/color/i);
         sectionBlocks.forEach(block => block.updateFilter());
 
-        assert.isTrue(elementStyleSections[0].element.classList.contains('hidden'));
-        assert.isFalse(inheritedStyleSections[0].element.classList.contains('hidden'));
+        assert.isTrue(elementStyleSections[0].element.hidden);
+        assert.isFalse(inheritedStyleSections[0].element.hidden);
         assert.isFalse(inheritedBlock.isHidden());
         assert.isFalse(layerBlock.isHidden());
 
@@ -924,8 +924,8 @@ describe('StylesSidebarPane', () => {
         stylesSidebarPane.setFilter(/display/i);
         sectionBlocks.forEach(block => block.updateFilter());
 
-        assert.isTrue(elementStyleSections[0].element.classList.contains('hidden'));
-        assert.isTrue(inheritedStyleSections[0].element.classList.contains('hidden'));
+        assert.isTrue(elementStyleSections[0].element.hidden);
+        assert.isTrue(inheritedStyleSections[0].element.hidden);
         assert.isTrue(inheritedBlock.isHidden());
         assert.isTrue(layerBlock.isHidden());
 
@@ -933,8 +933,8 @@ describe('StylesSidebarPane', () => {
         stylesSidebarPane.setFilter(null);
         sectionBlocks.forEach(block => block.updateFilter());
 
-        assert.isFalse(elementStyleSections[0].element.classList.contains('hidden'));
-        assert.isFalse(inheritedStyleSections[0].element.classList.contains('hidden'));
+        assert.isFalse(elementStyleSections[0].element.hidden);
+        assert.isFalse(inheritedStyleSections[0].element.hidden);
         assert.isFalse(inheritedBlock.isHidden());
         assert.isFalse(layerBlock.isHidden());
       });
@@ -4509,10 +4509,10 @@ describe('StylesSidebarPane Inactive Styles', () => {
     const statusIconA =
         blocks2[0].sections[1].element.querySelector('devtools-icon.styles-section-status') as HTMLElement;
     assert.isNotNull(statusIconB);
-    assert.isFalse(statusIconB.classList.contains('hidden'));
+    assert.isFalse(statusIconB.hidden);
     assert.strictEqual((statusIconB as Icon).name, 'warning');
     assert.strictEqual(statusIconB.title, 'This rule doesn’t currently match the selected element');
-    assert.isTrue(statusIconA.classList.contains('hidden'));
+    assert.isTrue(statusIconA.hidden);
   });
 
   it('restores inactive sections to active when they match again', async () => {

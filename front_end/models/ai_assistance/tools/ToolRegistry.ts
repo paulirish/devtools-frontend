@@ -18,11 +18,13 @@ import {GetTraceFunctionCodeTool} from './GetTraceFunctionCode.js';
 import {GetTraceMainThreadSummaryTool} from './GetTraceMainThreadSummary.js';
 import {GetTraceNetworkSummaryTool} from './GetTraceNetworkSummary.js';
 import {GetTraceResourceContentTool} from './GetTraceResourceContent.js';
+import {GetWebMcpToolDetailsTool} from './GetWebMcpToolDetails.js';
 import {ListCookiesTool} from './ListCookies.js';
 import {ListNetworkRequestsTool} from './ListNetworkRequests.js';
 import {ListPageOriginsTool} from './ListPageOrigins.js';
 import {ListSourcesTool} from './ListSources.js';
 import {ListStorageKeysTool} from './ListStorageKeys.js';
+import {ListWebMcpToolsTool} from './ListWebMcpTools.js';
 import {RecordPerformanceTraceTool} from './RecordPerformanceTrace.js';
 import {ResolveDevtoolsNodePathTool} from './ResolveDevtoolsNodePath.js';
 import {RunLighthouseTool} from './RunLighthouse.js';
@@ -59,6 +61,8 @@ export interface BaseToolsRegistryMap {
   [ToolName.GET_INSIGHT_DETAILS]: GetInsightDetailsTool;
   [ToolName.GET_STORAGE_BREAKDOWN]: GetStorageBreakdownTool;
   [ToolName.SET_ELEMENT_STYLES]: SetElementStylesTool;
+  [ToolName.LIST_WEBMCP_TOOLS]: ListWebMcpToolsTool;
+  [ToolName.GET_WEBMCP_TOOL_DETAILS]: GetWebMcpToolDetailsTool;
 }
 
 export type ToolsRegistryMap = BaseToolsRegistryMap&{
@@ -96,6 +100,8 @@ export const TOOLS: BaseToolsRegistryMap = {
   [ToolName.GET_INSIGHT_DETAILS]: new GetInsightDetailsTool(),
   [ToolName.GET_STORAGE_BREAKDOWN]: new GetStorageBreakdownTool(),
   [ToolName.SET_ELEMENT_STYLES]: new SetElementStylesTool(),
+  [ToolName.LIST_WEBMCP_TOOLS]: new ListWebMcpToolsTool(),
+  [ToolName.GET_WEBMCP_TOOL_DETAILS]: new GetWebMcpToolDetailsTool(),
 };
 
 /**

@@ -83,7 +83,7 @@ const UIStrings = {
   /**
    * @description Placeholder text for filter input in WebSocket messages view of the Network panel.
    */
-  filterUsingRegex: 'Filter using regex (example: (web)?socket)',
+  filterUsingRegex: 'Filter using regex (example: `(web)?socket`)',
 } as const;
 const str_ = i18n.i18n.registerUIStrings('panels/network/ResourceWebSocketFrameView.ts', UIStrings);
 const i18nString = i18n.i18n.getLocalizedString.bind(undefined, str_);
@@ -234,7 +234,7 @@ class ResourceFrameNode extends DataGridItem {
       if (this.#dataText.length > 0) {
         this.#binaryView = new BinaryResourceView(
             TextUtils.StreamingContentData.StreamingContentData.from(
-                new TextUtils.ContentData.ContentData(this.#dataText, true, 'applicaiton/octet-stream')),
+                new TextUtils.ContentData.ContentData(this.#dataText, true, 'application/octet-stream')),
             Platform.DevToolsPath.EmptyUrlString, Common.ResourceType.resourceTypes.WebSocket);
       }
     }

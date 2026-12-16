@@ -2984,6 +2984,32 @@ describe('MultitargetNetworkManager', () => {
     sinon.assert.calledTwice(changedEventStub);
     assert.deepEqual(requestConditions.conditions.toArray(), [condition2, condition3, condition1]);
   });
+
+  it('disables cache when interception patterns are added', async () => {
+    const cacheDisabledSetting = universe.settings.resolve(SDK.SDKSettings.cacheDisabledSettingDescriptor);
+    assert.isFalse(cacheDisabledSetting.get());
+
+    await universe.multitargetNetworkManager.setInterceptionHandlerForPatterns(
+        [{urlPattern: '*', requestStage: Protocol.Fetch.RequestStage.Response}],
+        () => Promise.resolve(),
+    );
+
+    assert.isTrue(cacheDisabledSetting.get());
+  });
+
+  it('does not disable cache when interception patterns are cleared', async () => {
+    const cacheDisabledSetting = universe.settings.resolve(SDK.SDKSettings.cacheDisabledSettingDescriptor);
+    const handler = () => Promise.resolve();
+    await universe.multitargetNetworkManager.setInterceptionHandlerForPatterns(
+        [{urlPattern: '*', requestStage: Protocol.Fetch.RequestStage.Response}],
+        handler,
+    );
+    cacheDisabledSetting.set(false);
+
+    await universe.multitargetNetworkManager.setInterceptionHandlerForPatterns([], handler);
+
+    assert.isFalse(cacheDisabledSetting.get());
+  });
 });
 
 describe('RequestURLPattern', () => {
@@ -3409,12 +3435,13 @@ describe('NetworkDispatcher', () => {
       Protocol.Network.LoadingFinishedEvent;
   describe('request', () => {
     let universe: TestUniverse;
+    let networkManager: SDK.NetworkManager.NetworkManager;
     let networkDispatcher: SDK.NetworkManager.NetworkDispatcher;
 
     beforeEach(() => {
       universe = new TestUniverse();
       const target = universe.createTarget({});
-      const networkManager = target.model(SDK.NetworkManager.NetworkManager)!;
+      networkManager = target.model(SDK.NetworkManager.NetworkManager)!;
       networkDispatcher = networkManager.dispatcher;
     });
 
@@ -3616,6 +3643,151 @@ describe('NetworkDispatcher', () => {
         {name: 'set-cookie', value: 'foo=bar'},
         {name: 'set-cookie', value: 'color=green'},
       ]);
+    });
+
+    describe('blocked cookie warnings', () => {
+      setupLocaleHooks();
+
+      afterEach(() => {
+        universe.dispose();
+      });
+
+      it('emits MessageGenerated warnings when Set-Cookie exceeds max size', () => {
+        const messages: SDK.NetworkManager.MessageGeneratedEvent[] = [];
+        networkManager.addEventListener(SDK.NetworkManager.Events.MessageGenerated, event => {
+          messages.push(event.data);
+        });
+
+        const singleUrl = 'http://127.0.0.1:8000/inspector-protocol/network/resources/set-long-cookie.php?length=4097';
+        networkDispatcher.requestWillBeSent({
+          ...requestWillBeSentEvent,
+          requestId: 'request-single' as Protocol.Network.RequestId,
+          request: {...requestWillBeSentEvent.request, url: singleUrl},
+        });
+        networkDispatcher.responseReceivedExtraInfo({
+          requestId: 'request-single' as Protocol.Network.RequestId,
+          blockedCookies: [
+            {
+              blockedReasons: [Protocol.Network.SetCookieBlockedReason.NameValuePairExceedsMaxSize],
+              cookieLine: 'a'.repeat(4097),
+            },
+          ],
+          headers: {},
+          resourceIPAddressSpace: Protocol.Network.IPAddressSpace.Loopback,
+          statusCode: 200,
+        });
+        networkDispatcher.responseReceived({
+          ...responseReceivedEvent,
+          requestId: 'request-single' as Protocol.Network.RequestId,
+          response: {...responseReceivedEvent.response, url: singleUrl},
+        });
+
+        const twoCookiesUrl =
+            'http://127.0.0.1:8000/inspector-protocol/network/resources/set-two-cookies.php?length=4097';
+        networkDispatcher.requestWillBeSent({
+          ...requestWillBeSentEvent,
+          requestId: 'request-two' as Protocol.Network.RequestId,
+          request: {...requestWillBeSentEvent.request, url: twoCookiesUrl},
+        });
+        networkDispatcher.responseReceivedExtraInfo({
+          requestId: 'request-two' as Protocol.Network.RequestId,
+          blockedCookies: [
+            {
+              blockedReasons: [Protocol.Network.SetCookieBlockedReason.NameValuePairExceedsMaxSize],
+              cookieLine: 'a'.repeat(4097),
+            },
+            {
+              blockedReasons: [Protocol.Network.SetCookieBlockedReason.NameValuePairExceedsMaxSize],
+              cookieLine: 'b'.repeat(4097),
+            },
+          ],
+          headers: {},
+          resourceIPAddressSpace: Protocol.Network.IPAddressSpace.Loopback,
+          statusCode: 200,
+        });
+        networkDispatcher.responseReceived({
+          ...responseReceivedEvent,
+          requestId: 'request-two' as Protocol.Network.RequestId,
+          response: {...responseReceivedEvent.response, url: twoCookiesUrl},
+        });
+
+        assert.deepEqual(messages, [
+          {
+            message:
+                '"Set-Cookie" header is ignored in response from URL: http://127.0.0.1:8000/inspector-protocol/network/resources/set-long-cookie.php?length=4097. The combined size of the name and value must be less than or equal to 4096 characters.' as
+                Common.UIString.LocalizedString,
+            requestId: 'request-single',
+            warning: true,
+          },
+          {
+            message:
+                '"Set-Cookie" header is ignored in response from URL: http://127.0.0.1:8000/inspector-protocol/network/resources/set-two-cookies.php?length=4097. The combined size of the name and value must be less than or equal to 4096 characters.' as
+                Common.UIString.LocalizedString,
+            requestId: 'request-two',
+            warning: true,
+          },
+          {
+            message:
+                '"Set-Cookie" header is ignored in response from URL: http://127.0.0.1:8000/inspector-protocol/network/resources/set-two-cookies.php?length=4097. The combined size of the name and value must be less than or equal to 4096 characters.' as
+                Common.UIString.LocalizedString,
+            requestId: 'request-two',
+            warning: true,
+          },
+        ]);
+      });
+
+      it('does not emit MessageGenerated warnings when Set-Cookie size is within limit', () => {
+        const messages: SDK.NetworkManager.MessageGeneratedEvent[] = [];
+        networkManager.addEventListener(SDK.NetworkManager.Events.MessageGenerated, event => {
+          messages.push(event.data);
+        });
+
+        const allowedUrl = 'http://127.0.0.1:8000/inspector-protocol/network/resources/set-long-cookie.php?length=4096';
+        networkDispatcher.requestWillBeSent({
+          ...requestWillBeSentEvent,
+          requestId: 'request-allowed' as Protocol.Network.RequestId,
+          request: {...requestWillBeSentEvent.request, url: allowedUrl},
+        });
+        networkDispatcher.responseReceivedExtraInfo({
+          requestId: 'request-allowed' as Protocol.Network.RequestId,
+          blockedCookies: [],
+          headers: {'set-cookie': 'a'.repeat(4096)},
+          resourceIPAddressSpace: Protocol.Network.IPAddressSpace.Loopback,
+          statusCode: 200,
+        });
+        networkDispatcher.responseReceived({
+          ...responseReceivedEvent,
+          requestId: 'request-allowed' as Protocol.Network.RequestId,
+          response: {...responseReceivedEvent.response, url: allowedUrl},
+        });
+
+        const otherReasonUrl =
+            'http://127.0.0.1:8000/inspector-protocol/network/resources/set-two-cookies.php?length=3072';
+        networkDispatcher.requestWillBeSent({
+          ...requestWillBeSentEvent,
+          requestId: 'request-other-reason' as Protocol.Network.RequestId,
+          request: {...requestWillBeSentEvent.request, url: otherReasonUrl},
+        });
+        networkDispatcher.responseReceivedExtraInfo({
+          requestId: 'request-other-reason' as Protocol.Network.RequestId,
+          blockedCookies: [
+            {
+              blockedReasons: [Protocol.Network.SetCookieBlockedReason.SecureOnly],
+              cookieLine: 'b'.repeat(3072),
+            },
+          ],
+          headers: {},
+          resourceIPAddressSpace: Protocol.Network.IPAddressSpace.Loopback,
+          statusCode: 200,
+        });
+        networkDispatcher.responseReceived({
+          ...responseReceivedEvent,
+          requestId: 'request-other-reason' as Protocol.Network.RequestId,
+          response: {...responseReceivedEvent.response, url: otherReasonUrl},
+        });
+
+        assert.deepEqual(messages, []);
+      });
     });
 
     it('Correctly set early hints properties on receivedResponse event', () => {
@@ -4736,6 +4908,54 @@ describe('InterceptedRequest', () => {
 
       const noThrottlingPreset = SDK.NetworkManager.getRecommendedNetworkPreset(59);
       assert.isNull(noThrottlingPreset, 'RTT 59 should be null');
+    });
+  });
+
+  describe('bypass-service-worker setting', () => {
+    function setupBypassServiceWorkerTest(initialBypass = false) {
+      const universe = new TestUniverse();
+      const setting = universe.settings.createSetting('bypass-service-worker', false);
+      if (initialBypass) {
+        setting.set(true);
+      }
+      const connection = new MockCDPConnection();
+      const setBypassSpy = sinon.spy();
+      connection.setSuccessHandler('Network.setBypassServiceWorker', params => {
+        setBypassSpy(params);
+        return {};
+      });
+      const target = universe.createTarget({connection});
+      return {setting, setBypassSpy, target};
+    }
+
+    it('forwards setting changes to Network.setBypassServiceWorker', () => {
+      const {setting, setBypassSpy} = setupBypassServiceWorkerTest();
+      sinon.assert.notCalled(setBypassSpy);
+
+      setting.set(true);
+      sinon.assert.calledOnceWithExactly(setBypassSpy, {bypass: true});
+
+      setting.set(false);
+      sinon.assert.calledTwice(setBypassSpy);
+      sinon.assert.calledWithExactly(setBypassSpy.secondCall, {bypass: false});
+    });
+
+    it('applies enabled setting on NetworkManager construction', () => {
+      const {setBypassSpy} = setupBypassServiceWorkerTest(true);
+      sinon.assert.calledOnceWithExactly(setBypassSpy, {bypass: true});
+    });
+
+    it('stops forwarding setting changes after dispose', () => {
+      const {setting, setBypassSpy, target} = setupBypassServiceWorkerTest();
+
+      setting.set(true);
+      sinon.assert.calledOnceWithExactly(setBypassSpy, {bypass: true});
+
+      target.dispose('test');
+      setBypassSpy.resetHistory();
+
+      setting.set(false);
+      sinon.assert.notCalled(setBypassSpy);
     });
   });
 });

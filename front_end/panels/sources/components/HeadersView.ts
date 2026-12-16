@@ -9,7 +9,6 @@ import type * as Protocol from '../../../generated/protocol.js';
 import * as Persistence from '../../../models/persistence/persistence.js';
 import * as Workspace from '../../../models/workspace/workspace.js';
 import * as Buttons from '../../../ui/components/buttons/buttons.js';
-import * as ComponentHelpers from '../../../ui/components/helpers/helpers.js';
 import * as UI from '../../../ui/legacy/legacy.js';
 import * as Lit from '../../../ui/lit/lit.js';
 import * as VisualLogging from '../../../ui/visual_logging/visual_logging.js';
@@ -35,13 +34,13 @@ const UIStrings = {
    * @description Error message for files which cannot be parsed.
    * @example {.headers} PH1
    */
-  errorWhenParsing: 'Error when parsing \'\'{PH1}\'\'',
+  errorWhenParsing: 'Error when parsing "{PH1}"',
   /**
    * @description Explainer for files which cannot be parsed.
    * @example {.headers} PH1
    */
   parsingErrorExplainer:
-      'This is most likely due to a syntax error in \'\'{PH1}\'\'. Try opening this file in an external editor to fix the error or delete the file and re-create the override.',
+      'This is most likely due to a syntax error in "{PH1}". Try opening this file in an external editor to fix the error or delete the file and re-create the override.',
   /**
    * @description Button text for a button which adds an additional header override rule.
    */
@@ -209,7 +208,7 @@ export class HeadersViewComponent extends HTMLElement {
     this.#headerOverrides = data.headerOverrides;
     this.#uiSourceCode = data.uiSourceCode;
     this.#parsingError = data.parsingError;
-    void ComponentHelpers.ScheduledRender.scheduleRender(this, this.#render);
+    this.#render();
   }
 
   // 'Enter' key should not create a new line in the contenteditable. Focus
@@ -393,10 +392,6 @@ export class HeadersViewComponent extends HTMLElement {
   }
 
   #render(): void {
-    if (!ComponentHelpers.ScheduledRender.isScheduledRender(this)) {
-      throw new Error('HeadersView render was not scheduled');
-    }
-
     const output: ComponentViewOutput = {};
     DEFAULT_VIEW(
         {

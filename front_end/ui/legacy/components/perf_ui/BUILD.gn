@@ -56,7 +56,6 @@ devtools_ui_module("perf_ui") {
     "../../../../ui/lit:bundle",
     "../../../../ui/settings:bundle",
     "../../../components/buttons:bundle",
-    "../../../components/render_coordinator:bundle",
     "../../../components/snackbars:bundle",
     "../../../kit:bundle",
     "../../../visual_logging:bundle",
@@ -66,7 +65,7 @@ devtools_ui_module("perf_ui") {
   deps = [ ":css_files" ]
 }
 
-devtools_entrypoint("bundle") {
+devtools_ui_entrypoint("bundle") {
   entrypoint = "perf_ui.ts"
 
   ts_deps = [ ":perf_ui" ]
@@ -93,7 +92,7 @@ devtools_entrypoint("bundle") {
   visibility += devtools_ui_legacy_visibility
 }
 
-devtools_entrypoint("meta") {
+devtools_ui_entrypoint("meta") {
   entrypoint = "perf_ui-meta.ts"
 
   ts_deps = [
@@ -133,9 +132,9 @@ devtools_ui_module("unittests") {
     "../../../../models/trace:bundle",
     "../../../../models/workspace:bundle",
     "../../../../panels/timeline/extensions:bundle",
+    "../../../../services/trace_bounds:bundle",
     "../../../../testing",
     "../../../../ui/settings:bundle",
-    "../../../components/render_coordinator:bundle",
     "../../../visual_logging:bundle",
     "../../theme_support:bundle",
   ]

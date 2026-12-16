@@ -61,6 +61,7 @@ devtools_ui_module("ai_assistance") {
     "../../models/ai_assistance:bundle",
     "../../models/badges:bundle",
     "../../models/computed_style:bundle",
+    "../../models/elements:bundle",
     "../../models/formatter:bundle",
     "../../models/lighthouse:bundle",
     "../../models/logs:bundle",
@@ -96,7 +97,7 @@ devtools_ui_module("ai_assistance") {
   ]
 }
 
-devtools_entrypoint("bundle") {
+devtools_ui_entrypoint("bundle") {
   entrypoint = "ai_assistance.ts"
 
   ts_deps = [ ":ai_assistance" ]
@@ -113,7 +114,7 @@ devtools_entrypoint("bundle") {
   visibility += devtools_panels_visibility
 }
 
-devtools_entrypoint("meta") {
+devtools_ui_entrypoint("meta") {
   entrypoint = "ai_assistance-meta.ts"
 
   ts_deps = [

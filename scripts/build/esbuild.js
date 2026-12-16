@@ -97,6 +97,9 @@ const {values} = parseArgs({
       type: 'boolean',
       default: false,
     },
+    tsconfig: {
+      type: 'string',
+    },
   },
   strict: true,
 });
@@ -116,6 +119,7 @@ const {
   'entrypoints-file': entrypointsFile,
   external,
   'node-require-shim': nodeRequireShim,
+  tsconfig,
 } = values;
 
 const platform = /** @type {import('esbuild').Platform} */ (values.platform);
@@ -189,6 +193,31 @@ if (!bundleAll) {
   if (!fs.existsSync(entrypointsFile)) {
     throw new Error(`Entrypoints file does not exist: ${entrypointsFile}`);
   }
+}
+
+// --tsconfig is the tsconfig that GN generates for the tsc type check of the
+// entrypoint. It sets two esbuild options:
+// - `tsconfig`: esbuild takes the TypeScript options from this file (e.g.
+//   `experimentalDecorators`) and does not search for a tsconfig.json above
+//   each source file.
+// - `target`: the syntax level that esbuild lowers the output to. esbuild
+//   ignores `compilerOptions.target` for this, so the value must be set
+//   explicitly as the `target` build option. It is copied from the file to
+//   keep one source of truth with tsc.
+// Without --tsconfig, esbuild uses the nearest tsconfig.json above each source
+// file and does not lower any syntax (`esnext`).
+/** @type {string|undefined} */
+let target;
+if (tsconfig) {
+  if (!fs.existsSync(tsconfig)) {
+    throw new Error(`tsconfig file does not exist: ${tsconfig}`);
+  }
+  const compilerOptions = JSON.parse(fs.readFileSync(tsconfig, 'utf-8')).compilerOptions;
+  // The esbuild `target` cannot be set without this value (see above).
+  if (typeof compilerOptions?.target !== 'string') {
+    throw new Error(`Expected compilerOptions.target in ${tsconfig}`);
+  }
+  target = compilerOptions.target.toLowerCase();
 }
 
 const outdir = path.dirname(outfile);
@@ -271,6 +300,8 @@ try {
     external: packageExternals,
     banner: nodeRequireShim ? nodeRequireShimBanner : undefined,
     plugins: [plugin],
+    tsconfig,
+    target,
     sourcemap,
     minify,
     metafile: Boolean(depfile || metafile),

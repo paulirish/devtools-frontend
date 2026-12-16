@@ -1,15 +1,13 @@
-/**
- * @license
- * Copyright 2026 Google LLC
- * SPDX-License-Identifier: Apache-2.0
- */
+// Copyright 2026 The Chromium Authors
+// Use of this source code is governed by a BSD-style license that can be
+// found in the LICENSE file.
 
 import type {ParsedArguments} from '../../config/mcp-options.js';
-import {zod} from '../../third_party/index.js';
 import type {Dialog} from '../../third_party/browser.js';
+import {zod} from '../../third_party/index.js';
+import {validateUrl} from '../../utils/url.js';
 import {ToolCategory} from '../categories.js';
 import {definePageTool, type PageToolFactory} from '../ToolDefinition.js';
-import {validateUrl} from '../../utils/url.js';
 
 export const screenshot: PageToolFactory = definePageTool(() => ({
   name: 'screenshot',

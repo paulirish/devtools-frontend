@@ -1,10 +1,8 @@
 #!/usr/bin/env node
 
-/**
- * @license
- * Copyright 2026 Google LLC
- * SPDX-License-Identifier: Apache-2.0
- */
+// Copyright 2026 The Chromium Authors
+// Use of this source code is governed by a BSD-style license that can be
+// found in the LICENSE file.
 
 import '../utils/polyfill.js';
 
@@ -14,9 +12,8 @@ import path from 'node:path';
 import process from 'node:process';
 
 import {BrowserManager} from '../BrowserManager.js';
-import {mcpOptions} from '../config/mcp-options.js';
-
 import {ConfigParser} from '../config/ConfigParser.js';
+import {mcpOptions} from '../config/mcp-options.js';
 import {McpServer} from '../index.js';
 import {ClearcutLogger} from '../telemetry/ClearcutLogger.js';
 import {computeFlagUsage} from '../telemetry/flagUtils.js';

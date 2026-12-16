@@ -24,7 +24,7 @@ devtools_foundation_module("devtools_state") {
   ]
 }
 
-devtools_entrypoint("bundle") {
+devtools_foundation_entrypoint("bundle") {
   entrypoint = "devtools_state.ts"
 
   ts_deps = [ ":devtools_state" ]
@@ -43,6 +43,7 @@ devtools_foundation_module("foundation_unittests") {
   testonly = true
 
   sources = [
+    "State.test.ts",
     "StateManager.test.ts",
     "providers/CPUThrottlingStateProvider.test.ts",
     "providers/LocalOverridesStateProvider.test.ts",

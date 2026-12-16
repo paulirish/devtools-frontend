@@ -33,7 +33,7 @@ import {
 import {type StubbedFileManager, stubFileManager} from '../../testing/FileManagerHelpers.js';
 import {makeCompleteEvent} from '../../testing/TraceHelpers.js';
 import {TraceLoader} from '../../testing/TraceLoader.js';
-import * as RenderCoordinator from '../../ui/components/render_coordinator/render_coordinator.js';
+import {createViewFunctionStub} from '../../testing/ViewFunctionHelpers.js';
 import * as UI from '../../ui/legacy/legacy.js';
 import * as SettingsUI from '../../ui/settings/settings.js';
 import * as PanelUtils from '../utils/utils.js';
@@ -112,7 +112,6 @@ describe('TimelinePanel', function() {
 
   afterEach(async () => {
     timeline.detach(/* overrideHideOnDetach= */ true);
-    await RenderCoordinator.done();
     Timeline.TimelinePanel.TimelinePanel.removeInstance();
     Workspace.IgnoreListManager.IgnoreListManager.removeInstance();
     Bindings.DebuggerWorkspaceBinding.DebuggerWorkspaceBinding.removeInstance();
@@ -258,6 +257,33 @@ describe('TimelinePanel', function() {
     assert.isNull(context.flavor(AIAssistance.AIContext.AgentFocus));
   });
 
+  it('resets the active SyntheticEventsManager when the user presses "Clear"', () => {
+    Trace.Helpers.SyntheticEvents.SyntheticEventsManager.createAndActivate([]);
+    assert.isOk(Trace.Helpers.SyntheticEvents.SyntheticEventsManager.getActiveManager());
+
+    const clearButton = timeline.element.querySelector('[title="Clear"]');
+    assert.isOk(clearButton);
+    dispatchClickEvent(clearButton);
+
+    assert.throws(() => Trace.Helpers.SyntheticEvents.SyntheticEventsManager.getActiveManager());
+  });
+
+  it('clears the active selection without an ARIA alert when the user presses "Clear"', () => {
+    const ariaAlertStub = sinon.stub(UI.ARIAUtils.LiveAnnouncer, 'alert');
+    timeline.select(Timeline.TimelineSelection.selectionFromEvent(makeCompleteEvent('RunTask', 100, 50)));
+    ariaAlertStub.resetHistory();
+
+    const clearButton = timeline.element.querySelector('[title="Clear"]');
+    assert.isOk(clearButton);
+    dispatchClickEvent(clearButton);
+
+    sinon.assert.notCalled(ariaAlertStub);
+    // Calling select(null) afterwards must not fire a "selection cleared" alert,
+    // confirming that selection was already cleared without going through select().
+    timeline.select(null);
+    sinon.assert.notCalled(ariaAlertStub);
+  });
+
   it('includes the trace metadata when saving to a file', async function() {
     const events = await TraceLoader.rawEvents(this, 'web-dev-with-commit.json.gz') as Trace.Types.Events.Event[];
     const metadata = await TraceLoader.metadata(this, 'web-dev-with-commit.json.gz');
@@ -336,6 +362,80 @@ describe('TimelinePanel', function() {
     assert.deepEqual(state.micro.minimapTraceBounds, activeBreadcrumb.window);
     assert.deepEqual(state.micro.timelineTraceWindow, activeBreadcrumb.window);
   });
+
+  it('restores active breadcrumb bounds and reuses the ModificationsManager when switching back to a trace in history',
+     async function() {
+       const boundsManager = TraceBounds.TraceBounds.BoundsManager.instance();
+
+       const firstTrace = await TraceLoader.traceFile(this, 'web-dev-modifications.json.gz');
+       await timeline.loadingComplete(firstTrace.traceEvents as Trace.Types.Events.Event[], null, firstTrace.metadata);
+       const firstManager = Timeline.ModificationsManager.ModificationsManager.activeManager();
+       assert.exists(firstManager);
+       const expectedBreadcrumb = firstManager.getTimelineBreadcrumbs().activeBreadcrumb;
+
+       const secondEvents = await TraceLoader.rawEvents(this, 'web-dev.json.gz') as Trace.Types.Events.Event[];
+       await timeline.loadingStarted();
+       await timeline.loadingComplete(secondEvents, null, null);
+       const secondManager = Timeline.ModificationsManager.ModificationsManager.activeManager();
+       assert.exists(secondManager);
+       assert.notStrictEqual(secondManager, firstManager);
+
+       timeline.navigateHistory(1);
+
+       const reactivatedManager = Timeline.ModificationsManager.ModificationsManager.activeManager();
+       assert.strictEqual(reactivatedManager, firstManager);
+       assert.lengthOf(firstManager.getAnnotations(), 2);
+       assert.lengthOf(firstManager.getEntriesFilter().expandableEntries(), 1);
+       assert.lengthOf(firstManager.getEntriesFilter().invisibleEntries(), 108);
+
+       const state = boundsManager.state();
+       assert.exists(state);
+       assert.deepEqual(state.micro.minimapTraceBounds, expectedBreadcrumb.window);
+       assert.deepEqual(state.micro.timelineTraceWindow, expectedBreadcrumb.window);
+     });
+
+  it('keeps BoundsManager and BreadcrumbsUI synced on a non-leaf active breadcrumb when switching traces',
+     async function() {
+       const boundsManager = TraceBounds.TraceBounds.BoundsManager.instance();
+
+       const firstEvents = await TraceLoader.rawEvents(this, 'web-dev.json.gz') as Trace.Types.Events.Event[];
+       await timeline.loadingComplete(firstEvents, null, null);
+       const firstManager = Timeline.ModificationsManager.ModificationsManager.activeManager();
+       assert.exists(firstManager);
+
+       const breadcrumbs = firstManager.getTimelineBreadcrumbs();
+       const fullWindow = breadcrumbs.initialBreadcrumb.window;
+       const quarter = Math.floor(fullWindow.range / 4);
+       const firstChildWindow = Trace.Helpers.Timing.traceWindowFromMicroSeconds(
+           Trace.Types.Timing.Micro(fullWindow.min + quarter),
+           Trace.Types.Timing.Micro(fullWindow.max - quarter),
+       );
+       const secondChildWindow = Trace.Helpers.Timing.traceWindowFromMicroSeconds(
+           Trace.Types.Timing.Micro(firstChildWindow.min + Math.floor(firstChildWindow.range / 4)),
+           Trace.Types.Timing.Micro(firstChildWindow.max - Math.floor(firstChildWindow.range / 4)),
+       );
+       const firstChild = breadcrumbs.add(firstChildWindow);
+       breadcrumbs.add(secondChildWindow);
+       breadcrumbs.setActiveBreadcrumb(firstChild, {removeChildBreadcrumbs: false, updateVisibleWindow: true});
+
+       const secondEvents =
+           await TraceLoader.rawEvents(this, 'web-dev-with-commit.json.gz') as Trace.Types.Events.Event[];
+       await timeline.loadingStarted();
+       await timeline.loadingComplete(secondEvents, null, null);
+
+       timeline.navigateHistory(1);
+       await timeline.updateComplete;
+
+       const state = boundsManager.state();
+       assert.exists(state);
+       assert.deepEqual(state.micro.minimapTraceBounds, firstChild.window);
+       assert.deepEqual(state.micro.timelineTraceWindow, firstChild.window);
+
+       const breadcrumbSpans = timeline.element.querySelectorAll('.breadcrumb .range');
+       assert.lengthOf(breadcrumbSpans, 3);
+       assert.isTrue(breadcrumbSpans[1].classList.contains('active-breadcrumb'));
+       assert.isFalse(breadcrumbSpans[2].classList.contains('active-breadcrumb'));
+     });
 
   describe('auto-toggling the sidebar', () => {
     function setupStubs(config: {
@@ -720,86 +820,270 @@ describe('TimelinePanel', function() {
     assert.isTrue(Tracing.FreshRecording.Tracker.instance().recordingIsFresh(parsedTrace));
   });
 
-  it('uses primaryPageTarget and scriptUrl for departed frames and does not retry failed source map loads',
-     async function() {
-       const primaryTarget = createTarget({targetManager});
-       try {
-         const {traceEvents, metadata} = await TraceLoader.traceFile(this, 'enhanced-traces.json');
-         // Add a cross-origin //# sourceURL= to verify #createSourceMapResolver uses
-         // script.url rather than script.sourceUrl as initiator.initiatorUrl.
-         const eventsWithSpoofedSourceUrl = traceEvents.map(event => {
-           if (Trace.Types.Events.isRundownScript(event)) {
-             return {
-               ...event,
-               args: {
-                 ...event.args,
-                 data: {
-                   ...event.args.data,
-                   hasSourceUrl: true,
-                   sourceUrl: 'https://spoofed-origin.example.com/spoofed.js',
-                 },
-               },
-             };
-           }
-           return event;
-         });
-         const consoleErrorStub = sinon.stub(console, 'error');
-         const loadResourceStub = resourceLoader.loadResource as sinon.SinonStub;
-         loadResourceStub.rejects(new Error('CSP violation'));
+  it('uses the live frame target and scriptUrl and does not retry failed source map loads', async function() {
+    const primaryTarget = createTarget({targetManager});
+    try {
+      const resourceTreeModel = primaryTarget.model(SDK.ResourceTreeModel.ResourceTreeModel);
+      assert.exists(resourceTreeModel);
+      resourceTreeModel.frameAttached('21D58E83A5C17916277166140F6A464B' as Protocol.Page.FrameId, null);
 
-         timeline['setState'](Timeline.TimelinePanel.State.RECORDING);
-         await timeline.loadingStarted();
-         await timeline.loadingComplete(eventsWithSpoofedSourceUrl as Trace.Types.Events.Event[], null, metadata);
+      const {traceEvents, metadata} = await TraceLoader.traceFile(this, 'enhanced-traces.json');
+      // Add a cross-origin //# sourceURL= to verify #createSourceMapResolver uses
+      // script.url rather than script.sourceUrl as initiator.initiatorUrl.
+      const eventsWithSpoofedSourceUrl = traceEvents.map(event => {
+        if (Trace.Types.Events.isRundownScript(event)) {
+          return {
+            ...event,
+            args: {
+              ...event.args,
+              data: {
+                ...event.args.data,
+                hasSourceUrl: true,
+                sourceUrl: 'https://spoofed-origin.example.com/spoofed.js',
+              },
+            },
+          };
+        }
+        return event;
+      });
+      const consoleErrorStub = sinon.stub(console, 'error');
+      const loadResourceStub = resourceLoader.loadResource as sinon.SinonStub;
+      loadResourceStub.rejects(new Error('CSP violation'));
 
-         // http://localhost:8080/source.map.json was already attempted during #createSourceMapResolver,
-         // so #retainSourceMapsForEnhancedTrace must not retry it after it failed.
-         sinon.assert.calledOnce(loadResourceStub);
-         assert.strictEqual(loadResourceStub.firstCall.args[0], 'http://localhost:8080/source.map.json');
-         const initiator = loadResourceStub.firstCall.args[1] as SDK.PageResourceLoader.PageResourceLoadInitiator;
-         assert.strictEqual(initiator.target, primaryTarget,
-                            'Expected initiator.target to be primaryPageTarget, not null');
-         assert.strictEqual(initiator.initiatorUrl, 'http://localhost:8080/index.html');
-         sinon.assert.calledWith(
-             consoleErrorStub,
-             sinon.match.has(
-                 'message',
-                 sinon.match(/Could not load content for http:\/\/localhost:8080\/source\.map\.json: CSP violation/)));
-       } finally {
-         primaryTarget.dispose('test');
-       }
-     });
+      timeline['setState'](Timeline.TimelinePanel.State.RECORDING);
+      await timeline.loadingStarted();
+      await timeline.loadingComplete(eventsWithSpoofedSourceUrl as Trace.Types.Events.Event[], null, metadata);
 
-  it('uses primaryPageTarget in retainSourceMapsForEnhancedTrace for scripts skipped by ScriptsHandler',
-     async function() {
-       const primaryTarget = createTarget({targetManager});
-       try {
-         const {traceEvents, metadata} = await TraceLoader.traceFile(this, 'enhanced-traces.json');
-         // Filter out the RundownScriptCompiled event that associates a script with a frame so that ScriptsHandler
-         // skips source map resolution, leaving the unassociated-frame scripts to #retainSourceMapsForEnhancedTrace.
-         const eventsWithoutAssociatedFrameScript = traceEvents.filter(event => {
-           return !(Trace.Types.Events.isRundownScriptCompiled(event) &&
-                    event.args?.data?.frame === '21D58E83A5C17916277166140F6A464B');
-         });
-         const loadResourceStub = resourceLoader.loadResource as sinon.SinonStub;
-         loadResourceStub.resolves({
-           content: JSON.stringify({version: 3, sources: [], names: [], mappings: ''}),
-         });
+      // http://localhost:8080/source.map.json was already attempted during #createSourceMapResolver,
+      // so #retainSourceMapsForEnhancedTrace must not retry it after it failed.
+      sinon.assert.calledOnce(loadResourceStub);
+      assert.strictEqual(loadResourceStub.firstCall.args[0], 'http://localhost:8080/source.map.json');
+      const initiator = loadResourceStub.firstCall.args[1] as SDK.PageResourceLoader.PageResourceLoadInitiator;
+      assert.strictEqual(initiator.target, primaryTarget);
+      assert.strictEqual(initiator.initiatorUrl, 'http://localhost:8080/index.html');
+      sinon.assert.calledWith(
+          consoleErrorStub,
+          sinon.match.has(
+              'message',
+              sinon.match(/Could not load content for http:\/\/localhost:8080\/source\.map\.json: CSP violation/)));
+    } finally {
+      primaryTarget.dispose('test');
+    }
+  });
 
-         timeline['setState'](Timeline.TimelinePanel.State.RECORDING);
-         await timeline.loadingStarted();
-         await timeline.loadingComplete(eventsWithoutAssociatedFrameScript as Trace.Types.Events.Event[], null,
-                                        metadata ?? {});
+  it('skips source map loads for departed frames and frameless scripts', async function() {
+    const primaryTarget = createTarget({targetManager});
+    try {
+      const {traceEvents, metadata} = await TraceLoader.traceFile(this, 'enhanced-traces.json');
+      const loadResourceStub = resourceLoader.loadResource as sinon.SinonStub;
+      loadResourceStub.resolves({
+        content: JSON.stringify({version: 3, sources: [], names: [], mappings: ''}),
+      });
 
-         sinon.assert.calledOnce(loadResourceStub);
-         assert.strictEqual(loadResourceStub.firstCall.args[0], 'http://localhost:8080/source.map.json');
-         const initiator = loadResourceStub.firstCall.args[1] as SDK.PageResourceLoader.PageResourceLoadInitiator;
-         assert.strictEqual(initiator.target, primaryTarget,
-                            'Expected initiator.target to be primaryPageTarget, not null');
-         assert.strictEqual(initiator.initiatorUrl, 'http://localhost:8080/index.html');
-       } finally {
-         primaryTarget.dispose('test');
-       }
-     });
+      timeline['setState'](Timeline.TimelinePanel.State.RECORDING);
+      await timeline.loadingStarted();
+      await timeline.loadingComplete(traceEvents as Trace.Types.Events.Event[], null, metadata ?? {});
+
+      // Neither departed frames nor scripts without an associated frame (e.g. workers)
+      // should fall back to primaryPageTarget.
+      sinon.assert.notCalled(loadResourceStub);
+    } finally {
+      primaryTarget.dispose('test');
+    }
+  });
+
+  function makeWorkerSessionEvent(pid: number, tid: number,
+                                  workerId: string): Trace.Types.Events.TracingSessionIdForWorker {
+    return {
+      cat: 'disabled-by-default-devtools.timeline',
+      name: 'TracingSessionIdForWorker',
+      ph: Trace.Types.Events.Phase.INSTANT,
+      s: Trace.Types.Events.Scope.THREAD,
+      pid: Trace.Types.Events.ProcessID(pid),
+      tid: Trace.Types.Events.ThreadID(tid),
+      ts: Trace.Types.Timing.Micro(50442438976),
+      args: {
+        data: {
+          frame: '21D58E83A5C17916277166140F6A464B',
+          url: 'http://localhost:8080/worker.js',
+          workerId: Trace.Types.Events.WorkerId(workerId),
+          workerThreadId: Trace.Types.Events.ThreadID(tid),
+        },
+      },
+    };
+  }
+
+  it('reuses an existing source map from a live worker DebuggerModel without fetching', async function() {
+    const primaryTarget = createTarget({targetManager});
+    const workerTarget = createTarget({
+      id: 'worker-target-id' as Protocol.Target.TargetID,
+      parentTarget: primaryTarget,
+      type: SDK.Target.Type.Worker,
+      targetManager,
+    });
+    const previousRetainRawSourceMaps = SDK.SourceMap.SourceMap.retainRawSourceMaps;
+    SDK.SourceMap.SourceMap.retainRawSourceMaps = true;
+    try {
+      const debuggerModel = workerTarget.model(SDK.DebuggerModel.DebuggerModel);
+      assert.exists(debuggerModel);
+      const scriptUrl = Platform.DevToolsPath.urlString`http://localhost:8080/index.html`;
+      const sourceMapUrl = Platform.DevToolsPath.urlString`http://localhost:8080/source.map.json`;
+      const sdkScript =
+          debuggerModel.parsedScriptSource('1' as Protocol.Runtime.ScriptId, scriptUrl, 0, 0, 0, 0, 1, '', null,
+                                           undefined, false, false, 0, null, null, null, null, null, scriptUrl, null);
+      const rawSourceMap: SDK.SourceMap.SourceMapV3 = {version: 3, sources: ['worker.ts'], names: [], mappings: ''};
+      const existingSourceMap =
+          new SDK.SourceMap.SourceMap(scriptUrl, sourceMapUrl, rawSourceMap, Common.Console.Console.instance());
+      sinon.stub(debuggerModel.sourceMapManager(), 'sourceMapForClientPromise')
+          .withArgs(sdkScript)
+          .resolves(existingSourceMap);
+
+      const {traceEvents} = await TraceLoader.traceFile(this, 'enhanced-traces.json');
+      const workerSessionEvent = makeWorkerSessionEvent(8052, 775, 'worker-target-id');
+      const metadata: Trace.Types.File.MetaData = {};
+      const loadResourceStub = resourceLoader.loadResource as sinon.SinonStub;
+
+      timeline['setState'](Timeline.TimelinePanel.State.RECORDING);
+      await timeline.loadingStarted();
+      await timeline.loadingComplete([...traceEvents, workerSessionEvent] as Trace.Types.Events.Event[], null,
+                                     metadata);
+
+      sinon.assert.notCalled(loadResourceStub);
+      assert.deepEqual(metadata.sourceMaps, [{
+                         url: 'http://localhost:8080/index.html',
+                         sourceMapUrl: 'http://localhost:8080/source.map.json',
+                         sourceMap: rawSourceMap,
+                       }]);
+    } finally {
+      SDK.SourceMap.SourceMap.retainRawSourceMaps = previousRetainRawSourceMaps;
+      workerTarget.dispose('test');
+      primaryTarget.dispose('test');
+    }
+  });
+
+  it('loads worker source maps through the live worker target with frameId null', async function() {
+    const primaryTarget = createTarget({targetManager});
+    const workerTarget = createTarget({
+      id: 'worker-target-id' as Protocol.Target.TargetID,
+      parentTarget: primaryTarget,
+      type: SDK.Target.Type.Worker,
+      targetManager,
+    });
+    try {
+      const {traceEvents} = await TraceLoader.traceFile(this, 'enhanced-traces.json');
+      const workerSessionEvent = makeWorkerSessionEvent(8052, 775, 'worker-target-id');
+      const rawSourceMap: SDK.SourceMap.SourceMapV3 = {version: 3, sources: ['worker.ts'], names: [], mappings: ''};
+      const metadata: Trace.Types.File.MetaData = {};
+      const loadResourceStub = resourceLoader.loadResource as sinon.SinonStub;
+      loadResourceStub.resolves({content: JSON.stringify(rawSourceMap)});
+
+      timeline['setState'](Timeline.TimelinePanel.State.RECORDING);
+      await timeline.loadingStarted();
+      await timeline.loadingComplete([...traceEvents, workerSessionEvent] as Trace.Types.Events.Event[], null,
+                                     metadata);
+
+      sinon.assert.calledOnce(loadResourceStub);
+      assert.strictEqual(loadResourceStub.firstCall.args[0], 'http://localhost:8080/source.map.json');
+      const initiator = loadResourceStub.firstCall.args[1] as SDK.PageResourceLoader.PageResourceLoadInitiator;
+      assert.strictEqual(initiator.target, workerTarget);
+      assert.isNull(initiator.frameId);
+      assert.strictEqual(initiator.initiatorUrl, 'http://localhost:8080/index.html');
+      assert.deepEqual(metadata.sourceMaps, [{
+                         url: 'http://localhost:8080/index.html',
+                         sourceMapUrl: 'http://localhost:8080/source.map.json',
+                         sourceMap: rawSourceMap,
+                       }]);
+    } finally {
+      workerTarget.dispose('test');
+      primaryTarget.dispose('test');
+    }
+  });
+
+  it('does not match a worker target when only tid matches in a different process', async function() {
+    const primaryTarget = createTarget({targetManager});
+    const workerTarget = createTarget({
+      id: 'worker-target-id' as Protocol.Target.TargetID,
+      parentTarget: primaryTarget,
+      type: SDK.Target.Type.Worker,
+      targetManager,
+    });
+    try {
+      const {traceEvents} = await TraceLoader.traceFile(this, 'enhanced-traces.json');
+      const workerSessionInOtherProcess = makeWorkerSessionEvent(9999, 775, 'worker-target-id');
+      const loadResourceStub = resourceLoader.loadResource as sinon.SinonStub;
+
+      timeline['setState'](Timeline.TimelinePanel.State.RECORDING);
+      await timeline.loadingStarted();
+      await timeline.loadingComplete([...traceEvents, workerSessionInOtherProcess] as Trace.Types.Events.Event[], null,
+                                     {});
+
+      sinon.assert.notCalled(loadResourceStub);
+    } finally {
+      workerTarget.dispose('test');
+      primaryTarget.dispose('test');
+    }
+  });
+
+  it('skips source map loads for terminated workers and non-worker target IDs', async function() {
+    const primaryTarget = createTarget({targetManager});
+    const oopifTarget = createTarget({
+      id: 'oopif-target-id' as Protocol.Target.TargetID,
+      parentTarget: primaryTarget,
+      type: SDK.Target.Type.FRAME,
+      targetManager,
+    });
+    try {
+      const {traceEvents} = await TraceLoader.traceFile(this, 'enhanced-traces.json');
+      const nonWorkerSessionEvent = makeWorkerSessionEvent(8052, 775, 'oopif-target-id');
+      const terminatedWorkerSessionEvent = makeWorkerSessionEvent(8050, 775, 'terminated-worker-id');
+      const loadResourceStub = resourceLoader.loadResource as sinon.SinonStub;
+
+      timeline['setState'](Timeline.TimelinePanel.State.RECORDING);
+      await timeline.loadingStarted();
+      await timeline.loadingComplete(
+          [...traceEvents, nonWorkerSessionEvent, terminatedWorkerSessionEvent] as Trace.Types.Events.Event[], null,
+          {});
+
+      sinon.assert.notCalled(loadResourceStub);
+    } finally {
+      oopifTarget.dispose('test');
+      primaryTarget.dispose('test');
+    }
+  });
+
+  it('decodes data URL source maps for imported traces with no live frame', async function() {
+    const {traceEvents} = await TraceLoader.traceFile(this, 'enhanced-traces.json');
+    const rawSourceMap: SDK.SourceMap.SourceMapV3 = {version: 3, sources: ['inline.ts'], names: [], mappings: ''};
+    const dataSourceMapUrl = `data:application/json;base64,${btoa(JSON.stringify(rawSourceMap))}`;
+    const eventsWithDataUrl = traceEvents.map(event => {
+      if (Trace.Types.Events.isRundownScript(event)) {
+        return {
+          ...event,
+          args: {
+            ...event.args,
+            data: {
+              ...event.args.data,
+              sourceMapUrl: dataSourceMapUrl,
+            },
+          },
+        };
+      }
+      return event;
+    });
+    const loadResourceStub = resourceLoader.loadResource as sinon.SinonStub;
+    loadResourceStub.resolves({content: JSON.stringify(rawSourceMap)});
+
+    await timeline.loadingComplete(eventsWithDataUrl as Trace.Types.Events.Event[], null, null);
+
+    sinon.assert.calledOnce(loadResourceStub);
+    assert.strictEqual(loadResourceStub.firstCall.args[0], dataSourceMapUrl);
+    const initiator = loadResourceStub.firstCall.args[1] as SDK.PageResourceLoader.PageResourceLoadInitiator;
+    assert.isNull(initiator.target);
+    assert.strictEqual(initiator.frameId, '21D58E83A5C17916277166140F6A464B');
+    const parsedScript = traceModel.parsedTrace()?.data.Scripts.scripts.find(
+        s => s.frame === '21D58E83A5C17916277166140F6A464B' && s.scriptId === '1');
+    assert.exists(parsedScript?.sourceMap);
+  });
 
   describe('console.profile confirmation dialog', () => {
     it('loads CPU profile when user accepts confirmation dialog', async function() {
@@ -953,6 +1237,25 @@ describe('TimelinePanel', function() {
        await timeline.loadingComplete(events, null, null);
        assert.isTrue(timeline.getFlameChart().isShowing());
      });
+
+  it('mounts the minimap and the flame chart when the panel leaves the landing page', async () => {
+    assert.isNull(timeline.element.querySelector('devtools-widget[data-timeline-minimap]'));
+    assert.isNull(timeline.element.querySelector('devtools-widget[data-timeline-flamechart]'));
+
+    await timeline.loadingStarted();
+
+    assert.isNotNull(timeline.element.querySelector('devtools-widget[data-timeline-minimap]'));
+    assert.isNotNull(timeline.element.querySelector('devtools-widget[data-timeline-flamechart]'));
+  });
+
+  it('mounts a hidden flame chart on demand on the landing page', () => {
+    assert.isNull(timeline.element.querySelector('devtools-widget[data-timeline-flamechart]'));
+
+    const flameChart = timeline.getFlameChart();
+
+    assert.instanceOf(flameChart, Timeline.TimelineFlameChartView.TimelineFlameChartView);
+    assert.isFalse(flameChart.isShowing());
+  });
 
   it('ignores unrelated window messages when launching a rehydrated session', async function() {
     sinon.stub(window, 'open').returns(window);
@@ -1243,7 +1546,6 @@ describe('TimelinePanel', function() {
       select.dispatchEvent(new Event('change'));
       sinon.assert.calledOnceWithExactly(onSelect, 'isolate-1');
     });
-
     function renderMainToolbar(overrides: Partial<Timeline.TimelinePanel.MainToolbarViewInput> = {},
                                target: HTMLElement = document.createElement('div')): HTMLElement {
       const s = Common.Settings.Settings.instance().createSetting('main-toolbar-view-test', false);
@@ -1314,6 +1616,156 @@ describe('TimelinePanel', function() {
       assert.isUndefined(recordButton.jslogContext);
       assert.strictEqual(recordButton.getAttribute('jslog'), jslogBefore);
     });
+
+    function renderSplitPaneView(mountTraceView: boolean): UI.Widget.Widget {
+      const host = new UI.Widget.Widget();
+      renderElementIntoDOM(host, {allowMultipleChildren: true});
+      const noop = (): void => {};
+      Timeline.TimelinePanel.DEFAULT_SPLIT_PANE_VIEW({
+        flameChartDelegate: timeline,
+        commentManager: new CommentManager.CommentManager.CommentManager(),
+        showMemoryGraph: true,
+        minimapData: null,
+        parsedTrace: null,
+        annotationsData: {annotations: [], annotationEntryToColorMap: new Map()},
+        showLandingPage: true,
+        mountTraceView,
+        statusDialog: null,
+        onOverviewMouseMove: noop,
+        onOverviewMouseLeave: noop,
+        onMainEntryHovered: noop,
+        onEntryLabelAnnotationClicked: noop,
+        onTimeRangeBoundsHovered: noop,
+        onInsightDeactivated: noop,
+        onInsightActivated: noop,
+        onInsightProvideOverlays: noop,
+        onEventReferenceClick: noop,
+        onRemoveAnnotation: noop,
+        onRevealAnnotation: noop,
+        onHoverAnnotation: noop,
+        onAnnotationHoverOut: noop,
+        onInsightSetHovered: noop,
+        onInsightSetZoom: noop,
+        onSidebarShowModeChanged: noop,
+      },
+                                                     undefined, host.contentElement);
+      return host;
+    }
+
+    it('renders split view and child widgets in DEFAULT_SPLIT_PANE_VIEW', () => {
+      const host = renderSplitPaneView(/* mountTraceView= */ true);
+      const splitView = host.contentElement.querySelector<UI.SplitWidget.SplitWidgetElement>('devtools-split-view');
+      assert.instanceOf(splitView?.getWidget(), UI.SplitWidget.SplitWidget);
+      const searchableEl = host.contentElement.querySelector<UI.Widget.WidgetElement<UI.SearchableView.SearchableView>>(
+          'devtools-widget.searchable-view');
+      assert.instanceOf(searchableEl?.getWidget(), UI.SearchableView.SearchableView);
+      assert.isNotNull(host.contentElement.querySelector('devtools-widget[data-timeline-minimap]'));
+      assert.isNotNull(host.contentElement.querySelector('devtools-widget[data-timeline-flamechart]'));
+      assert.isNotNull(host.contentElement.querySelector('.timeline-landing-page'));
+      host.detach();
+    });
+
+    it('renders no minimap or flame chart in DEFAULT_SPLIT_PANE_VIEW when the trace view is not mounted', () => {
+      const host = renderSplitPaneView(/* mountTraceView= */ false);
+      assert.isNull(host.contentElement.querySelector('devtools-widget[data-timeline-minimap]'));
+      assert.isNull(host.contentElement.querySelector('devtools-widget.searchable-view'));
+      assert.isNull(host.contentElement.querySelector('devtools-widget[data-timeline-flamechart]'));
+      assert.isNotNull(host.contentElement.querySelector('.timeline-landing-page'));
+      host.detach();
+    });
+
+    it('renders panel layout and child widgets in DEFAULT_VIEW', () => {
+      const host = new UI.Widget.Widget();
+      renderElementIntoDOM(host, {allowMultipleChildren: true});
+      const output: Timeline.TimelinePanel.ViewOutput = {};
+      const boolSetting = Common.Settings.Settings.instance().createSetting('timeline-show-screenshots', true);
+      const noop = (): void => {};
+      Timeline.TimelinePanel.DEFAULT_VIEW({
+        isNode: false,
+        canRecord: true,
+        isIdle: true,
+        isLoading: false,
+        isViewingTrace: false,
+        showSidebarToggleButton: false,
+        sidebarShown: false,
+        onToggleSidebar: noop,
+        historyButton: {title: 'Live metrics', ariaLabel: 'History', tooltip: 'History', enabled: false},
+        onHistoryClick: noop,
+        isolateSelector: null,
+        uiControlsEnabled: true,
+        showScreenshotsSetting: boolSetting,
+        showScreenshotsTitle: 'Screenshots',
+        showMemorySetting: boolSetting,
+        showMemoryTitle: 'Memory',
+        dimThirdPartiesSetting: boolSetting,
+        thirdPartyCheckboxDisabled: false,
+        thirdPartyCheckboxIndeterminate: false,
+        annotationsExist: false,
+        settingsToggle: {toggled: false, checked: false, title: 'Capture settings', onToggle: () => {}},
+        navigationSettingInitialized: true,
+        isNavClassic: false,
+        shortcutsDialogTitle: 'Shortcuts' as Platform.UIString.LocalizedString,
+        shortcuts: [],
+        shortcutsDialogOpen: false,
+        showSettingsPane: true,
+        showScreenshots: true,
+        captureSelectorStatsSetting: boolSetting,
+        captureSelectorStatsTitle: 'Enable CSS selector stats (slow)',
+        captureLayersAndPicturesSetting: boolSetting,
+        captureLayersAndPicturesTitle: 'Enable advanced paint instrumentation (slow)',
+        disableCaptureJSProfileSetting: boolSetting,
+        disableCaptureJSProfileTitle: 'Disable JavaScript samples',
+        screenshotCaptureModeTitle: 'Screenshot resolution',
+        selectedScreenshotCaptureMode: 'auto',
+        thirdPartyTracksSetting: boolSetting,
+        thirdPartyTracksTitle: 'Show custom tracks',
+        flameChartDelegate: timeline,
+        commentManager: new CommentManager.CommentManager.CommentManager(),
+        showMemoryGraph: true,
+        minimapData: null,
+        parsedTrace: null,
+        annotationsData: {annotations: [], annotationEntryToColorMap: new Map()},
+        showLandingPage: true,
+        mountTraceView: true,
+        statusDialog: null,
+        onOverviewMouseMove: noop,
+        onOverviewMouseLeave: noop,
+        onMainEntryHovered: noop,
+        onEntryLabelAnnotationClicked: noop,
+        onTimeRangeBoundsHovered: noop,
+        onInsightDeactivated: noop,
+        onInsightActivated: noop,
+        onInsightProvideOverlays: noop,
+        onEventReferenceClick: noop,
+        onRemoveAnnotation: noop,
+        onRevealAnnotation: noop,
+        onHoverAnnotation: noop,
+        onAnnotationHoverOut: noop,
+        onInsightSetHovered: noop,
+        onInsightSetZoom: noop,
+        onSidebarShowModeChanged: noop,
+        canOpenContextMenu: true,
+        isFlameChartEntryAt: () => false,
+        onPopulateContextMenu: noop,
+        onTogglePopover: noop,
+        onClearClick: noop,
+        onLoadClick: noop,
+        onSaveToFile: async () => {},
+        onHomeClick: noop,
+        onNavRadioChange: noop,
+        onScreenshotPresetChange: noop,
+        onLoadFromFile: noop,
+      },
+                                          output, host.contentElement);
+      assert.isNotNull(host.contentElement.querySelector('.timeline-toolbar-container'));
+      const settingsPane = host.contentElement.querySelector<HTMLElement>('.timeline-settings-pane');
+      assert.isNotNull(settingsPane);
+      assert.isFalse(settingsPane.hidden);
+      const splitView = host.contentElement.querySelector<UI.SplitWidget.SplitWidgetElement>('devtools-split-view');
+      assert.instanceOf(splitView?.getWidget(), UI.SplitWidget.SplitWidget);
+      assert.isFunction(output.openFileSelector);
+      host.detach();
+    });
   });
 
   it('reads export trace settings in handleSaveToFileAction', async () => {
@@ -1343,6 +1795,112 @@ describe('TimelinePanel', function() {
       includeSourceMaps: true,
       addModifications: false,
       shouldCompress: false,
+    });
+  });
+
+  describe('presenter', () => {
+    let panel: Timeline.TimelinePanel.TimelinePanel|undefined;
+
+    afterEach(() => {
+      panel?.detach();
+      panel = undefined;
+    });
+
+    function createPanelWithStub() {
+      timeline.detach(/* overrideHideOnDetach= */ true);
+      const view = createViewFunctionStub(Timeline.TimelinePanel.TimelinePanel);
+      panel = new Timeline.TimelinePanel.TimelinePanel(resourceLoader, targetManager, isolateManager,
+                                                       new CommentManager.CommentManager.CommentManager(), traceModel,
+                                                       view);
+      renderElementIntoDOM(panel);
+      return {panel, view};
+    }
+
+    it('projects initial idle state to the view', () => {
+      const {view} = createPanelWithStub();
+      assert.isTrue(view.input.isIdle);
+      assert.isFalse(view.input.isLoading);
+      assert.isFalse(view.input.isViewingTrace);
+      assert.isFalse(view.input.showSidebarToggleButton);
+      assert.isFalse(view.input.thirdPartyCheckboxDisabled);
+      assert.isFalse(view.input.mountTraceView);
+    });
+
+    it('updates thirdPartyCheckboxDisabled asynchronously via set3PCheckboxDisabled', async () => {
+      const {panel, view} = createPanelWithStub();
+      await view.nextInput;
+      panel.set3PCheckboxDisabled(true);
+      assert.isTrue((await view.nextInput).thirdPartyCheckboxDisabled);
+    });
+
+    it('updates trace viewing state on loadingComplete', async function() {
+      const {panel, view} = createPanelWithStub();
+      await view.nextInput;
+      const events = await TraceLoader.rawEvents(this, 'web-dev.json.gz') as Trace.Types.Events.Event[];
+      await panel.loadingComplete(events, null, null);
+      const loadedInput = await view.nextInput;
+      assert.isTrue(loadedInput.isViewingTrace);
+      assert.isTrue(loadedInput.showSidebarToggleButton);
+      assert.isTrue(loadedInput.navigationSettingInitialized);
+      assert.isNotNull(loadedInput.parsedTrace);
+      assert.isFalse(loadedInput.showLandingPage);
+      assert.isTrue(loadedInput.mountTraceView);
+    });
+
+    it('resets trace viewing state on onClearClick', async function() {
+      const {panel, view} = createPanelWithStub();
+      await view.nextInput;
+      const events = await TraceLoader.rawEvents(this, 'web-dev.json.gz') as Trace.Types.Events.Event[];
+      await panel.loadingComplete(events, null, null);
+      await view.nextInput;
+
+      view.input.onClearClick();
+      const clearedInput = await view.nextInput;
+      assert.isFalse(clearedInput.isViewingTrace);
+      assert.isFalse(clearedInput.showSidebarToggleButton);
+      assert.isNull(clearedInput.parsedTrace);
+      assert.isTrue(clearedInput.showLandingPage);
+      assert.isTrue(clearedInput.mountTraceView);
+    });
+
+    it('projects statusDialog config when loading starts', async () => {
+      const {panel, view} = createPanelWithStub();
+      await view.nextInput;
+      await panel.loadingStarted();
+      const loadingInput = await view.nextInput;
+      assert.isFalse(loadingInput.showLandingPage);
+      assert.isTrue(loadingInput.mountTraceView);
+      assert.isNotNull(loadingInput.statusDialog);
+      assert.strictEqual(loadingInput.statusDialog?.progressPercent, 0);
+    });
+
+    it('updates showSettingsPane when timeline-show-settings-toolbar toggles', async () => {
+      const {view} = createPanelWithStub();
+      const setting = Common.Settings.Settings.instance().createSetting('timeline-show-settings-toolbar', false);
+      try {
+        await view.nextInput;
+        setting.set(true);
+        assert.isTrue((await view.nextInput).showSettingsPane);
+        setting.set(false);
+        assert.isFalse((await view.nextInput).showSettingsPane);
+      } finally {
+        setting.set(false);
+      }
+    });
+
+    it('persists navigation radio selection from onNavRadioChange', async () => {
+      const {view} = createPanelWithStub();
+      const navSetting = Common.Settings.Settings.instance().resolve(
+          SettingsUI.TimelineSettings.flamechartSelectedNavigationSettingDescriptor);
+      try {
+        await view.nextInput;
+        view.input.onNavRadioChange('classic');
+        assert.isTrue((await view.nextInput).isNavClassic);
+        view.input.onNavRadioChange('modern');
+        assert.isFalse((await view.nextInput).isNavClassic);
+      } finally {
+        navSetting.set('classic');
+      }
     });
   });
 
@@ -1424,5 +1982,25 @@ describe('TimelinePanel', function() {
       target.dispose('test');
       secondTarget.dispose('test');
     }
+  });
+
+  it('wraps the main toolbar at narrow widths without overflowing the container', async () => {
+    await timeline.updateComplete;
+    timeline.element.style.width = '200px';
+    timeline.element.style.height = '400px';
+
+    const container = timeline.element.querySelector<HTMLElement>('.timeline-toolbar-container');
+    const mainToolbar = timeline.element.querySelector<HTMLElement>('.timeline-main-toolbar');
+    const rightToolbar = timeline.element.querySelector<HTMLElement>('.timeline-right-toolbar');
+    assert.exists(container);
+    assert.exists(mainToolbar);
+    assert.exists(rightToolbar);
+
+    const containerRect = container.getBoundingClientRect();
+    const mainRect = mainToolbar.getBoundingClientRect();
+    const rightRect = rightToolbar.getBoundingClientRect();
+    assert.isAtMost(mainRect.right, containerRect.right);
+    assert.isAtMost(rightRect.right, containerRect.right);
+    assert.isAbove(mainRect.height, 40);
   });
 });

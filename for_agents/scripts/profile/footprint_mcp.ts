@@ -1,8 +1,6 @@
-/**
- * @license
- * Copyright 2026 Google LLC
- * SPDX-License-Identifier: Apache-2.0
- */
+// Copyright 2026 The Chromium Authors
+// Use of this source code is governed by a BSD-style license that can be
+// found in the LICENSE file.
 
 /**
  * Measures the idle memory footprint of a freshly launched MCP server.
@@ -13,6 +11,8 @@
  * tree has no telemetry watchdog: it starts on the first tool call.
  */
 
+import {Client} from '@modelcontextprotocol/client';
+import {StdioClientTransport} from '@modelcontextprotocol/client/stdio';
 import {execFile} from 'node:child_process';
 import fs from 'node:fs';
 import http from 'node:http';
@@ -21,10 +21,11 @@ import os from 'node:os';
 import path from 'node:path';
 import {parseArgs, promisify} from 'node:util';
 
-import {Client} from '@modelcontextprotocol/client';
-import {StdioClientTransport} from '@modelcontextprotocol/client/stdio';
-
-import {formatBytes, parseNonNegativeInteger} from './utils.ts';
+import {
+  formatBytes,
+  parseNonNegativeInteger,
+  resolveMcpServerPath,
+} from './utils.ts';
 
 const execFileAsync = promisify(execFile);
 
@@ -331,7 +332,7 @@ async function launchAndMeasure(
   configuration: FootprintConfiguration,
   iteration: number,
   options: FootprintOptions,
-  rootDir: string,
+  serverPath: string,
   clearcutUrl: string,
 ): Promise<TreeMeasurement> {
   const env: Record<string, string> = {};
@@ -354,10 +355,7 @@ async function launchAndMeasure(
   }
 
   const args = [
-    path.join(
-      rootDir,
-      '../out/Default/gen/for_agents/src/bin/chrome-devtools-mcp.js',
-    ),
+    serverPath,
     '--headless',
     '--isolated',
     ...configuration.serverArgs,
@@ -398,7 +396,7 @@ async function launchAndMeasure(
 async function profileConfiguration(
   configuration: FootprintConfiguration,
   options: FootprintOptions,
-  rootDir: string,
+  serverPath: string,
   clearcutUrl: string,
 ): Promise<ConfigurationResult> {
   console.log(`\n=== Configuration: ${configuration.name} ===`);
@@ -409,7 +407,7 @@ async function profileConfiguration(
       configuration,
       iteration,
       options,
-      rootDir,
+      serverPath,
       clearcutUrl,
     );
     measurements.push(measurement);
@@ -470,6 +468,8 @@ async function main(): Promise<void> {
   const {values} = parseArgs({
     options: {
       'output-dir': {type: 'string'},
+      'out-dir': {type: 'string'},
+      'allow-debug': {type: 'boolean', default: false},
       iterations: {type: 'string'},
       'settle-ms': {type: 'string'},
       configuration: {type: 'string'},
@@ -505,6 +505,11 @@ async function main(): Promise<void> {
   }
 
   const rootDir = path.resolve(import.meta.dirname, '../..');
+  const serverPath = resolveMcpServerPath({
+    rootDir,
+    outDir: values['out-dir'],
+    allowDebug: values['allow-debug'],
+  });
   const timestamp = new Date().toISOString().replaceAll(/[:.]/g, '-');
   const outputDir = path.resolve(
     values['output-dir'] ??
@@ -534,7 +539,7 @@ async function main(): Promise<void> {
         await profileConfiguration(
           configuration,
           options,
-          rootDir,
+          serverPath,
           clearcut.url,
         ),
       );

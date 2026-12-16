@@ -14,7 +14,9 @@ import * as TextUtils from '../../../core/text_utils/text_utils.js';
 import type * as Protocol from '../../../generated/protocol.js';
 import * as AiAssistanceModel from '../../../models/ai_assistance/ai_assistance.js';
 import * as ComputedStyle from '../../../models/computed_style/computed_style.js';
+import * as ElementsModel from '../../../models/elements/elements.js';
 import * as Formatter from '../../../models/formatter/formatter.js';
+import * as LighthouseModel from '../../../models/lighthouse/lighthouse.js';
 import * as Trace from '../../../models/trace/trace.js';
 import * as Workspace from '../../../models/workspace/workspace.js';
 import * as PanelsCommon from '../../../panels/common/common.js';
@@ -1088,7 +1090,7 @@ async function makeComputedStyleWidget(widgetData: AiAssistanceModel.AiAgent.Com
 
   return {
     renderedWidget,
-    revealable: new Elements.ElementsPanel.NodeComputedStyles(domNodeForId),
+    revealable: new ElementsModel.NodeComputedStyles.NodeComputedStyles(domNodeForId),
     accessibleRevealLabel: lockedString(UIStringsNotTranslate.revealComputedStyles),
     // clang-format off
     title: html`
@@ -1568,6 +1570,7 @@ async function makeSourceFilesListWidget(widgetData: AiAssistanceModel.AiAgent.S
   };
 }
 
+const NETWORK_REQUESTS_LIST_PREVIEW_LIMIT = 15;
 const expandedNetworkRequestsWidgets = new WeakSet<AiAssistanceModel.AiAgent.NetworkRequestsListAiWidget>();
 
 /**
@@ -1594,7 +1597,7 @@ function formatNetworkRequestDuration(request: SDK.NetworkRequest.NetworkRequest
 // will be hidden unless the user clicks "Show all".
 async function makeNetworkRequestsListWidget(widgetData: AiAssistanceModel.AiAgent.NetworkRequestsListAiWidget):
     Promise<WidgetMakerResponse|null> {
-  const requests = widgetData.data.requests;
+  const {requests, pagination} = widgetData.data;
   if (requests.length === 0) {
     return null;
   }
@@ -1605,7 +1608,11 @@ async function makeNetworkRequestsListWidget(widgetData: AiAssistanceModel.AiAge
   if (isExpanded) {
     expandedNetworkRequestsWidgets.delete(widgetData);
   }
-  const displayedRequests = isExpanded ? requests : requests.slice(0, 15);
+  const displayedRequests = isExpanded ? requests : requests.slice(0, NETWORK_REQUESTS_LIST_PREVIEW_LIMIT);
+  const remainingCount = requests.length - NETWORK_REQUESTS_LIST_PREVIEW_LIMIT;
+  const expandButtonText = pagination ?
+      lockedString(remainingCount === 1 ? 'Show 1 more request' : `Show ${remainingCount} more requests`) :
+      lockedString(`Show all ${requests.length} network requests`);
 
   // The table contains same fields as the ones sent to the agent.
   // clang-format off
@@ -1629,7 +1636,7 @@ async function makeNetworkRequestsListWidget(widgetData: AiAssistanceModel.AiAge
           `)}
         </table>
       </devtools-data-grid>
-      ${!isExpanded && requests.length > 15 ? html`
+      ${!isExpanded && requests.length > NETWORK_REQUESTS_LIST_PREVIEW_LIMIT ? html`
         <div class="show-all-container">
           <button class="show-all-widget-requests-button text-button"
             jslog=${VisualLogging.action('show-all-widget-requests-button').track({click: true})}
@@ -1643,7 +1650,7 @@ async function makeNetworkRequestsListWidget(widgetData: AiAssistanceModel.AiAge
                 }
               }
             }}>
-            ${i18n.i18n.lockedString(`Show all ${requests.length} network requests`)}
+            ${expandButtonText}
           </button>
         </div>
       ` : Lit.nothing}
@@ -1651,9 +1658,14 @@ async function makeNetworkRequestsListWidget(widgetData: AiAssistanceModel.AiAge
   `;
   // clang-format on
 
+  const title = pagination ?
+      lockedString(`${UIStringsNotTranslate.networkRequests} (${pagination.startIndex + 1}\u2013${
+          pagination.startIndex + requests.length} of ${pagination.totalCount})`) :
+      lockedString(UIStringsNotTranslate.networkRequests);
+
   return {
     renderedWidget,
-    title: lockedString(UIStringsNotTranslate.networkRequests),
+    title,
     revealable: requests[0],
     accessibleRevealLabel: lockedString(UIStringsNotTranslate.revealFirstNetworkRequest),
     jslogContext: 'network-requests-list-widget',
@@ -2489,7 +2501,7 @@ async function makeLighthouseReportWidget(widgetData: AiAssistanceModel.AiAgent.
 
   return {
     renderedWidget: reportEl ? html`<div class="lighthouse-report-widget">${reportEl}</div>` : null,
-    revealable: new Lighthouse.LighthousePanel.ActiveLighthouseReport(widgetData.data.report),
+    revealable: new LighthouseModel.ReporterTypes.ActiveLighthouseReport(widgetData.data.report),
     accessibleRevealLabel: revealLighthouseLabel,
     customRevealTitle,
     title,

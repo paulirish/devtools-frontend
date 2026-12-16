@@ -1,14 +1,11 @@
-/**
- * @license
- * Copyright 2026 Google LLC
- * SPDX-License-Identifier: Apache-2.0
- */
+// Copyright 2026 The Chromium Authors
+// Use of this source code is governed by a BSD-style license that can be
+// found in the LICENSE file.
 
 import assert from 'node:assert';
 import fs from 'node:fs';
 import path from 'node:path';
 import {describe, it} from 'node:test';
-
 import sinon from 'sinon';
 
 import {evaluate, navigate, screenshot} from '../../../src/tools/slim/tools.js';
@@ -198,8 +195,8 @@ describe('slim', () => {
         response,
         context,
       );
-      assert(path.isAbsolute(response.responseLines.at(0)!));
-      assert(fs.existsSync(response.responseLines.at(0)!));
+      assert(path.isAbsolute(response.responseLines[0]));
+      assert(fs.existsSync(response.responseLines[0]));
     });
   });
 
@@ -216,7 +213,7 @@ describe('slim', () => {
         response,
         context,
       );
-      const responseFilePath = response.responseLines.at(0)!;
+      const responseFilePath = response.responseLines[0];
       assert(path.isAbsolute(responseFilePath));
       assert(fs.existsSync(responseFilePath));
       assert.equal(await fs.promises.realpath(filePath), responseFilePath);
